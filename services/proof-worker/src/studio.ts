@@ -18,7 +18,7 @@ import { InputError } from "./worker.js";
  * request captured for one worker cannot be replayed at another; the replay guard is kept on disk so a
  * restart does not reopen the window.
  *
- *   GET  /studio/config                    { feedKeys, ingest }   feed keys this worker can sign frame roots with
+ *   GET  /studio/config[?authority=]      { feedKeys, ingest }   feed keys this worker can sign frame roots with (the key derived for `authority` first)
  *   POST /studio/streams        start_stream { stream, mode }    -> { streamKey, ingestUrl, whipUrl?, kind, streamId }
  *   GET  /studio/streams/:key               stream info (running, frames, lastFrameAt); the key is the secret
  *   POST /studio/streams/stop   stop_stream  { streamKey }
@@ -287,9 +287,12 @@ export class StudioSessions {
   private verify<P>(body: unknown, action: string) { return verifyStudioRequest<P>(body, action, this.nowS(), this.guard, 300, this.o.audience); }
 
   /** With an authority the derived feed key for that wallet comes first, then the static keys (older creators still hold those). */
-  async config(authority?: string) {
-    const derived = authority && this.o.feedDeriver ? [await this.o.feedDeriver.addressFor(authority)] : [];
-    return { feedKeys: [...derived, ...this.o.feedKeys], ingest: this.o.ingress.kind, ...(this.o.payerAddress ? { payer: this.o.payerAddress, callFeeLamports: this.o.callFeeLamports ?? 0, minBondLamports: this.o.minBondLamports ?? 0 } : {}) };
+  async configFor(authority: string) {
+    const derived = this.o.feedDeriver ? [await this.o.feedDeriver.addressFor(authority)] : [];
+    return { ...this.config(), feedKeys: [...derived, ...this.o.feedKeys] };
+  }
+  config() {
+    return { feedKeys: this.o.feedKeys, ingest: this.o.ingress.kind, ...(this.o.payerAddress ? { payer: this.o.payerAddress, callFeeLamports: this.o.callFeeLamports ?? 0, minBondLamports: this.o.minBondLamports ?? 0 } : {}) };
   }
 
   /**

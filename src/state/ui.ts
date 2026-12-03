@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { Mode, Position, Side } from "@/data/types";
+import { plainMessage } from "@/lib/rpcErrors";
 
 export type SheetState =
   | { k: "call"; streamId: string; callId: string; side: Side }
@@ -39,7 +40,7 @@ export const useUI = create<UI>((set) => ({
   mode: "play", setMode: (mode) => set({ mode }),
   sheet: null, open: (sheet) => set({ sheet }), close: () => set({ sheet: null }),
   toasts: [],
-  toast: (t) => { const id = tid++; set((s) => ({ toasts: [...s.toasts.slice(-2), { ...t, id }] })); setTimeout(() => set((s) => ({ toasts: s.toasts.filter((x) => x.id !== id) })), 3600); },
+  toast: (t) => { const id = tid++; const shown = { ...t, title: plainMessage(t.title) ?? t.title, ...(t.body !== undefined ? { body: plainMessage(t.body) } : {}) }; set((s) => ({ toasts: [...s.toasts.slice(-2), { ...shown, id }] })); setTimeout(() => set((s) => ({ toasts: s.toasts.filter((x) => x.id !== id) })), 3600); },
   dismiss: (id) => set((s) => ({ toasts: s.toasts.filter((x) => x.id !== id) })),
   moment: null, setMoment: (moment) => set({ moment }),
   palette: false, setPalette: (palette) => set({ palette }),

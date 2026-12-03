@@ -36,7 +36,7 @@ function fakePort(owner: string) {
 const FEED_KEY = "7nYxq3Pm9kLrT2wVbZc8HdFs4QeUj6GaXoRi1BuK5MtE";
 
 /** A proof worker that answers /studio/config with one feed key, and nothing else. */
-const workerFetch = () => vi.fn(async (url: string) => (String(url).endsWith("/studio/config")
+const workerFetch = () => vi.fn(async (url: string) => (String(url).includes("/studio/config")
   ? new Response(JSON.stringify({ feedKeys: [FEED_KEY], ingest: "rtmp" }), { status: 200 })
   : new Response("{}", { status: 503 }))) as unknown as typeof fetch;
 

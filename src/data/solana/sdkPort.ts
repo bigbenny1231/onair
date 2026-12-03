@@ -9,6 +9,7 @@ import { AccountRole, createSolanaRpcSubscriptions, getAddressDecoder, type Addr
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
 import type { CallView, ChainPort, CoinFundView, CoinVoteView, TxResult, WithdrawRequestView } from "./port";
+import { withBackoff } from "@/lib/rpcErrors";
 import { slippageBps } from "../settings";
 import type { WalletManager } from "./wallet";
 import { clearHint, ensureSalt, loadHint, loadSalt, loadSecret, saveHint, seedFromSignature, sessionMessage } from "./sessionStore";
@@ -322,7 +323,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
 
   /** Devnet / localnet Play burner: airdrop fee SOL, then claim the daily points. A claim already made today fails silently. */
   async function fundBurner(a: Address) {
-    const low = async () => (await onair.client.lamports(a)) < 50_000_000n;
+    const low = async () => (await withBackoff(() => onair.client.lamports(a))) < 50_000_000n;
     // The deployment's own fee faucet first (devnet only): the public airdrop is rate limited, usually refuses, and its wait made the free points button slow.
     if (cfg.faucetUrl && cfg.cluster !== "mainnet") {
       try {

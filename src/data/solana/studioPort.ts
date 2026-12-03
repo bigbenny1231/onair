@@ -13,6 +13,7 @@
  */
 import { actions, admin, bondShortMessage, CALL_PHASE, COMMIT_KIND, creatorBondCheck, creatorPerpListable, ensureAtaIx, ERROR_COPY, latestCut, MAX_CREATOR_SEED, MIN_SEED, MODE, modeMint, modeName, Onair, pda, realOpenReady, unwrapSolIxs, type Commitment } from "@onair/sdk";
 import { generateKeyPairSigner, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
+import { withBackoff } from "@/lib/rpcErrors";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
 import type { TxResult, Unsub } from "./port";
@@ -176,7 +177,7 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
       return c ? { bondCooldown: Number(c.bondCooldown), exposureCapBps: c.exposureCapBps, paused: c.paused } : undefined;
     },
     async creator(authority) {
-      const c = await read.creator(await creatorPda(authority));
+      const c = await withBackoff(async () => read.creator(await creatorPda(authority)));
       if (!c) return undefined;
       const pair = (x: readonly bigint[] | bigint[]) => ({ play: x[0] ?? 0n, real: x[1] ?? 0n });
       return { authority: c.authority, feedKey: c.feedKey, bond: pair(c.bond), exposure: pair(c.exposure), slashed: pair(c.slashed), lastExposureAt: Number(c.lastExposureAt), disputesOpen: c.disputesOpen };

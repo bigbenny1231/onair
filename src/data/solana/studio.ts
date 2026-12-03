@@ -19,6 +19,7 @@ import { MIN_BOND_PLAY_PTS } from "../math";
 import { deriveSalt, fromBase64, isSealedV3, legacyPackKeyMessage, masterKey, PACK_APP_ID, PACK_BACKUP_DOMAIN, packKeyMessage, packKeyMessageV3, seal, sha256Hex, unseal } from "./packVault";
 import { claimHandle, handleHolder, loadProfile, storeProfile, type ProfileStorage } from "./profileStore";
 import type { StudioPort } from "./studioPort";
+import { plainError, withBackoff } from "@/lib/rpcErrors";
 
 export interface StudioDeps {
   port: StudioPort;
@@ -68,7 +69,9 @@ const sha = async (...parts: Uint8Array[]) => {
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const outcomeOf = (s: Side) => (s === "YES" ? OUTCOME.YES : OUTCOME.NO);
 const short = (a: string) => (a.length > 10 ? `${a.slice(0, 4)}…${a.slice(-4)}` : a);
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const errText = plainError;
+/** The system program's "account already in use" (a create that finds its account there): the raw text is program error 0x0. */
+export const isAlreadyInUse = (e: unknown) => /already in use|AccountAlreadyInUse|11111111111111111111111111111111 failed: custom program error: 0x0\b/i.test(errText(e));
 /** onair_proof (wave 1d): a dispute with no panel drawn this long after it opened can be lapsed by anyone. */
 const LAPSE_SECS = 6 * 3600;
 /** onair_proof dispute_status::LAPSED (wave 1d): the verdict stands and the bond went back. */
@@ -159,7 +162,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     profileOwner = owner;
     installProfile(owner ? loadProfile(owner, storage as ProfileStorage | null) : undefined);
   }
-  let workerKeys: string[] | undefined;
+  /** The proof worker's feed keys per wallet: GET /studio/config?authority= puts the key derived for that wallet first. */
+  const workerKeysByOwner = new Map<string, string[]>();
   let streamKey: string | undefined;
   /** The worker's payer and per-call fee (GET /studio/config): a creator without a real bond prepays its calls' frame proofs to it. */
   let feeInfo: { payer: string; callFeeLamports: number; minBondLamports: number } | undefined;
@@ -199,7 +203,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       await post(`${d.proofUrl}/studio/calls`, await signStudio(port, "open_call", { streamKey, callId, ...window }, now(), d.audience));
       unfunded.delete(callId);
     } catch (e) {
-      if (/credit_required/.test(errText(e))) { unfunded.set(callId, window); void workerConfig().catch(() => undefined).then(() => showEmit()); showEmit(); }
+      if (/credit_required/.test(errText(e))) { unfunded.set(callId, window); void (port.owner() ? workerConfig(port.owner()!) : Promise.resolve([])).catch(() => undefined).then(() => showEmit()); showEmit(); }
     }
   }
   /** Tell the proof worker about a call on the creator's session so its frames are hashed and rooted (best effort: the call itself is already on chain). */
@@ -237,27 +241,51 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     catch (e) { throw new Error(`The wording could not be published (${errText(e)}). Nothing was opened.`); }
   }
   /**
-   * Registers this wallet as a creator on chain with the proof worker's feed key. The key goes on chain as THIS creator's feed signer, so it
-   * must come from a worker this build trusts (RT-E-12), not from whatever answered /studio/config.
+   * Which worker answer may become this wallet's feed key on chain (RT-E-12): a key from a worker this build trusts, not from whatever answered /studio/config.
+   * - Static key (the worker's own, keys[0] when it has no per-creator keys, or any later key): must be in the pins, or, with no pins, the channel must be trusted.
+   * - Derived key (keys[0] of GET /studio/config?authority=, different for every wallet, so it can never be pinned): with pins configured it is accepted only
+   *   when the static keys the same answer lists after it include a pinned one AND the channel is trusted (https, same origin or loopback). That is what a
+   *   pin proves today: this is the worker we configured. A man in the middle on https cannot answer; without trust in the channel nothing is accepted.
+   *   With no pins the channel check alone applies, as before.
    */
-  async function registerFromWorker() {
-    const keys = await workerConfig().catch((e) => { throw new Error(`The proof worker is not reachable (${errText(e)})`); });
-    if (!keys[0]) throw new Error("The proof worker has no feed key configured");
+  function acceptableFeedKey(keys: string[]): boolean {
     const pins = d.feedKeyPins?.filter(Boolean) ?? [];
-    if (pins.length ? !pins.includes(keys[0]) : !trustedChannel(d.proofUrl)) throw new Error(pins.length ? "The proof worker's feed key is not one this app trusts. Nothing was registered." : "The proof worker is not reached over a trusted connection (use https, or pin its feed key). Nothing was registered.");
+    if (!pins.length) return trustedChannel(d.proofUrl);
+    if (pins.includes(keys[0]!)) return true;
+    return trustedChannel(d.proofUrl) && keys.slice(1).some((k) => pins.includes(k));
+  }
+  /** Registers this wallet as a creator on chain with the proof worker's feed key for it. */
+  async function registerFromWorker(owner: string) {
+    const keys = await workerConfig(owner).catch((e) => { throw new Error(`The proof worker is not reachable (${errText(e)})`); });
+    if (!keys[0]) throw new Error("The proof worker has no feed key configured");
+    if (!acceptableFeedKey(keys)) throw new Error(d.feedKeyPins?.some(Boolean) ? "The proof worker's feed key is not one this app trusts. Nothing was registered." : "The proof worker is not reached over a trusted connection (use https, or pin its feed key). Nothing was registered.");
     await port.registerCreator(keys[0]);
   }
-  async function workerConfig() {
-    if (!workerKeys) {
-      const c = await json<{ feedKeys: string[]; ingest: "livekit" | "rtmp"; payer?: string; callFeeLamports?: number; minBondLamports?: number }>(`${d.proofUrl}/studio/config`);
-      workerKeys = c.feedKeys;
+  /** A repeat of registration must not fail: if the Creator account exists now (an earlier send landed, a double tap) carry on. */
+  async function ensureCreator(owner: string) {
+    if (await port.creator(owner)) return;
+    try { await registerFromWorker(owner); } catch (e) {
+      if (!isAlreadyInUse(e)) throw e;
+      // "already in use": either this wallet's Creator account (fine) or the feed key's claim, which belongs to another creator
+      let c = await port.creator(owner).catch(() => undefined);
+      if (!c) { await new Promise((r) => setTimeout(r, 1500)); c = await port.creator(owner).catch(() => undefined); }
+      if (c) return;
+      throw new Error("This wallet could not be registered as a creator because its game key is already taken. Reload the page and try again; if it keeps happening, tell the team.");
+    }
+  }
+  async function workerConfig(owner: string) {
+    let keys = workerKeysByOwner.get(owner);
+    if (!keys) {
+      const c = await withBackoff(() => json<{ feedKeys: string[]; ingest: "livekit" | "rtmp"; payer?: string; callFeeLamports?: number; minBondLamports?: number }>(`${d.proofUrl}/studio/config?authority=${encodeURIComponent(owner)}`));
+      keys = c.feedKeys;
+      workerKeysByOwner.set(owner, keys);
       if (c.payer) feeInfo = { payer: c.payer, callFeeLamports: Number(c.callFeeLamports ?? 0), minBondLamports: Number(c.minBondLamports ?? 0) };
     }
-    return workerKeys;
+    return keys;
   }
 
-  async function bridgeStatus(feedKey: string | undefined): Promise<StudioState["bridgeStatus"]> {
-    const keys = workerKeys ?? [];
+  async function bridgeStatus(owner: string, feedKey: string | undefined): Promise<StudioState["bridgeStatus"]> {
+    const keys = workerKeysByOwner.get(owner) ?? [];
     if (!feedKey || keys.includes(feedKey)) return { state: "no-key", via: "chain" };
     if (!d.relayUrl) return { state: "key-on-chain", via: "chain" };
     try {
@@ -271,7 +299,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     const owner = port.owner(); if (!owner) return;
     const md = mode.get();
     const [c, params, stream] = await Promise.all([port.creator(owner), port.coreParams(), port.stream(owner, md)]);
-    if (!workerKeys) await workerConfig().catch(() => undefined);
+    await workerConfig(owner).catch(() => undefined);
     const coinSym = (await port.coinOf(owner).catch(() => undefined))?.symbol;
     if (!c) { set({ coinSym, registered: false, bond: 0, exposure: 0, exposureCap: 0, slashed: 0, bondMode: md, streamAddress: stream?.address, bridgeStatus: { state: "no-key", via: "chain" } }); return; }
     const bond = toSolEq(md, c.bond[md]);
@@ -281,8 +309,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     const free = c.exposure[md] === 0n && c.disputesOpen === 0 && now() >= cooldownEndsAt;
     set({
       coinSym, registered: true, bondMode: md, bond, exposure, exposureCap: (bond * capBps) / 10_000, slashed: toSolEq(md, c.slashed[md]), cooldownEndsAt, disputesOpen: c.disputesOpen,
-      withdrawable: free ? bond : 0, feedKey: c.feedKey, streamAddress: stream?.address, bridgeStatus: await bridgeStatus(c.feedKey),
-      ingest: st.ingest ? { ...st.ingest, frameRoots: (workerKeys ?? []).includes(c.feedKey) } : st.ingest,
+      withdrawable: free ? bond : 0, feedKey: c.feedKey, streamAddress: stream?.address, bridgeStatus: await bridgeStatus(owner, c.feedKey),
+      ingest: st.ingest ? { ...st.ingest, frameRoots: (workerKeysByOwner.get(owner) ?? []).includes(c.feedKey) } : st.ingest,
     });
   }
   const quietRefresh = () => { void refresh().catch(() => undefined); };
@@ -340,9 +368,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       adoptOwner(owner);
       if (d.requireProfile && !st.profile) throw new Error("Create your creator profile first");
       const md = mode.get();
-      const keys = await workerConfig().catch((e) => { throw new Error(`The proof worker is not reachable (${errText(e)})`); });
-      const c = await port.creator(owner);
-      if (!c) await registerFromWorker();
+      const keys = await workerConfig(owner).catch((e) => { throw new Error(`The proof worker is not reachable (${errText(e)})`); });
+      await ensureCreator(owner);
       let stream = (await port.stream(owner, md))?.address;
       if (!stream) stream = (await port.createStream(md)).stream;
       const r = await post<{ streamKey: string; ingestUrl: string; whipUrl?: string; kind: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/streams`, await signStudio(port, "start_stream", { stream, mode: md, ...(opts?.allowScreenShare ? { allowScreenShare: true } : {}) }, now(), d.audience));
@@ -375,7 +402,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       // Checked before anything is sent: a short Wallet fails here with the reason, not in the chain's own words.
       const funds = await bondFunds(port, owner, md);
       if (funds && funds.wallet < toBase(md, amount)) throw new Error(bondShortfall(md, amount, funds));
-      if (!st.registered && !(await port.creator(owner))) await registerFromWorker();
+      if (!st.registered) await ensureCreator(owner);
       const tx = await port.postBond({ amount: toBase(md, amount), mode: md }).catch(async (e: unknown) => {
         if (!/insufficient funds/i.test((e as Error)?.message ?? "")) throw e;
         // The chain refused the funds: say what the Wallet holds now, in the same words as the check above.
@@ -740,10 +767,10 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     recoverIssues: () => [...recoverIssues],
     frameFees: () => (unfunded.size && feeInfo ? { unfunded: unfunded.size, perCallLamports: feeInfo.callFeeLamports, payer: feeInfo.payer, minBondLamports: feeInfo.minBondLamports } : undefined),
     async payFrameFees(calls = 20) {
-      if (!feeInfo) await workerConfig();
+      const owner = await ensureOwner();
+      if (!feeInfo) await workerConfig(owner);
       if (!feeInfo || !feeInfo.callFeeLamports) throw new Error("This worker does not take prepaid frame fees");
       if (!port.sendLamports) throw new Error("This wallet connection cannot send the payment");
-      const owner = await ensureOwner();
       let n = Math.max(unfunded.size, Math.min(200, Math.max(1, Math.floor(calls))));
       // ZR5 (M4): a payment that was sent but not yet credited is remembered (per wallet, in this browser's storage) and credited FIRST: a retry never sends
       // a second transfer, so the first can never be stranded.

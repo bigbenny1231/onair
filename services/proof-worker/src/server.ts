@@ -145,7 +145,7 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
         if (method === "GET" && path === "/studio/config") {
           const who = url.searchParams.get("authority");
           if (who !== null && !isAuthorityAddress(who)) throw new InputError("authority must be a base58 wallet address");
-          return json(res, 200, await st.config(who ?? undefined));
+          return json(res, 200, who === null ? st.config() : await st.configFor(who));
         }
         if (method === "POST" && path === "/studio/streams") return json(res, 200, await st.start(await body(req)));
         if (method === "POST" && path === "/studio/streams/stop") return json(res, 200, await st.stop(await body(req)));
