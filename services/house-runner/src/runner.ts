@@ -72,22 +72,22 @@ export interface RunnerOverrides {
 }
 
 /** The daily headline game (P4-11): committed in the config root so who plays the next game is a pure function of the clock. */
-export function headlineScheduleOf(cfg: Pick<RunnerConfig, "headlineUtc" | "headlineModels">, aiEnabled: boolean): HeadlineSchedule | null {
-  return aiEnabled && cfg.headlineUtc ? { utc: cfg.headlineUtc, durationMs: 3_600_000, models: cfg.headlineModels } : null;
+export function headlineScheduleOf(cfg: Pick<RunnerConfig, "headlineUtc" | "headlineModels"> & Partial<Pick<RunnerConfig, "headlineDurationMs">>, aiEnabled: boolean): HeadlineSchedule | null {
+  return aiEnabled && cfg.headlineUtc ? { utc: cfg.headlineUtc, durationMs: cfg.headlineDurationMs ?? 3_600_000, models: cfg.headlineModels } : null;
 }
 
 /**
  * Public config parts hashed into the house config root posted before air. `gw` is what the AI gateway reported at startup (P4-04): its
  * fingerprint (routes, prompts, models, screens) and the key that attests headline moves (P4-01); verify() pins both.
  */
-export function configParts(cfg: Pick<RunnerConfig, "coachModel" | "headlineModels"> & Partial<Pick<RunnerConfig, "openTimeoutMs" | "headlineUtc">>, chain: DrandChain, aiEnabled: boolean, gw: { fingerprint: string | null; attestKey: string | null; modelIds?: string[]; modelPart?: string | null } = { fingerprint: null, attestKey: null }): ConfigPart[] {
+export function configParts(cfg: Pick<RunnerConfig, "coachModel" | "headlineModels"> & Partial<Pick<RunnerConfig, "openTimeoutMs" | "headlineUtc" | "headlineDurationMs">>, chain: DrandChain, aiEnabled: boolean, gw: { fingerprint: string | null; attestKey: string | null; modelIds?: string[]; modelPart?: string | null } = { fingerprint: null, attestKey: null }): ConfigPart[] {
   return [
     { key: "sim.version", value: SIM_VERSION },
     { key: "sim.physics", value: PHYSICS_VERSION },
     { key: "sim.engine", value: ENGINE_VERSION },
     { key: "timing", value: timingPartValue({ OPEN_MS, WATCH_MS, VERDICT_MS, CHECKPOINT_MS, openTimeoutMs: cfg.openTimeoutMs ?? OPEN_MS + 10_000 }) },
     { key: HILO_DATASET_PART, value: datasetRootHex(SAMPLE_FACT_SETS) },
-    { key: HEADLINE_SCHEDULE_PART, value: headlineScheduleValue(headlineScheduleOf({ headlineUtc: cfg.headlineUtc ?? "", headlineModels: cfg.headlineModels }, aiEnabled)) },
+    { key: HEADLINE_SCHEDULE_PART, value: headlineScheduleValue(headlineScheduleOf({ headlineUtc: cfg.headlineUtc ?? "", headlineModels: cfg.headlineModels, ...(cfg.headlineDurationMs ? { headlineDurationMs: cfg.headlineDurationMs } : {}) }, aiEnabled)) },
     { key: GATEWAY_FINGERPRINT_PART, value: gw.fingerprint ?? "none" },
     { key: ATTEST_KEY_PART, value: gw.attestKey ?? "none" },
     // P4-01: the model ids a gateway attestation may name, and (when the headline game is played by the re-derivable local model) that model's
@@ -173,6 +173,8 @@ export class HouseRunner {
       (this as { digest?: ArchiveDigestPoster }).digest = new ArchiveDigestPoster({ relayUrl: cfg.archiveDigestRelayUrl, postMemo: (t) => chain.postMemo(t), findMemo: (t) => chain.findMemo(t), stateFile: `${cfg.dataDir}/archive-digest.json`, log: this.log });
     }
     this.gateway = o.gateway !== undefined ? o.gateway : cfg.aiGatewayUrl ? new AiGateway({ url: cfg.aiGatewayUrl, token: cfg.aiGatewayToken, deadlineMs: cfg.aiDeadlineMs, ...(cfg.aiAttestUrl ? { attestUrl: cfg.aiAttestUrl, attestToken: cfg.aiAttestToken } : {}) }) : null;
+    // The AI plays only while someone watches its room (the same viewer gate as the windows): Botball's coaches, the Engine Room's moves.
+    if (this.gateway) this.gateway.active = (job) => this.viewers.wants(job === "coach_pick" ? "botball" : "engine-room", this.clock.now());
     this.parts = configParts(cfg, this.beacon.chain, !!this.gateway);
     this.configRoot = houseConfigRoot(this.parts);
   }

@@ -215,7 +215,7 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
       {tab === "chat" && <>
         {v && v.c.votes[0] && <PinnedVote sym={v.c.sym} q={v.c.votes[0].q} unlocked={v.lvl.idx >= 1} streamId={streamId} onOpen={() => setTab("coin")} />}
         <div ref={ref} className="thin-scroll flex-1 space-y-2 overflow-y-auto px-4 py-3">
-          <div className="flex items-start gap-2 rounded-[12px] bg-white/[.03] p-2.5 text-[12.5px] text-fg-3"><Icon name="proof" size={14} className="mt-0.5 shrink-0 text-yes" />{proofNote(streams.find((x) => x.id === streamId)!)}</div>
+          <div className="flex items-start gap-2 rounded-[12px] bg-white/[.03] p-2.5 text-[12.5px] text-fg-3"><Icon name="proof" size={14} className="mt-0.5 shrink-0 text-yes" /><span>{proofNote(streams.find((x) => x.id === streamId)!)} <Link to="/how-it-works" className="underline-offset-4 hover:text-fg-1 hover:underline">How the rooms work</Link></span></div>
           <AnimatePresence initial={false}>
             {msgs.map((m) => (
               <motion.div key={m.id} layout initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={spring.smooth} className="flex items-start gap-2 text-[13.5px] leading-snug">

@@ -209,6 +209,14 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   echo "AGENT_DEV_KEYS=true"
   echo "FEEDER_ENABLED=false"
   echo "ANTHROPIC_API_KEY=$ANTHROPIC"
+  # The house runner's AI (Botball coaches, the Engine Room's AI game): only when the gateway runs on this box, with the house's own token.
+  if [ "$HAVE_AI" = 1 ] && [ "$HAVE_HOUSE" = 1 ]; then
+    echo "HOUSE_AI_GATEWAY_URL=http://ai-gateway:8787"
+    echo "HOUSE_AI_GATEWAY_TOKEN=$(sed -n 's/^GATEWAY_TOKEN_HOUSE=//p' "$SECRETS")"
+  else
+    echo "HOUSE_AI_GATEWAY_URL="
+    echo "HOUSE_AI_GATEWAY_TOKEN="
+  fi
   # The gateway's own monthly stop for the site's key (USD). Set a spend limit in the Anthropic console as well: that one is the hard stop.
   echo "GATEWAY_MONTHLY_CAP_USD=${GATEWAY_MONTHLY_CAP_USD:-5}"
   # Proof worker: Studio routes on (wallet-signed, audience = its public URL, which the web build signs as VITE_PROOF_STUDIO_AUDIENCE),
@@ -258,6 +266,13 @@ wait_healthy rpcgate 36
 log "house stream labels"
 dc exec -T -e ONAIR_BOOTSTRAP_JSON="$(cat "$APP/devnet/bootstrap.json")" indexer node --input-type=module - < indexer/seed-meta.mjs
 
+if [ "$HAVE_AI" = 1 ] && [ "$HAVE_HOUSE" = 1 ]; then
+  # Before the house runner: it reads the gateway's fingerprint at start and commits it in the house config root.
+  log "start AI gateway"
+  dc up -d --build --force-recreate --no-deps ai-gateway
+  wait_healthy ai-gateway 36
+fi
+
 if [ "$HAVE_HOUSE" = 1 ]; then
   log "start house runner, relay, proof worker, keeper, settler (chain: ${HOUSE_CHAIN:-solana})"
   # --force-recreate: the services read their keys at start, so every deploy starts them with the keys it just installed.
@@ -282,9 +297,7 @@ else
 fi
 
 if [ "$HAVE_AI" = 1 ] && [ "$HAVE_HOUSE" = 1 ]; then
-  log "start AI gateway and agents (Studio coin screening)"
-  dc up -d --build --force-recreate --no-deps ai-gateway
-  wait_healthy ai-gateway 36
+  log "start agents (Studio coin screening)"
   dc up -d --build --force-recreate --no-deps agents
   wait_healthy agents 36
 else
