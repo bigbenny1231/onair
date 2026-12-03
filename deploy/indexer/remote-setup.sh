@@ -175,6 +175,8 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   echo "HOUSE_FEED_KEY_FILE=/keys/house-feed.hex"
   echo "HOUSE_AUTHORITY=${HOUSE_AUTHORITY:-}"
   echo "HOUSE_STREAMS=${HOUSE_STREAMS:-}"
+  # Every service on this box shares one address on the RPC (the public devnet RPC rate limits per address): crank less often.
+  echo "KEEPER_INTERVAL_MS=${KEEPER_INTERVAL_MS:-5000}"
   # Browsers on the web app's origin open the relay's sockets and post coin screenings to the agents.
   echo "RELAY_CORS_ORIGIN=${INDEXER_CORS_ORIGIN:-}"
   echo "AGENTS_STUDIO_ORIGINS=${INDEXER_CORS_ORIGIN:-}"

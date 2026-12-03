@@ -18,9 +18,20 @@ const rpcUrl = env.SOLANA_RPC_URL;
 const keyFile = env.FAUCET_KEYPAIR;
 if (!rpcUrl || !keyFile) throw new Error("SOLANA_RPC_URL and FAUCET_KEYPAIR are required");
 const client = new OnairClient({ rpcUrl, commitment: "confirmed", pollMs: 1000, rpcRetry: true });
-const genesis = String(await client.rpc.getGenesisHash().send());
-if (genesis !== DEVNET_GENESIS) throw new Error(`the faucet runs on devnet only (genesis ${genesis})`);
 const payer = await loadKeypairFile(keyFile);
+// The cluster check runs in the background with backoff (the public devnet RPC rate limits a busy address); until it has passed,
+// POST /faucet answers 503. Any cluster other than devnet stops the process.
+let devnetChecked = false;
+void (async () => {
+  for (let wait = 2000; ; wait = Math.min(wait * 2, 60_000)) {
+    try {
+      const genesis = String(await client.rpc.getGenesisHash().send());
+      if (genesis !== DEVNET_GENESIS) { log("not devnet: stopping", { genesis }); process.exit(1); }
+      devnetChecked = true; log("devnet confirmed"); return;
+    } catch (e) { log("cluster check failed; retrying", { error: String((e as Error)?.message ?? e).slice(0, 160), inMs: wait }); }
+    await new Promise((r) => setTimeout(r, wait));
+  }
+})();
 const book = new FaucetBook();
 const origin = env.FAUCET_CORS_ORIGIN ?? "";
 const port = Number(env.PORT ?? 8796);
@@ -46,6 +57,7 @@ const server = createServer(async (req, res) => {
   const no = book.precheck(wallet, ip);
   if (no) return send(429, { error: no });
   const w = wallet as string;
+  if (!devnetChecked) return send(503, { error: "the faucet is starting; try again in a minute" });
   // Recorded before any await, so concurrent requests cannot all pass the checks; released again when no grant is sent.
   book.record(w, ip);
   try {
