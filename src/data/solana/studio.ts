@@ -272,6 +272,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     if (!r) return false;
     if (r.status === 409) throw new Error(metaTaken(kind));
     if (r.ok) { metaSent.set(key, digest); return true; }
+    // 404: the account is not on chain (or not indexed) yet, as for a new creator before registration. Not a refusal: it is sent again later.
+    if (r.status === 404) return false;
     if (r.status >= 400 && r.status < 500 && r.status !== 429) {
       const why = ((await r.json().catch(() => undefined)) as { error?: string } | undefined)?.error;
       throw new MetaRejected(`The list refused the words${why ? `: ${why}` : ""}`);
@@ -525,7 +527,14 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       // The indexer keeps the first claim on a handle: a taken one stops here, before anything is saved. Other failures are retried at the next step.
       if (d.indexerUrl) {
         const addr = await port.creatorAddress?.(owner).catch(() => undefined);
-        if (addr) { try { await publishMeta("creator", addr, metaOf(p), true); } catch (e) { throw new Error(`@${handle} is taken. Try a different handle.`); } }
+        // Only a real refusal stops the save: a handle another wallet holds (409) or words the list will not take. A new creator's account
+        // is not on chain yet (404), so the row is sent again once registration lands (postBond / goLive).
+        if (addr) {
+          try { await publishMeta("creator", addr, metaOf(p), true); } catch (e) {
+            if (e instanceof MetaRejected) throw e;
+            throw new Error(`@${handle} is taken. Try a different handle.`);
+          }
+        }
       }
       storeProfile(owner, p, storage as ProfileStorage | null);
       claimHandle(handle, owner, storage as ProfileStorage | null, prev && prev.handle !== handle ? prev.handle : undefined);

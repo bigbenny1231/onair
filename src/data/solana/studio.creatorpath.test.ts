@@ -69,6 +69,21 @@ describe("creator meta (POST /v1/creator-meta)", () => {
     await expect(r.studio.saveProfile(profile)).rejects.toThrow(/is taken/);
     expect(r.studio.profile()).toBeUndefined();
   });
+  it("a new creator (no Creator account yet, 404) can still save a profile, and the row is sent again once registered", async () => {
+    let registered = false;
+    const r = rig({ meta: (b) => (b.kind === "creator" && !registered ? { status: 404, body: { error: "creator profile not found" } } : { status: 200 }) });
+    const p = await r.studio.saveProfile(profile);
+    expect(p.handle).toBe("nightmkt");
+    expect(r.studio.profile()?.handle).toBe("nightmkt");
+    registered = true;
+    const before = r.posted.filter((b) => b.kind === "creator").length;
+    await r.studio.goLive();
+    expect(r.posted.filter((b) => b.kind === "creator").length).toBeGreaterThan(before);
+  });
+  it("words the list refuses (400) are shown as they are, not as a taken handle", async () => {
+    const r = rig({ meta: () => ({ status: 400, body: { error: "that handle is reserved" } }) });
+    await expect(r.studio.saveProfile(profile)).rejects.toThrow(/refused the words: that handle is reserved/);
+  });
   it("publishes the stream (slug me-handle) and the creator once the stream exists", async () => {
     const r = rig();
     await r.studio.saveProfile(profile);
