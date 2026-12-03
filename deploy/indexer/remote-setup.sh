@@ -218,6 +218,7 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   echo "ONAIR_PROOF_PROGRAM_ID=${ONAIR_PROOF_PROGRAM_ID:-}"
   # Devnet: the payer covers frame fees for every bonded creator, Play (points) bonds included; PROOF_PAYER_DAILY_LAMPORTS caps the day.
   echo "PROOF_PAYER_MIN_BOND_LAMPORTS=0"
+  echo "PROOF_PAYER_BOND_MULTIPLE=0"
   echo "PROOF_STUDIO_RTMP_BIND=0.0.0.0"
   echo "PROOF_STUDIO_RTMP_PUBLIC=rtmp://$IP:{port}/live"
 } > "$APP/deploy/.env"

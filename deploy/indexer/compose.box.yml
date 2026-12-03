@@ -5,7 +5,12 @@
 # It also adds the devnet fee faucet (below), which only this box runs.
 services:
   house-runner:
+    # Longer than the runner's drain (STOP_DRAIN_MS 110 s) plus its close (up to 10 s): a deploy never kills it mid-window.
+    stop_grace_period: 150s
     environment:
+      STOP_DRAIN_MS: ${STOP_DRAIN_MS:-110000}
+      # Windows open only while someone watches: a channel pauses 5 minutes after its last viewer left and resumes within one window.
+      HOUSE_IDLE_PAUSE_MS: ${HOUSE_IDLE_PAUSE_MS:-300000}
       AI_GATEWAY_URL: ""
       AI_GATEWAY_TOKEN: ""
       OPEN_TIMEOUT_MS: ${OPEN_TIMEOUT_MS:-30000}

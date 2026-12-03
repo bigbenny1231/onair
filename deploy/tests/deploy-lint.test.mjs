@@ -34,7 +34,7 @@ test("P5-05 the Caddy per-address defaults carry a venue or campus NAT (raised t
 
 test("P5-05 every zone is keyed by the /64-reduced key, never the raw client address", () => {
   const keys = [...caddy.matchAll(/key (\{[^}]+\})/g)].map((m) => m[1]);
-  assert.equal(keys.length, 12); // ten route families (incl. /studio/ai-status) plus the devnet box's /faucet and /faucet/status
+  assert.equal(keys.length, 13); // eleven route families (incl. /studio/ai-status and /api/v1/creator-meta) plus the devnet box's /faucet and /faucet/status
   assert.ok(keys.every((k) => k === "{rl_key}"), `zone keys: ${keys.join(",")}`);
   assert.match(caddy, /map \{client_ip\} \{rl_key\} \{/);
 });
@@ -228,11 +228,39 @@ const WEB_ROUTES = [
   ["POST", "/proof/studio/streams", "proof-worker:8791"],
   ["POST", "/proof/studio/calls", "proof-worker:8791"],
   ["POST", "/proof/studio/streams/stop", "proof-worker:8791"],
+  ["POST", "/proof/studio/credit", "proof-worker:8791"],
+  ["POST", "/api/v1/creator-meta", "indexer:8080"],
+  ["OPTIONS", "/api/v1/creator-meta", "indexer:8080"],
 ];
-test("house-runner: its stop grace period outlasts the runner's drain cap, so a deploy never kills it mid-window (STOP_DRAIN_MS 70 s)", () => {
-  const m = /\n  house-runner:[\s\S]*?stop_grace_period: (\d+)s/.exec(compose);
-  assert.ok(m, "house-runner sets stop_grace_period");
-  assert.ok(Number(m[1]) >= 90, `stop_grace_period ${m[1]}s must be at least 90 s`);
+test("house-runner: its stop grace period outlasts the runner's drain cap, so a deploy never kills it mid-window (STOP_DRAIN_MS 110 s + 10 s to close), on the box too", () => {
+  const box = read("deploy/indexer/compose.box.yml");
+  for (const [name, text] of [["docker-compose.yml", compose], ["compose.box.yml", box]]) {
+    const m = /\n  house-runner:[\s\S]*?stop_grace_period: (\d+)s/.exec(text);
+    assert.ok(m, `${name}: house-runner sets stop_grace_period`);
+    assert.ok(Number(m[1]) >= 150, `${name}: stop_grace_period ${m[1]}s must be at least 150 s`);
+    assert.match(text, /STOP_DRAIN_MS: \$\{STOP_DRAIN_MS:-110000\}/, `${name}: the drain default is 110000 ms`);
+    assert.match(text, /HOUSE_IDLE_PAUSE_MS: \$\{HOUSE_IDLE_PAUSE_MS:-300000\}/, `${name}: idle pause default 300000 ms is passed to the runner`);
+  }
+});
+test("devnet box: the proof payer covers Play bonds (no minimum bond, no bond-weighted allowance)", () => {
+  const sh = read("deploy/indexer/remote-setup.sh");
+  assert.match(sh, /echo "PROOF_PAYER_MIN_BOND_LAMPORTS=0"\n\s+echo "PROOF_PAYER_BOND_MULTIPLE=0"/);
+});
+test("Caddy: POST /api/v1/creator-meta has its own tight zone and body cap; /studio/screen-coin keeps a zone no read route shares", () => {
+  const zone = (path) => { const i = caddy.indexOf(path); return /zone (\w+)/.exec(caddy.slice(i, i + 400))?.[1]; };
+  const cm = /@creatormeta \{[\s\S]*?\n\t\}\n\thandle @creatormeta \{([\s\S]*?)\n\t\}/.exec(caddy);
+  assert.ok(cm, "creator-meta matcher and handle");
+  assert.match(cm[1], /zone creatormeta/);
+  assert.match(cm[1], /RL_CREATOR_META_EVENTS:30/);
+  assert.match(cm[1], /max_size 8KB/);
+  assert.match(cm[1], /uri strip_prefix \/api/);
+  assert.match(compose, /RL_CREATOR_META_EVENTS: \$\{RL_CREATOR_META_EVENTS:-30\}/);
+  assert.match(envExample, /^RL_CREATOR_META_EVENTS=30$/m);
+  assert.ok(caddy.indexOf("handle @creatormeta") < caddy.indexOf("handle_path /api/*"), "the creator-meta handle comes before the /api read handle");
+  const zones = [...caddy.matchAll(/zone (\w+)/g)].map((m) => m[1]);
+  assert.equal(new Set(zones).size, zones.length, "no two routes share a rate-limit zone");
+  assert.notEqual(zone("handle @studio {"), zone("handle @textread {"));
+  assert.notEqual(zone("handle @studio {"), zone("handle @screeningread {"));
 });
 test("routing: every route the web app calls is proxied to the service that serves it", () => {
   for (const [method, path, upstream] of WEB_ROUTES) {

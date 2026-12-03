@@ -269,7 +269,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   // Cache hits and joins of an in-flight computation do no work and are not charged against the compute buckets.
   // A venue puts dozens of phones behind one address: a phone polls /v1/events every 4 s and the catalog, markets and leaderboard
   // on every screen, so the old 120 / 60 per minute per address ran dry at about eight phones. Misses are cheap now (2 s cache).
-  const readsByIp = new RateLimit(o.limits?.reads ?? 6000, 60_000);
+  const readsByIp = new RateLimit(o.limits?.reads ?? 3000, 60_000);
   const computeByIp = { scan: new RateLimit(o.limits?.scan ?? 1200, 60_000), board: new RateLimit(o.limits?.board ?? 300, 60_000), events: new RateLimit(o.limits?.events ?? 600, 60_000) };
   const eventsCache = new TtlCache<unknown>(2_000, 200);
   /** Aggregate computations in flight across ALL routes (P5-19): past the cap a miss answers 503 instead of queueing more SQL. */

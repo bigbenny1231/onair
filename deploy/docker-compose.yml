@@ -32,6 +32,7 @@ services:
       RL_TEXT_EVENTS: ${RL_TEXT_EVENTS:-600}
       RL_STUDIO_SCREEN_EVENTS: ${RL_STUDIO_SCREEN_EVENTS:-120}
       RL_FAUCET_EVENTS: ${RL_FAUCET_EVENTS:-60}
+      RL_CREATOR_META_EVENTS: ${RL_CREATOR_META_EVENTS:-30}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -271,9 +272,12 @@ services:
     image: onair/house-runner:local
     restart: unless-stopped
     # A deploy restarts this service with SIGTERM. The runner drains (no new windows; open ones settle) for up to STOP_DRAIN_MS
-    # (70 s by default, then at most 10 s to close), so the grace period must be longer than that, or Docker kills it mid-window and the window is voided on chain.
-    stop_grace_period: 90s
+    # (110 s by default, then at most 10 s to close), so the grace period must be longer than that, or Docker kills it mid-window and the window is voided on chain.
+    stop_grace_period: 150s
     environment:
+      STOP_DRAIN_MS: ${STOP_DRAIN_MS:-110000}
+      # A channel opens windows only while someone is watching: it pauses this long after the last viewer left (0 = always on) and resumes within one window.
+      HOUSE_IDLE_PAUSE_MS: ${HOUSE_IDLE_PAUSE_MS:-300000}
       # The relay's daily house-archive digest is posted on chain by the runner (SPL Memo signed by the house keeper) once a UTC day has ended.
       ARCHIVE_DIGEST_RELAY_URL: ${ARCHIVE_DIGEST_RELAY_URL:-http://relay:8795}
       AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
@@ -338,6 +342,12 @@ services:
       INDEXER_FOLLOW_SESSION_TTL_S: ${INDEXER_FOLLOW_SESSION_TTL_S:-7200}
       INDEXER_BACKFILL_LIMIT: ${INDEXER_BACKFILL_LIMIT:-20000}
       INDEXER_FINALITY_MS: ${INDEXER_FINALITY_MS:-4000}
+      # Per-address, per-minute budgets of the public read routes (cache misses only for the compute ones) and of POST /v1/creator-meta; empty = the service defaults.
+      INDEXER_RL_SCAN: ${INDEXER_RL_SCAN:-1200}
+      INDEXER_RL_BOARD: ${INDEXER_RL_BOARD:-300}
+      INDEXER_RL_EVENTS: ${INDEXER_RL_EVENTS:-600}
+      INDEXER_RL_READS: ${INDEXER_RL_READS:-3000}
+      INDEXER_RL_CREATOR_META: ${INDEXER_RL_CREATOR_META:-60}
       HOST: 0.0.0.0
       PORT: "8080"
     networks: [internal, egress]
