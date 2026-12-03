@@ -110,7 +110,7 @@ jobs:
           sudo docker exec "$(cd /opt/onair/app/deploy && sudo docker compose --env-file .env -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 ps -q agents)" sh -c 'touch /data/.w && rm /data/.w' && echo "agents data dir: writable" || { echo "::error::the agents data dir is not writable"; exit 1; }
           cd /opt/onair/app/deploy
           dc() { sudo docker compose --env-file .env -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 "$@"; }
-          for s in house-runner relay proof-worker keeper settler ai-gateway agents; do
+          for s in house-runner relay proof-worker keeper settler faucet ai-gateway agents; do
             st=$(sudo docker inspect -f '{{.State.Status}}' "$(dc ps -q "$s")")
             [ "$st" = running ] || { echo "::error::$s is $st"; exit 1; }
             echo "$s: running"

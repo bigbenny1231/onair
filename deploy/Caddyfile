@@ -231,6 +231,26 @@
 		reverse_proxy agents:8788
 	}
 
+	# Devnet fee faucet (the devnet box only, deploy/indexer/compose.box.yml): POST /faucet, a few per client address per hour.
+	# On a full stack without the faucet service this route answers 502.
+	@faucet {
+		path /faucet
+		method POST OPTIONS
+	}
+	handle @faucet {
+		rate_limit {
+			zone faucet {
+				key {rl_key}
+				events 10
+				window 1h
+			}
+		}
+		request_body {
+			max_size 1KB
+		}
+		reverse_proxy faucet:8796
+	}
+
 	handle /healthz {
 		respond "ok" 200
 	}

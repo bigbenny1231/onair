@@ -15,6 +15,7 @@
  *   VITE_PROOF_FEED_KEYS comma separated feed keys the proof worker may sign with; goLive registers only a key from this list (else the worker must be same-origin, https or loopback)
  *   VITE_AGENTS_STUDIO_AUDIENCE the agents service's AGENTS_STUDIO_AUDIENCE, signed into screen_coin requests as "aud" (default: the origin of VITE_AGENTS_URL plus /studio, matching the compose default)
  *   VITE_COIN_URI_BASE  prefix for Show Coin metadata uris (screened and bound on chain); default empty
+ *   VITE_FAUCET_URL     devnet fee faucet (POST {wallet}) a Play burner asks when the public airdrop refuses; empty = airdrop only
  */
 export interface SolanaConfig {
   rpcUrl: string; wsUrl: string; cluster: "devnet" | "localnet" | "mainnet";
@@ -23,6 +24,8 @@ export interface SolanaConfig {
   indexerUrl?: string; relayUrl?: string; catalogUrl: string; proofUrl: string;
   sessionKeys: boolean; sessionCap: bigint; sessionTtlSecs: number;
   agentsUrl?: string; coinUriBase?: string;
+  /** Devnet fee faucet for Play burners (VITE_FAUCET_URL); never used on mainnet. */
+  faucetUrl?: string;
   /** Feed keys the proof worker is trusted to sign with (VITE_PROOF_FEED_KEYS, comma separated). */
   proofFeedKeys?: string[];
   /** The stable app id in the pack key message (VITE_PACK_APP_ID, default "onair") and the origins older packs may have been sealed on (VITE_PACK_ORIGINS, comma separated). */
@@ -67,6 +70,7 @@ export function solanaConfig(over: Partial<SolanaConfig> = {}): SolanaConfig {
     packAppId: over.packAppId ?? (env.VITE_PACK_APP_ID || undefined),
     packOrigins: over.packOrigins ?? (env.VITE_PACK_ORIGINS ? env.VITE_PACK_ORIGINS.split(",").map((k) => k.trim()).filter(Boolean) : undefined),
     coinUriBase: over.coinUriBase ?? (env.VITE_COIN_URI_BASE || undefined),
+    faucetUrl: over.faucetUrl ?? (env.VITE_FAUCET_URL || undefined),
     agentsAudience: over.agentsAudience ?? (env.VITE_AGENTS_STUDIO_AUDIENCE || defaultAgentsAudience(over.agentsUrl ?? (env.VITE_AGENTS_URL || undefined))),
     studioAudience: over.studioAudience ?? (env.VITE_PROOF_STUDIO_AUDIENCE || undefined),
   };

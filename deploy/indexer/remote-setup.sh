@@ -92,11 +92,21 @@ if [ -d "$ROOT/keys.new" ]; then
   cp -a "$ROOT/keys.new/." "$KEYS/"
   # Files no longer in the new set are removed.
   # The proof worker's feed key (proof/feed.json) is made on the box and never leaves it: it is kept.
-  (cd "$KEYS" && find . -type f ! -path ./proof/feed.json | while read -r f; do [ -e "$ROOT/keys.new/$f" ] || rm -f "$f"; done)
+  (cd "$KEYS" && find . -type f ! -path ./proof/feed.json ! -path ./faucet/faucet.json | while read -r f; do [ -e "$ROOT/keys.new/$f" ] || rm -f "$f"; done)
   rm -rf "$ROOT/keys.new"
 fi
 if [ -d "$KEYS" ]; then
-  mkdir -p "$KEYS/gateway" "$KEYS/agents" "$KEYS/house" "$KEYS/keeper" "$KEYS/settler" "$KEYS/proof"
+  mkdir -p "$KEYS/gateway" "$KEYS/agents" "$KEYS/house" "$KEYS/keeper" "$KEYS/settler" "$KEYS/proof" "$KEYS/faucet"
+  # Keypair files made here and kept across deploys: the proof worker's feed key and the faucet's key.
+  newkey() { # file
+    local pem bytes n
+    pem=$(mktemp); openssl genpkey -algorithm ed25519 -out "$pem" 2>/dev/null
+    bytes=$( { openssl pkey -in "$pem" -outform DER | tail -c 32; openssl pkey -in "$pem" -pubout -outform DER | tail -c 32; } | od -An -v -tu1 | tr -s ' \n' ' ')
+    shred -u "$pem"
+    n=$(wc -w <<<"$bytes"); [ "$n" -eq 64 ] || { echo "could not make $1 ($n bytes)" >&2; exit 1; }
+    printf '[%s]' "$(echo $bytes | tr ' ' ',')" > "$1"
+  }
+  [ -s "$KEYS/faucet/faucet.json" ] || { newkey "$KEYS/faucet/faucet.json"; echo "faucet key: made"; }
   if [ ! -s "$KEYS/proof/feed.json" ]; then
     # The proof worker's own feed key, made once here (creators register it on chain when they first bond, so it must stay
     # the same across deploys). Written as a Solana keypair file: 32-byte seed then 32-byte public key.
@@ -225,8 +235,9 @@ if [ "$HAVE_HOUSE" = 1 ]; then
   wait_healthy relay 36
   dc up -d --build --force-recreate --no-deps proof-worker
   wait_healthy proof-worker 36
-  dc up -d --build --force-recreate --no-deps keeper settler
+  dc up -d --build --force-recreate --no-deps keeper settler faucet
   sleep 30
+  wait_healthy faucet 24
   for s in keeper settler; do
     id=$(dc ps -q "$s")
     st=$(health "$s"); rc=$(docker inspect -f '{{.RestartCount}}' "$id" 2>/dev/null || echo 0)
@@ -234,7 +245,7 @@ if [ "$HAVE_HOUSE" = 1 ]; then
   done
 else
   log "no service keys: house runner, relay, keeper, settler and proof worker stay off"
-  dc rm -sf house-runner relay keeper settler proof-worker >/dev/null 2>&1 || true
+  dc rm -sf house-runner relay keeper settler proof-worker faucet >/dev/null 2>&1 || true
 fi
 
 if [ "$HAVE_AI" = 1 ] && [ "$HAVE_HOUSE" = 1 ]; then
@@ -249,4 +260,9 @@ else
 fi
 dc ps
 rm -rf "$ROOT/app.old"
+# The faucet's public address, for indexer-deploy's top-up step (base58 of the public half of the keypair file).
+[ -s "$KEYS/faucet/faucet.json" ] && python3 -c 'import json,sys
+b=bytes(json.load(open(sys.argv[1]))[32:]); A="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"; n=int.from_bytes(b,"big"); s=""
+while n: n,r=divmod(n,58); s=A[r]+s
+print("FAUCET_ADDRESS="+"1"*(len(b)-len(b.lstrip(b"\0")))+s)' "$KEYS/faucet/faucet.json"
 echo "ONAIR_INDEXER_URL=https://$DOMAIN/api"
