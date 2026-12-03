@@ -55,8 +55,22 @@ export class FaucetBook {
     this.spent -= this.limits.grant;
   }
   get grant(): bigint { return this.limits.grant; }
+  /** Grants left today and the day's total, for the status route. */
+  get status(): { grantsLeftToday: number; spentLamports: string } { this.roll(); const left = this.limits.dailyTotal - this.spent; return { grantsLeftToday: left > 0n ? Number(left / this.limits.grant) : 0, spentLamports: String(this.spent) }; }
   private roll() {
     const d = new Date(this.now()).toISOString().slice(0, 10);
     if (d !== this.day) { this.day = d; this.spent = 0n; this.byWallet.clear(); }
   }
+}
+
+/** Limits from the environment (FAUCET_GRANT_LAMPORTS, FAUCET_MAX_BALANCE_LAMPORTS, FAUCET_PER_IP_HOUR, FAUCET_DAILY_LAMPORTS); an unset or unreadable value keeps the default. A venue's phones share one address, so the box raises the per-address count. */
+export function limitsFromEnv(env: NodeJS.ProcessEnv = process.env): FaucetLimits {
+  const big = (k: string, d: bigint) => (/^\d+$/.test(env[k] ?? "") && BigInt(env[k]!) > 0n ? BigInt(env[k]!) : d);
+  const int = (k: string, d: number) => (/^\d+$/.test(env[k] ?? "") && Number(env[k]) > 0 ? Number(env[k]) : d);
+  return {
+    grant: big("FAUCET_GRANT_LAMPORTS", DEFAULT_LIMITS.grant),
+    maxBalance: big("FAUCET_MAX_BALANCE_LAMPORTS", DEFAULT_LIMITS.maxBalance),
+    perIpHour: int("FAUCET_PER_IP_HOUR", DEFAULT_LIMITS.perIpHour),
+    dailyTotal: big("FAUCET_DAILY_LAMPORTS", DEFAULT_LIMITS.dailyTotal),
+  };
 }

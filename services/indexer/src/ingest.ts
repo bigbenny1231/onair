@@ -45,6 +45,10 @@ export class Ingestor extends EventEmitter<IngestEvents> {
   private readonly inflight = new Map<string, Promise<void>>();
   private finalityTimer: NodeJS.Timeout | null = null;
   private stopped = false;
+  /** One websocket pool for all 14 subscriptions (kit multiplexes up to 100 subscriptions per socket); a client per watcher opened 14 sockets, over a free RPC plan's connection cap. */
+  private subs?: ReturnType<typeof createSolanaRpcSubscriptions>;
+  private resync: Promise<void> | null = null;
+  private lastResync = 0;
   /** Count of transactions stored since start (health and tests). */
   stored = 0;
 
@@ -130,11 +134,28 @@ export class Ingestor extends EventEmitter<IngestEvents> {
     await this.putRawAccount(program, addr, raw.data, raw.lamports, slot);
   }
 
+  private subscriptions() {
+    return (this.subs ??= createSolanaRpcSubscriptions(this.o.wsUrl));
+  }
+
+  /** One account resync at a time, at most every 15 s: seven watchers that drop together (or a websocket the RPC refuses) used to run 7 x 7 getProgramAccounts a second. */
+  private resyncAccounts(): Promise<void> {
+    if (this.resync) return this.resync;
+    const wait = Math.max(0, this.lastResync + 15_000 - Date.now());
+    this.resync = sleep(wait)
+      .then(() => this.syncAccounts())
+      .catch(() => undefined)
+      .finally(() => { this.lastResync = Date.now(); this.resync = null; });
+    return this.resync;
+  }
+
   private async watchAccounts(program: OnairProgram, id: string): Promise<void> {
-    const subs = createSolanaRpcSubscriptions(this.o.wsUrl);
+    const subs = this.subscriptions();
+    let backoff = 1000;
     while (!this.stopped) {
       try {
         const it = await subs.programNotifications(address(id), { encoding: "base64", commitment: "confirmed" }).subscribe({ abortSignal: this.ac.signal });
+        backoff = 1000;
         for await (const n of it) {
           const acc = n.value.account;
           await this.putRawAccount(program, n.value.pubkey, Uint8Array.from(Buffer.from(acc.data[0], "base64")), BigInt(acc.lamports), Number(n.context.slot));
@@ -142,8 +163,9 @@ export class Ingestor extends EventEmitter<IngestEvents> {
       } catch (e) {
         if (this.stopped) return;
         this.log("account subscription dropped; resyncing", { program, error: String(e) });
-        await sleep(1000);
-        await this.syncAccounts().catch(() => undefined);
+        await sleep(backoff);
+        backoff = Math.min(backoff * 2, 30_000);
+        await this.resyncAccounts();
       }
     }
   }
@@ -151,10 +173,12 @@ export class Ingestor extends EventEmitter<IngestEvents> {
   /* ---------------- transactions ---------------- */
 
   private async watchLogs(program: OnairProgram, id: string): Promise<void> {
-    const subs = createSolanaRpcSubscriptions(this.o.wsUrl);
+    const subs = this.subscriptions();
+    let backoff = 1000;
     while (!this.stopped) {
       try {
         const it = await subs.logsNotifications({ mentions: [address(id)] }, { commitment: "confirmed" }).subscribe({ abortSignal: this.ac.signal });
+        backoff = 1000;
         for await (const n of it) {
           if (n.value.err) continue;
           void this.ingest(n.value.signature);
@@ -162,7 +186,8 @@ export class Ingestor extends EventEmitter<IngestEvents> {
       } catch (e) {
         if (this.stopped) return;
         this.log("log subscription dropped; backfilling", { program, error: String(e) });
-        await sleep(1000);
+        await sleep(backoff);
+        backoff = Math.min(backoff * 2, 30_000);
         await this.backfill(program).catch(() => undefined);
       }
     }

@@ -128,6 +128,7 @@ fi
 rm -rf "$APP/deploy/keys"
 if [ -d "$KEYS" ]; then ln -s "$KEYS" "$APP/deploy/keys"; else mkdir -p "$APP/deploy/keys/gateway"; fi
 HAVE_HOUSE=0
+LATE_FAIL=0
 [ -s "$KEYS/house/house-keeper.json" ] && [ -s "$KEYS/house/house-feed.hex" ] && [ -s "$KEYS/keeper/keeper.json" ] && [ -s "$KEYS/settler/settler.json" ] && [ -s "$KEYS/proof/payer.json" ] \
   && [ -n "${HOUSE_STREAMS:-}" ] && [ -n "${HOUSE_AUTHORITY:-}" ] && HAVE_HOUSE=1
 ANTHROPIC=""
@@ -137,7 +138,7 @@ HAVE_AI=0
 
 log "settings"
 # Every value below lands in deploy/.env unquoted: refuse a newline, a single quote, a backtick or a $ (compose would read it as more than one value).
-for v in ONAIR_DOMAIN ACME_EMAIL SOLANA_RPC_URL SOLANA_WS_URL HOUSE_RPC_URL INDEXER_CORS_ORIGIN ONAIR_PROGRAM_IDS HOUSE_STREAMS HOUSE_AUTHORITY HOUSE_CHAIN ONAIR_CORE_PROGRAM_ID ONAIR_CALLS_PROGRAM_ID ONAIR_PROOF_PROGRAM_ID; do
+for v in ONAIR_DOMAIN ACME_EMAIL SOLANA_RPC_URL SOLANA_WS_URL HOUSE_RPC_URL INDEXER_CORS_ORIGIN ONAIR_PROGRAM_IDS HOUSE_STREAMS HOUSE_AUTHORITY HOUSE_CHAIN ONAIR_CORE_PROGRAM_ID ONAIR_CALLS_PROGRAM_ID ONAIR_PROOF_PROGRAM_ID FAUCET_WATCH; do
   val=${!v:-}
   case "$val" in *$'\n'*|*'$'*|*\'*|*'`'*) echo "$v has a character deploy/.env cannot hold" >&2; exit 1;; esac
 done
@@ -181,12 +182,20 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   # lifts this; the house runner also gets 18 s for an open_call to confirm (OPEN_TIMEOUT_MS = 12 s betting + 18 s).
   echo "KEEPER_INTERVAL_MS=${KEEPER_INTERVAL_MS:-20000}"
   echo "KEEPER_POKE_MS=${KEEPER_POKE_MS:-15000}"
+  # The keeper's proof scans (disputes, verdicts, panels: getProgramAccounts, 10 credits each on a metered RPC) run every 6th pass (2 min); their deadlines are hours.
+  echo "KEEPER_SLOW_EVERY=${KEEPER_SLOW_EVERY:-6}"
   echo "SETTLER_INTERVAL_MS=${SETTLER_INTERVAL_MS:-5000}"
   echo "OPEN_TIMEOUT_MS=${OPEN_TIMEOUT_MS:-30000}"
   # The house runner's own RPC (its open_call is the one step with a deadline): a private devnet endpoint when HOUSE_RPC_URL is set
   # (the DEVNET_HOUSE_RPC_URL secret), so the other services' polling stays on the public RPC and off its credit budget.
   echo "HOUSE_SOLANA_RPC_URL=${HOUSE_RPC_URL:-${SOLANA_RPC_URL:-https://api.devnet.solana.com}}"
   # Browsers on the web app's origin open the relay's sockets and post coin screenings to the agents.
+  # A venue's phones are one address: the relay's per-address socket cap (24, about 8 phones at 3 sockets each) is raised for the demo.
+  echo "RELAY_MAX_SOCKETS_PER_IP=${RELAY_MAX_SOCKETS_PER_IP:-150}"
+  # Devnet fee faucet: a venue is one address too (the defaults were 3 grants an hour per address and 3 SOL a day). 0.1 SOL per grant.
+  echo "FAUCET_PER_IP_HOUR=${FAUCET_PER_IP_HOUR:-60}"
+  echo "FAUCET_DAILY_LAMPORTS=${FAUCET_DAILY_LAMPORTS:-6000000000}"
+  echo "FAUCET_WATCH=${FAUCET_WATCH:-}"
   echo "RELAY_CORS_ORIGIN=${INDEXER_CORS_ORIGIN:-}"
   echo "AGENTS_STUDIO_ORIGINS=${INDEXER_CORS_ORIGIN:-}"
   # Agents: Studio coin screening only. The screening and verdict keys are real; the vault roles get throwaway keys and the feeder
@@ -255,7 +264,8 @@ if [ "$HAVE_HOUSE" = 1 ]; then
   for s in keeper settler; do
     id=$(dc ps -q "$s")
     st=$(health "$s"); rc=$(docker inspect -f '{{.RestartCount}}' "$id" 2>/dev/null || echo 0)
-    [ "$st" = running ] && [ "$rc" = 0 ] || { dc logs --tail 60 "$s"; echo "$s is not running steadily ($st, $rc restarts)" >&2; exit 1; }
+    # Not fatal yet: the AI gateway and agents below must still start, or one flaky keeper boot would also switch coin screening off.
+    [ "$st" = running ] && [ "$rc" = 0 ] || { dc logs --tail 60 "$s"; echo "$s is not running steadily ($st, $rc restarts)" >&2; LATE_FAIL=1; }
   done
 else
   log "no service keys: house runner, relay, keeper, settler and proof worker stay off"
@@ -274,6 +284,26 @@ else
 fi
 dc ps
 rm -rf "$ROOT/app.old"
+[ "$LATE_FAIL" = 0 ] || { echo "a service above is not steady: see its log lines" >&2; exit 1; }
+
+log "housekeeping (disk)"
+# Every deploy builds new images and leaves the old layers behind, and the house runner writes one replay bundle per window and never deletes
+# them (about 5000 a day on three streams): without this an 80 GB disk fills over a few days and Postgres and Docker stop together.
+docker image prune -f >/dev/null 2>&1 || true
+docker builder prune -f --filter until=24h >/dev/null 2>&1 || true
+cat > /etc/cron.hourly/onair-disk <<'CRONEOF'
+#!/bin/sh
+# Hourly: at 80% disk, drop house replay bundles older than 6 h (older than 3 days at 70%), old images and build cache.
+use=$(df --output=pcent /var/lib/docker | tail -1 | tr -dc 0-9)
+dir=/var/lib/docker/volumes/onair_house_data/_data/bundles
+if [ -d "$dir" ]; then
+  if [ "${use:-0}" -ge 80 ]; then find "$dir" -type f -mmin +360 -delete; docker image prune -af --filter until=24h >/dev/null 2>&1; docker builder prune -af >/dev/null 2>&1
+  elif [ "${use:-0}" -ge 70 ]; then find "$dir" -type f -mtime +3 -delete; fi
+fi
+journalctl --vacuum-size=200M >/dev/null 2>&1
+exit 0
+CRONEOF
+chmod 755 /etc/cron.hourly/onair-disk
 # The faucet's public address, for indexer-deploy's top-up step (base58 of the public half of the keypair file).
 [ -s "$KEYS/faucet/faucet.json" ] && python3 -c 'import json,sys
 b=bytes(json.load(open(sys.argv[1]))[32:]); A="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"; n=int.from_bytes(b,"big"); s=""

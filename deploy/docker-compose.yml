@@ -31,6 +31,7 @@ services:
       RL_STUDIO_TEXT_EVENTS: ${RL_STUDIO_TEXT_EVENTS:-30}
       RL_TEXT_EVENTS: ${RL_TEXT_EVENTS:-600}
       RL_STUDIO_SCREEN_EVENTS: ${RL_STUDIO_SCREEN_EVENTS:-120}
+      RL_FAUCET_EVENTS: ${RL_FAUCET_EVENTS:-60}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -365,6 +366,7 @@ services:
       KEEPER_CONCURRENCY: ${KEEPER_CONCURRENCY:-4}
       # P5-01: rent / dust cranks (close_*) and the vault withdrawal queues: a pass every N keeper passes, at most N closes per pass.
       KEEPER_CLOSE_EVERY_PASSES: ${KEEPER_CLOSE_EVERY_PASSES:-15}
+      KEEPER_SLOW_EVERY: ${KEEPER_SLOW_EVERY:-1}
       KEEPER_CLOSE_BUDGET: ${KEEPER_CLOSE_BUDGET:-25}
       KEEPER_WITHDRAW_BATCH: ${KEEPER_WITHDRAW_BATCH:-5}
     volumes:
@@ -440,6 +442,7 @@ services:
       RELAY_MODERATION_ON_ERROR: ${RELAY_MODERATION_ON_ERROR:-hold}
       GATEWAY_URL: http://ai-gateway:8787
       GATEWAY_TOKEN: ${GATEWAY_TOKEN_RELAY:?set GATEWAY_TOKEN_RELAY in .env}
+      RELAY_MAX_SOCKETS_PER_IP: ${RELAY_MAX_SOCKETS_PER_IP:-24}
       RELAY_CHAT_BURST: ${RELAY_CHAT_BURST:-5}
       RELAY_CHAT_REFILL_MS: ${RELAY_CHAT_REFILL_MS:-2000}
       RELAY_CHAT_MAX_LEN: ${RELAY_CHAT_MAX_LEN:-280}

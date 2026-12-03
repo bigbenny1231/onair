@@ -93,6 +93,8 @@ export interface KeeperOptions {
   closeBudget?: number;
   /** A closeouts pass runs every this many passes (the first pass included). Default 15. */
   closeEveryPasses?: number;
+  /** The proof phases (disputes, verdicts, panels: three getProgramAccounts scans, their deadlines are hours or days) run every this many passes (KEEPER_SLOW_EVERY, default 1 = every pass). On a metered RPC 6 cuts the keeper's scans by a third. */
+  slowEveryPasses?: number;
   /** Calls (and rides) read in full per closeouts pass; the rest wait their turn (a rotating cursor). Default 200. */
   closeScan?: number;
   /** Withdrawal requests per process_withdrawals transaction. Default 5. */
@@ -193,10 +195,11 @@ export class Keeper {
   private readonly raise: (msg: string, extra?: Record<string, unknown>) => void;
   private readonly clock: () => Promise<number>;
   private readonly closeIx: CloseIx;
-  private readonly opt: Required<Pick<KeeperOptions, "priorityMicroLamports" | "rebroadcastMs" | "concurrency" | "closeBudget" | "closeEveryPasses" | "closeScan" | "withdrawBatch">>;
+  private readonly opt: Required<Pick<KeeperOptions, "priorityMicroLamports" | "rebroadcastMs" | "concurrency" | "closeBudget" | "closeEveryPasses" | "slowEveryPasses" | "closeScan" | "withdrawBatch">>;
   private readonly dammConfigTable?: readonly string[];
   private readonly dammHistory?: DammHistory;
   private closePasses = 0;
+  private slowPasses = 0;
   private passes = 0;
   private lastGood: { chain: number; wall: number } | null = null;
   /** Settled calls whose verdict already carries a pot: never read again in this process. */
@@ -218,6 +221,7 @@ export class Keeper {
       concurrency: Math.max(1, o.concurrency ?? DEFAULT_CONCURRENCY),
       closeBudget: o.closeBudget ?? DEFAULT_CLOSE_BUDGET,
       closeEveryPasses: Math.max(1, o.closeEveryPasses ?? DEFAULT_CLOSE_EVERY_PASSES),
+      slowEveryPasses: Math.max(1, o.slowEveryPasses ?? 1),
       closeScan: Math.max(1, o.closeScan ?? 200),
       withdrawBatch: Math.max(1, o.withdrawBatch ?? DEFAULT_WITHDRAW_BATCH),
     };
@@ -279,10 +283,11 @@ export class Keeper {
     const now = await this.chainNow();
     const out: KeeperAction[] = [];
     // R3-1 residual: an OPEN dispute is heard only if its panel is drawn before LAPSE_SECS; the draw is permissionless, so it comes first in every pass.
-    out.push(...(await this.phase("disputes", () => this.disputePanels(now))));
+    const slow = this.slowPasses++ % this.opt.slowEveryPasses === 0;
+    if (slow) out.push(...(await this.phase("disputes", () => this.disputePanels(now))));
     out.push(...(await this.phase("calls", () => this.calls(now))));
-    out.push(...(await this.phase("verdicts", () => this.verdicts(now))));
-    out.push(...(await this.phase("panels", () => this.panels(now))));
+    if (slow) out.push(...(await this.phase("verdicts", () => this.verdicts(now))));
+    if (slow) out.push(...(await this.phase("panels", () => this.panels(now))));
     out.push(...(await this.phase("perps", () => this.perps(now))));
     out.push(...(await this.phase("markets", () => this.markets(now))));
     if (this.closePasses++ % this.opt.closeEveryPasses === 0) {

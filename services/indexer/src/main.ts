@@ -17,7 +17,7 @@ const cfg = loadConfig();
 const db = new Db(cfg.databaseUrl);
 const applied = await db.migrate();
 if (applied.length) log("migrations applied", { applied });
-const client = new OnairClient({ rpcUrl: cfg.rpcUrl, commitment: "confirmed", programIds: cfg.programIds });
+const client = new OnairClient({ rpcUrl: cfg.rpcUrl, commitment: "confirmed", programIds: cfg.programIds, rpcRetry: true });
 const ingestor = new Ingestor({ db, client, wsUrl: cfg.wsUrl, log, backfillLimit: cfg.backfillLimit, finalityMs: cfg.finalityMs });
 /** Non-zero token mints of a wallet across both token programs (chat holder badges). */
 async function heldMints(wallet: string): Promise<string[]> {

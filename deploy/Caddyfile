@@ -258,12 +258,27 @@
 		rate_limit {
 			zone faucet {
 				key {rl_key}
-				events 10
+				events {$RL_FAUCET_EVENTS:60}
 				window 1h
 			}
 		}
 		request_body {
 			max_size 1KB
+		}
+		reverse_proxy faucet:8796
+	}
+	# The faucet's status (its own balance and the watched service wallets' balances, public addresses only), read by hand during a demo.
+	@faucetstatus {
+		path /faucet/status
+		method GET HEAD
+	}
+	handle @faucetstatus {
+		rate_limit {
+			zone faucetstatus {
+				key {rl_key}
+				events 30
+				window 1m
+			}
 		}
 		reverse_proxy faucet:8796
 	}

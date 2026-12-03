@@ -22,6 +22,7 @@ const keeper = new Keeper({
   concurrency: num(env.KEEPER_CONCURRENCY, 4),
   closeBudget: num(env.KEEPER_CLOSE_BUDGET, 25),
   closeEveryPasses: num(env.KEEPER_CLOSE_EVERY_PASSES, 15),
+  slowEveryPasses: num(env.KEEPER_SLOW_EVERY, 1),
   withdrawBatch: num(env.KEEPER_WITHDRAW_BATCH, 5),
 });
 const ac = new AbortController();

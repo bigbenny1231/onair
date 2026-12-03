@@ -32,6 +32,9 @@ services:
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
       FAUCET_KEYPAIR: /keys/faucet.json
       FAUCET_CORS_ORIGIN: ${INDEXER_CORS_ORIGIN:-}
+      FAUCET_PER_IP_HOUR: ${FAUCET_PER_IP_HOUR:-3}
+      FAUCET_DAILY_LAMPORTS: ${FAUCET_DAILY_LAMPORTS:-3000000000}
+      FAUCET_WATCH: ${FAUCET_WATCH:-}
       PORT: "8796"
     volumes:
       - ./keys/faucet/faucet.json:/keys/faucet.json:ro
