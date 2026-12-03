@@ -16,6 +16,13 @@ export { CREATOR_CALL_FEE, PM_AMM_CREATOR_FEE, EXPOSURE_CAP, MIN_BOND_PLAY_PTS, 
 export { validateProfile, hueFor, streamCategory, profileToCreator, profileToStream } from "./creatorProfile";
 export * from "./timing";
 export * from "./fixtures";
+import { creators as fxCreators, streams as fxStreams } from "./fixtures";
+import { loadOnAir, onAirStreams } from "./onAir";
+// What the lists show (Home, Live, search). Solana mode lists only the streams the indexer's catalog names (see onAir.ts) and their
+// creators; `streams` and `creators` stay the full fixtures for lookups by id. Mock mode: the fixtures as they are.
+const onAir = DATA_SOURCE === "solana" ? await loadOnAir(import.meta.env.VITE_INDEXER_URL as string | undefined) : undefined;
+export const listedStreams = onAir ? onAirStreams(fxStreams, onAir) : fxStreams;
+export const listedCreators = onAir ? fxCreators.filter((c) => listedStreams.some((s) => s.creatorId === c.id)) : fxCreators;
 export { slippageBps, setSlippageBps, onSlippage, SLIPPAGE_CHOICES } from "./settings";
 export { DATA_SOURCE, demoFallback, onChain, copy, realFunds, realModeLine } from "./source";
 export type * from "./types";
