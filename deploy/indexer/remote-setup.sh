@@ -83,10 +83,12 @@ mv "$ROOT/app.new" "$APP"
 log "service keys"
 KEYS=$ROOT/keys
 if [ -d "$ROOT/keys.new" ]; then
-  rm -rf "$ROOT/keys.old"
-  [ -d "$KEYS" ] && mv "$KEYS" "$ROOT/keys.old"
-  mv "$ROOT/keys.new" "$KEYS"
-  rm -rf "$ROOT/keys.old"
+  # Installed in place (same directories), so a running container's bind mount never points at a removed directory.
+  mkdir -p "$KEYS"
+  cp -a "$ROOT/keys.new/." "$KEYS/"
+  # Files no longer in the new set are removed.
+  (cd "$KEYS" && find . -type f | while read -r f; do [ -e "$ROOT/keys.new/$f" ] || rm -f "$f"; done)
+  rm -rf "$ROOT/keys.new"
 fi
 if [ -d "$KEYS" ]; then
   mkdir -p "$KEYS/gateway" "$KEYS/agents" "$KEYS/house" "$KEYS/keeper" "$KEYS/settler"
@@ -109,6 +111,11 @@ HAVE_AI=0
 [ -n "$ANTHROPIC" ] && [ -s "$KEYS/agents/screening.json" ] && HAVE_AI=1
 
 log "settings"
+# Every value below lands in deploy/.env unquoted: refuse a newline, a single quote, a backtick or a $ (compose would read it as more than one value).
+for v in ONAIR_DOMAIN ACME_EMAIL SOLANA_RPC_URL SOLANA_WS_URL INDEXER_CORS_ORIGIN ONAIR_PROGRAM_IDS HOUSE_STREAMS HOUSE_AUTHORITY HOUSE_CHAIN; do
+  val=${!v:-}
+  case "$val" in *$'\n'*|*'$'*|*\'*|*'`'*) echo "$v has a character deploy/.env cannot hold" >&2; exit 1;; esac
+done
 umask 077
 SECRETS=$ROOT/secrets.env
 if [ ! -s "$SECRETS" ]; then
@@ -152,7 +159,11 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   echo "AGENT_DEV_KEYS=true"
   echo "FEEDER_ENABLED=false"
   echo "ANTHROPIC_API_KEY=$ANTHROPIC"
+  # The gateway's own monthly stop for the site's key (USD). Set a spend limit in the Anthropic console as well: that one is the hard stop.
+  echo "GATEWAY_MONTHLY_CAP_USD=${GATEWAY_MONTHLY_CAP_USD:-5}"
 } > "$APP/deploy/.env"
+# The house runner and the relay build from the repository root: keep the settings and the keys out of that build context.
+printf 'deploy/.env\ndeploy/keys\ndeploy/keys/**\n' > "$APP/.dockerignore"
 chmod 600 "$APP/deploy/.env"
 if [ -z "${ACME_EMAIL:-}" ]; then
   sed -i '/^[[:space:]]*email {\$ACME_EMAIL}[[:space:]]*$/d' "$APP/deploy/Caddyfile"
@@ -181,14 +192,17 @@ dc exec -T -e ONAIR_BOOTSTRAP_JSON="$(cat "$APP/devnet/bootstrap.json")" indexer
 
 if [ "$HAVE_HOUSE" = 1 ]; then
   log "start house runner, relay, keeper, settler (chain: ${HOUSE_CHAIN:-solana})"
-  dc up -d --build --no-deps house-runner
+  # --force-recreate: the services read their keys at start, so every deploy starts them with the keys it just installed.
+  dc up -d --build --force-recreate --no-deps house-runner
   wait_healthy house-runner 36
   dc up -d --build --no-deps relay
   wait_healthy relay 36
-  dc up -d --build --no-deps keeper settler
-  sleep 10
+  dc up -d --build --force-recreate --no-deps keeper settler
+  sleep 30
   for s in keeper settler; do
-    [ "$(health "$s")" = running ] || { dc logs --tail 60 "$s"; echo "$s is not running" >&2; exit 1; }
+    id=$(dc ps -q "$s")
+    st=$(health "$s"); rc=$(docker inspect -f '{{.RestartCount}}' "$id" 2>/dev/null || echo 0)
+    [ "$st" = running ] && [ "$rc" = 0 ] || { dc logs --tail 60 "$s"; echo "$s is not running steadily ($st, $rc restarts)" >&2; exit 1; }
   done
 else
   log "no service keys: house runner, relay, keeper and settler stay off"
@@ -197,9 +211,9 @@ fi
 
 if [ "$HAVE_AI" = 1 ] && [ "$HAVE_HOUSE" = 1 ]; then
   log "start AI gateway and agents (Studio coin screening)"
-  dc up -d --build --no-deps ai-gateway
+  dc up -d --build --force-recreate --no-deps ai-gateway
   wait_healthy ai-gateway 36
-  dc up -d --build --no-deps agents
+  dc up -d --build --force-recreate --no-deps agents
   wait_healthy agents 36
 else
   log "no AI key: coin screening stays off (the AI gateway and the agents are not started)"

@@ -68,3 +68,10 @@ test("refuses a key that is not the one bootstrap.json records", () => {
     assert.match(r.stderr, /settler\.json is .* but devnet\/bootstrap\.json records settler/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("only indexer-deploy may read the site's AI key", async () => {
+  const { readdirSync } = await import("node:fs");
+  const dir = new URL("../../.github/workflows/", import.meta.url).pathname;
+  const readers = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f) && /ONAIR_SITE_ANTHROPIC_KEY|ANTHROPIC_API_KEY\s*:\s*\$\{\{\s*secrets\./.test(readFileSync(join(dir, f), "utf8")));
+  assert.deepEqual(readers, ["indexer-deploy.yml"], "the site's Anthropic key is for the box only: no CI, review or other workflow may reference it");
+});

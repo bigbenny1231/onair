@@ -113,7 +113,8 @@ jobs:
           set -euo pipefail
           BASE=${INDEXER_URL%/api}
           n=0
-          for i in $(seq 1 12); do
+          # The indexer may still be catching up on devnet's public RPC: give it up to 5 minutes.
+          for i in $(seq 1 30); do
             n=$(curl -fsS --max-time 10 "$INDEXER_URL/v1/catalog" | jq '.streams | length') && [ "$n" -ge 3 ] && break
             sleep 10
           done
@@ -121,6 +122,13 @@ jobs:
           echo "catalog: $n house streams"
           curl -fsS --max-time 10 "$BASE/relay/health" >/dev/null && echo "relay: ok" || { echo "::error::$BASE/relay/health did not answer"; exit 1; }
           curl -fsS --max-time 10 "$BASE/live/health" >/dev/null && echo "house runner: ok" || { echo "::error::$BASE/live/health did not answer"; exit 1; }
+          if [ -s "$KEYS_DIR/env/anthropic" ]; then
+            # An unsigned request must be refused by the agents themselves (4xx), not by Caddy for a missing upstream (502).
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H 'content-type: application/json' -H 'origin: https://bigbenny1231.github.io' -d '{}' "$BASE/studio/screen-coin")
+            case "$code" in 4??) echo "coin screening: reachable ($code to an unsigned request)";; *) echo "::error::$BASE/studio/screen-coin answered $code"; exit 1;; esac
+          else
+            echo "coin screening: off (no ONAIR_SITE_ANTHROPIC_KEY in the devnet environment)"
+          fi
       - name: Service key balances (devnet SOL)
         run: |
           set -euo pipefail

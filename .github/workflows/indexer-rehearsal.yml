@@ -103,6 +103,9 @@ jobs:
           for i in $(seq 1 30); do curl -fsSk --max-time 5 https://localhost/relay/health >/dev/null && break; sleep 2; done
           curl -fsSk --max-time 5 https://localhost/relay/health; echo
           curl -fsSk --max-time 5 https://localhost/live/health; echo
+          code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H 'content-type: application/json' -d '{}' https://localhost/studio/screen-coin)
+          case "$code" in 4??) echo "coin screening: reachable ($code to an unsigned request)";; *) echo "::error::/studio/screen-coin answered $code"; exit 1;; esac
+          sudo docker exec "$(cd /opt/onair/app/deploy && sudo docker compose --env-file .env -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 ps -q agents)" sh -c 'touch /data/.w && rm /data/.w' && echo "agents data dir: writable"
           cd /opt/onair/app/deploy
           dc() { sudo docker compose --env-file .env -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 "$@"; }
           for s in house-runner relay keeper settler ai-gateway agents; do
