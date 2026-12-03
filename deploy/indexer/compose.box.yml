@@ -1,7 +1,9 @@
 # Overrides for the single 4 GB devnet box (deploy/indexer/remote-setup.sh), layered on deploy/docker-compose.yml:
 #   docker compose --env-file .env -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 ...
-# The box runs no Ollama. The house runner plays its scripted coaches and engine-only chess instead of asking the AI gateway
-# (no model spend for house games), and the relay shows chat lines without the local guard model (its per-wallet rate limits stay on).
+# The box runs no Ollama. With the site's AI key (the AI gateway runs), the house runner asks the gateway for Botball's coach picks and the
+# Engine Room's AI-vs-AI game, but only while someone watches that room (the same viewer gate as the windows), within the gateway's monthly
+# cap; without it, or at the cap, it plays scripted coaches and engine-only chess. The relay shows chat lines without the local guard model
+# (its per-wallet rate limits stay on).
 # It also adds the devnet fee faucet (below), which only this box runs.
 services:
   house-runner:
@@ -16,8 +18,16 @@ services:
       HOUSE_SETTLE_PRIORITY_FEE: ${HOUSE_SETTLE_PRIORITY_FEE:-}
       HOUSE_KEEPER_MIN_LAMPORTS: ${HOUSE_KEEPER_MIN_LAMPORTS:-}
       HOUSE_BUNDLE_RETENTION_HOURS: ${HOUSE_BUNDLE_RETENTION_HOURS:-}
-      AI_GATEWAY_URL: ""
-      AI_GATEWAY_TOKEN: ""
+      # Written by remote-setup.sh only when the AI gateway runs on this box (empty: no gateway, scripted play).
+      AI_GATEWAY_URL: ${HOUSE_AI_GATEWAY_URL:-}
+      AI_GATEWAY_TOKEN: ${HOUSE_AI_GATEWAY_TOKEN:-}
+      # The AI game runs all day (from 00:00 UTC for 24 h), both sides played by the gateway's own model; the viewer gate keeps it to watched hours.
+      # This box's house streams are Play mode: an Engine Room window may take calls on the AI game there (operator-trusted). A Real-mode
+      # stream without gateway attestations would open no Engine Room window while the AI game runs, so keep this short if one ever is.
+      ENGINE_HEADLINE_UTC: ${ENGINE_HEADLINE_UTC:-00:00}
+      HEADLINE_DURATION_MS: ${HEADLINE_DURATION_MS:-86400000}
+      HEADLINE_WHITE_MODEL: ${HEADLINE_WHITE_MODEL:-claude-haiku-5-5}
+      HEADLINE_BLACK_MODEL: ${HEADLINE_BLACK_MODEL:-claude-haiku-5-5}
       OPEN_TIMEOUT_MS: ${OPEN_TIMEOUT_MS:-38000}
       # A private devnet RPC for the house runner when set (remote-setup.sh falls back to SOLANA_RPC_URL).
       SOLANA_RPC_URL: ${HOUSE_SOLANA_RPC_URL:-${SOLANA_RPC_URL:-}}

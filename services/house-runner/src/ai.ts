@@ -45,6 +45,16 @@ export class AiGateway {
   fingerprintError: string | null = null;
   /** The runner's own record of the gateway's decision log (set by the runner); null = not checked. */
   witness: AttestWitness | null = null;
+  /**
+   * Whether a model may be asked now (set by the runner from its viewer gate): a room nobody watches asks no model, so the AI costs nothing
+   * while it is idle. A job refused here rejects at once and the caller falls back to its scripted coach or the engine, exactly as when
+   * the gateway is down. null = always allowed.
+   */
+  active: ((job: "coach_pick" | "headline_chess" | "headline_move") => boolean) | null = null;
+
+  private refuseIdle(job: "coach_pick" | "headline_chess" | "headline_move"): void {
+    if (this.active && !this.active(job)) throw new Error("no viewers: the model is not asked");
+  }
 
   /**
    * P4-04 / P4-01: reads GET /v1/fingerprint. The hash and the attestation key go into the house config root, so the AI behind the coach
@@ -90,6 +100,7 @@ export class AiGateway {
 
   /** P4-01: asks the gateway for its single-shot, signed model move at a position (POST /v1/attest/headline_move). Rejects on any failure. */
   async attestMove(p: { configRoot: string; windowId: number; ply: number; fen: string; history: string[]; mode?: "cloud" | "local"; deadlineMs?: number }): Promise<{ attestation: SignedAttestation; key: string }> {
+    this.refuseIdle("headline_move");
     const ctl = new AbortController();
     const ms = p.deadlineMs ?? this.deadlineMs;
     const timer = setTimeout(() => ctl.abort(new Error(`AI gateway deadline ${ms} ms`)), ms);
@@ -116,6 +127,7 @@ export class AiGateway {
 
   /** Runs one gateway job. Resolves with the job's output when a model answered (status "ok"); rejects otherwise or past `deadlineMs`. */
   async run(p: { job: "coach_pick" | "headline_chess"; input: Record<string, unknown>; requestId?: string; deadlineMs?: number }): Promise<Record<string, unknown>> {
+    this.refuseIdle(p.job);
     const ctl = new AbortController();
     const ms = p.deadlineMs ?? this.deadlineMs;
     const timer = setTimeout(() => ctl.abort(new Error(`AI gateway deadline ${ms} ms`)), ms);

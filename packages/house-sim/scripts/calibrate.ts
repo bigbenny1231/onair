@@ -14,7 +14,7 @@ import { nodeStockfishTransport } from "../node/index.ts";
 
 const BW = Number(process.argv[2] ?? 400);
 const EW = Number(process.argv[3] ?? 60);
-const GAP_TICKS = Math.round(19.5 * 60); // open 12 s + beacon ~3.5 s + verdict 4 s
+const GAP_TICKS = Math.round(27.5 * 60); // open 20 s + beacon ~3.5 s + verdict 4 s
 const ent = (tag: string, i: number) => sha256(new ByteWriter().ascii(tag).u32(i).finish());
 
 await initPhysics();

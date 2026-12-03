@@ -320,6 +320,8 @@ export class EngineChannel extends HouseChannel<EngineSave> {
     const legal = sim.legalMoves();
     const wid = this.attestWindowId();
     const configRoot = bytesToHex(this.deps.configRoot);
+    // Nobody watches the room: the model is not asked (the engine plays), and that is not a gateway failure.
+    if (gw.active && !gw.active("headline_move")) return null;
     try {
       const got = await gw.attestMove({ configRoot, windowId: wid ?? this.nextWindowId, ply, fen, history: sim.state.moves, mode: this.askMode() });
       const a = got.attestation;

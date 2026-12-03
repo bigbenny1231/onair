@@ -1,4 +1,4 @@
-/** The six Botball tactic cards. A coach plays one per window during the 12 s open phase. */
+/** The six Botball tactic cards. A coach plays one per window during the 20 s open phase. */
 export const CARD_IDS = ["press", "overload_left", "overload_right", "park_the_bus", "counter", "long_ball"] as const;
 export type CardId = (typeof CARD_IDS)[number];
 

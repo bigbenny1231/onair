@@ -2,7 +2,7 @@
  * Service contracts. The UI only ever talks to these interfaces (via `api` in data/index.ts).
  * `mock/` implements them in memory. `src/data/solana` (VITE_DATA=solana) implements the same contracts on:
  *  - StreamService   → stream catalog + LiveKit room events; calls from `onair_calls` on the MagicBlock ephemeral rollup
- *  - CallService     → `onair_calls` place_call (session-signed). 30-second calls: open 12 s, lock, 30 s watch, verdict
+ *  - CallService     → `onair_calls` place_call (session-signed). 30-second calls: open 20 s, lock, 30 s watch, verdict
  *  - RideService     → `onair_calls` RideRound: join_ride, cash_out, settle_call steps the index
  *  - MarketService   → `onair_markets` over pm-AMM (segment, stream and season markets), buy and sell early
  *  - PerpService     → `onair_perps` bounded turbo perps, Tempo vault as counterparty, mark from pm-AMM (15 s average)

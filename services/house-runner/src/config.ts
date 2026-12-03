@@ -17,6 +17,8 @@ export interface RunnerConfig {
   headlineModels: [string, string];
   /** Daily headline game start, "HH:MM" UTC; empty disables it. */
   headlineUtc: string;
+  /** How long the daily headline (AI vs AI) game runs from headlineUtc, ms (HEADLINE_DURATION_MS, default 1 hour, at most 24 hours: all day). */
+  headlineDurationMs: number;
   /**
    * Calls on LLM headline games (default on, set HEADLINE_WINDOWS=false to cut them). With the AI gateway's attestation key pinned in the
    * config root every model move is gateway-signed and single-shot, so Real-mode streams take calls on the headline game too (P4-01).
@@ -133,9 +135,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     coachModel: env.COACH_MODEL ?? "claude-haiku-5-5",
     headlineModels: [env.HEADLINE_WHITE_MODEL ?? "claude-haiku-5-5", env.HEADLINE_BLACK_MODEL ?? "gemini-flash"],
     headlineUtc: env.ENGINE_HEADLINE_UTC ?? "01:00",
+    headlineDurationMs: intIn(env.HEADLINE_DURATION_MS, 3_600_000, 60_000, 86_400_000, "HEADLINE_DURATION_MS"),
     headlineWindows: env.HEADLINE_WINDOWS !== "false",
     headlineRealStreams: realStreamsOf(env.HEADLINE_REAL_STREAMS),
-    openTimeoutMs: intIn(env.OPEN_TIMEOUT_MS, 30_000, 15_000, 300_000, "OPEN_TIMEOUT_MS"),
+    openTimeoutMs: intIn(env.OPEN_TIMEOUT_MS, 30_000, 25_000, 300_000, "OPEN_TIMEOUT_MS"),
     voidCap: { max: intIn(env.VOID_CAP_MAX, 3, 0, 1000, "VOID_CAP_MAX"), of: intIn(env.VOID_CAP_OF, 20, 1, 1000, "VOID_CAP_OF"), cooldownMs: intIn(env.VOID_COOLDOWN_MS, 3_600_000, 1000, 7 * 86_400_000, "VOID_COOLDOWN_MS") },
     feedWorker: env.FEED_WORKER !== "false",
     botballMatchWindows: Number(env.BOTBALL_MATCH_WINDOWS ?? 20),

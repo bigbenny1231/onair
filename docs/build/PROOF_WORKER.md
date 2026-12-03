@@ -21,7 +21,7 @@ sign state checkpoints in the house runner instead.
 2. **Frames.** One frame every 2 s, scaled to 1280 wide, mjpeg (`-q:v 4`). The JPEG is split out of the
    pipe byte for byte, stored under `sha256(bytes)` (`/data/frames/ab/<hash>.jpg`) and re-hashed on every
    read. The same ffmpeg writes rolling 2 s MPEG-TS segments for the clip.
-3. **Call windows.** `POST /calls {callId, streamId, openAt}` (unix ms; lock = open + 12 s, watch ends
+3. **Call windows.** `POST /calls {callId, streamId, openAt}` (unix ms; lock = open + 20 s, watch ends
    30 s later). Every frame whose timestamp falls in `[openAt, watchEndsAt]` joins the call in time order;
    frames from the last 120 s are attached if the call is registered late. Calls may overlap.
 4. **Close.** At `watchEndsAt` + 1.5 s grace: root over the call's frames, `first_ts`/`last_ts` in unix

@@ -18,6 +18,7 @@ const Portfolio = lazy(() => import("@/routes/Portfolio"));
 const Studio = lazy(() => import("@/routes/Studio"));
 const Resolvers = lazy(() => import("@/routes/Resolvers"));
 const Kit = lazy(() => import("@/routes/Kit"));
+const HowItWorks = lazy(() => import("@/routes/HowItWorks"));
 const IntroSting = lazy(() => import("@/components/brand/IntroSting"));
 const Overlays = lazy(() => import("@/components/flows/Overlays"));
 
@@ -95,6 +96,7 @@ function Frame() {
               <Route path="/studio/*" element={<Studio />} />
               <Route path="/resolvers" element={<Resolvers />} />
               <Route path="/kit" element={<Kit />} />
+              <Route path="/how-it-works" element={<HowItWorks />} />
               <Route path="*" element={<Home />} />
             </Routes>
           </Suspense></ErrorBoundary>
