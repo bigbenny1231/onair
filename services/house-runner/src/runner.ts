@@ -333,7 +333,7 @@ export class HouseRunner {
     this.timers = [];
     await this.server?.close();
     await this.host?.close();
-    if (this.chain instanceof SolanaHouseChain) await this.chain.drain();
+    if (this.chain instanceof SolanaHouseChain) { this.chain.close(); await this.chain.drain(); }
     if (this.ownsEngine) this.engine?.terminate();
   }
 }

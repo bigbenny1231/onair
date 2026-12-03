@@ -106,6 +106,9 @@ export interface SolanaHouseChainOptions {
 
 type Step = () => Promise<void>;
 
+/** Config root commit errors that waiting cannot fix (a wrong key set or a conflicting commitment): the retry loop stops on these. */
+const PERMANENT_CONFIG_ERROR = /holds a different hash|is not registered|is not a house creator|feed key is .* but this runner signs/;
+
 /** SPL Memo v2. */
 export const MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr" as Address;
 
@@ -165,11 +168,11 @@ export class SolanaHouseChain implements ChainAdapter {
 
   /**
    * For /status: whether the house config root is on chain (no window opens before it) and the last few failed chain steps, so an
-   * operator can see WHY windows void without shell access. Addresses in the error text stay (they are public); URLs do not, since an
-   * RPC URL can carry an API key.
+   * operator can see WHY windows void without shell access. Addresses in the error text stay (they are public); URLs and file paths do not (an RPC URL can carry an API key,
+   * a path shows the box layout).
    */
   health(): { configCommitted: boolean; recentFailures: { step: string; error: string; at: number }[] } {
-    const clean = (m: string) => m.replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>").slice(0, 300);
+    const clean = (m: string) => m.replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>").replace(/(^|[\s'"(=])\/[\w.\-/]{2,}/g, "$1<path>").slice(0, 300);
     return {
       configCommitted: !this.configRequested || this.configCommitted,
       recentFailures: this.failures.slice(-5).map((f) => ({ step: f.step, error: clean(f.error), at: f.at })),
@@ -346,21 +349,39 @@ export class SolanaHouseChain implements ChainAdapter {
   commitHouseConfig(a: { configRoot: string }): Promise<void> {
     this.configRequested = true;
     // Keeps trying until it lands: one failed send (a rate-limited public RPC, a dropped connection) must not leave the runner
-    // unable to open any window until it is restarted. Each failure is still logged and listed on /status.
+    // unable to open any window until it is restarted. Errors that cannot clear by waiting stop the loop, and so does close().
+    // Each failure is logged and shown on /status (repeats replace the previous entry, so other steps stay visible).
     return this.enqueue("config", "commitHouseConfig", async () => {
-      for (let attempt = 1; ; attempt++) {
+      for (let attempt = 1; !this.closed; attempt++) {
         try {
           await this.commitRoot(a.configRoot, "house config root");
           this.configCommitted = true;
           return;
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
-          this.failures.push({ step: `commitHouseConfig (try ${attempt})`, error: msg, at: Date.now() });
-          if (this.failures.length > 200) this.failures.shift();
+          const last = this.failures.at(-1);
+          const entry = { step: `commitHouseConfig (try ${attempt})`, error: msg, at: Date.now() };
+          if (last?.step.startsWith("commitHouseConfig")) this.failures[this.failures.length - 1] = entry;
+          else { this.failures.push(entry); if (this.failures.length > 200) this.failures.shift(); }
+          if (PERMANENT_CONFIG_ERROR.test(msg)) { this.log(`[chain] house config root commit failed and will not clear by retrying: ${msg}`); return; }
           this.log(`[chain] house config root commit failed (try ${attempt}): ${msg}; retrying`);
-          await new Promise((r) => setTimeout(r, Math.min(60_000, (this.o.pollMs ?? 700) * 2 ** Math.min(attempt, 7))));
+          await this.sleepUnlessClosed(Math.min(60_000, (this.o.pollMs ?? 700) * 2 ** Math.min(attempt, 7)));
         }
       }
+    });
+  }
+
+  private closed = false;
+  private wake: (() => void) | null = null;
+  /** Stops background retry loops (the config root commit); call before drain() on shutdown. */
+  close(): void {
+    this.closed = true;
+    this.wake?.();
+  }
+  private sleepUnlessClosed(ms: number): Promise<void> {
+    return new Promise((r) => {
+      const t = setTimeout(() => { this.wake = null; r(); }, ms);
+      this.wake = () => { clearTimeout(t); this.wake = null; r(); };
     });
   }
 
@@ -384,7 +405,11 @@ export class SolanaHouseChain implements ChainAdapter {
     return this.enqueueValue(`${a.channel}:open`, `openCall ${a.channel} #${a.windowId}`, async () => {
       if (!secret) throw new Error("openCall needs the window secret to seal the on-chain commitment");
       // Wait a little for a commit in flight (the first window after start), never for the retry loop: the window voids and the next one tries again.
-      if (this.configRequested && !this.configCommitted) await Promise.race([this.queues.get("config"), new Promise((r) => setTimeout(r, 8_000))]);
+      if (this.configRequested && !this.configCommitted) {
+        let t: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([this.queues.get("config"), new Promise((r) => { t = setTimeout(r, 8_000); })]);
+        clearTimeout(t);
+      }
       if (this.configRequested && !this.configCommitted) throw new Error("the house config root is not committed on chain yet; no window opens before it");
       const known = this.callFor(a.channel, a.windowId);
       if (known) return this.lockOf(known);
