@@ -45,7 +45,9 @@ export function deriveFeedSeed(masterSeed: Uint8Array, authority: string): Uint8
 export class FeedKeyDeriver {
   readonly #cache = new Map<string, KeyPairSigner>();
   readonly #master: Uint8Array;
-  constructor(masterSeed: Uint8Array, private readonly maxCached = 2048) {
+  readonly maxCached: number;
+  constructor(masterSeed: Uint8Array, maxCached = 2048) {
+    this.maxCached = maxCached;
     if (masterSeed.length !== 32) throw new Error("the master feed seed must be 32 bytes");
     this.#master = Uint8Array.from(masterSeed);
   }
