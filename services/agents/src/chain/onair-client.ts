@@ -75,6 +75,8 @@ export interface StreamAccount {
   authority: string; creator: string; operator: string; id: bigint; mode: number; is_house: boolean; coin_mint: string;
   next_call: bigint; next_ride: bigint; active_ride: string; creator_fees: bigint; protocol_fees: bigint;
   holder_fees: bigint; resolver_fees: bigint; bump: number;
+  /** P1-04: house streams, bit i = the i-th most recent resolved call voided for no reveal; and when the last such void happened (unix s). */
+  void_bits: number; last_void_at: bigint;
 }
 export interface VerdictAccount {
   subject: string; grade: number; outcome: number; status: number; evidence_root: Uint8Array; drand_round: bigint;
