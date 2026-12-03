@@ -11,7 +11,7 @@ services:
       OPEN_TIMEOUT_MS: ${OPEN_TIMEOUT_MS:-30000}
   keeper:
     environment:
-      KEEPER_POKE_MS: ${KEEPER_POKE_MS:-30000}
+      KEEPER_POKE_MS: ${KEEPER_POKE_MS:-15000}
   relay:
     environment:
       RELAY_MODERATION: logging

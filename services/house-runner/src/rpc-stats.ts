@@ -33,3 +33,22 @@ export function installRpcStats(rpcUrl: string, f: { fetch: typeof fetch } = glo
     }
   }) as typeof fetch;
 }
+
+/**
+ * A @solana/kit error is "Solana error #-32002; Decode this error by running `npx @solana/errors decode -- -32002 '<base64>'`", the
+ * base64 holding the simulation's context (its program logs among it). Shows the error code and the last program log lines instead.
+ */
+export function explainRpcError(m: string): string {
+  const hit = /Solana error #(-?\d+); Decode this error by running `npx @solana\/errors decode -- -?\d+ '([A-Za-z0-9+/=]+)'`/.exec(m);
+  if (!hit) return m;
+  try {
+    const ctx = new URLSearchParams(Buffer.from(hit[2]!, "base64").toString("utf8"));
+    const logs = JSON.parse(ctx.get("logs") ?? "[]") as unknown;
+    const tail = Array.isArray(logs) ? logs.filter((l): l is string => typeof l === "string").slice(-4) : [];
+    const err = ctx.get("__code") ?? hit[1];
+    return `RPC error ${err}${tail.length ? `: ${tail.join(" | ")}` : " (no program logs)"}`;
+  } catch {
+    return m;
+  }
+}
+

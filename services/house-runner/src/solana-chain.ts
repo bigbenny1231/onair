@@ -30,7 +30,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname } from "node:path";
 import { AccountRole, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import { bytesToHex, type ChannelName, type FeedSigner } from "@onair/house-sim";
-import { rpcStats, type RpcStats } from "./rpc-stats.ts";
+import { explainRpcError, rpcStats, type RpcStats } from "./rpc-stats.ts";
+export { explainRpcError };
 import { base58Encode, fromHex, pubkeyBytes, toHex } from "./chain/idl-codec.ts";
 import {
   CALL_PHASE,
@@ -106,24 +107,6 @@ export interface SolanaHouseChainOptions {
 }
 
 type Step = () => Promise<void>;
-
-/**
- * A @solana/kit error is "Solana error #-32002; Decode this error by running `npx @solana/errors decode -- -32002 '<base64>'`", the
- * base64 holding the simulation's context (its program logs among it). Shows the error code and the last program log lines instead.
- */
-export function explainRpcError(m: string): string {
-  const hit = /Solana error #(-?\d+); Decode this error by running `npx @solana\/errors decode -- -?\d+ '([A-Za-z0-9+/=]+)'`/.exec(m);
-  if (!hit) return m;
-  try {
-    const ctx = new URLSearchParams(Buffer.from(hit[2]!, "base64").toString("utf8"));
-    const logs = JSON.parse(ctx.get("logs") ?? "[]") as unknown;
-    const tail = Array.isArray(logs) ? logs.filter((l): l is string => typeof l === "string").slice(-4) : [];
-    const err = ctx.get("__code") ?? hit[1];
-    return `RPC error ${err}${tail.length ? `: ${tail.join(" | ")}` : " (no program logs)"}`;
-  } catch {
-    return m;
-  }
-}
 
 /** Config root commit errors that waiting cannot fix (a wrong key set or a conflicting commitment): the retry loop stops on these. */
 const PERMANENT_CONFIG_ERROR = /holds a different hash|is not registered|is not a house creator|feed key is .* but this runner signs/;
@@ -518,7 +501,8 @@ export class SolanaHouseChain implements ChainAdapter {
    * left holding stakes. Runs on the open lane, after the open step that may still be in flight.
    */
   abandonOpen(a: { channel: ChannelName; windowId: number; reason: string }): Promise<void> {
-    return this.runOnLane(`${a.channel}:open`, `abandonOpen ${a.channel} #${a.windowId}`, async () => {
+    let toVoid: { call: string; keeper: TransactionSigner } | null = null;
+    const lookup = this.runOnLane(`${a.channel}:open`, `abandonOpen ${a.channel} #${a.windowId}`, async () => {
       const call = this.callOrPending(a.channel, a.windowId);
       if (!call) return;
       const c = await this.client.account<CallAccount>("onair_calls", call, "Call");
@@ -532,9 +516,16 @@ export class SolanaHouseChain implements ChainAdapter {
       const { keeper } = await this.ready();
       this.voided.add(call);
       this.persist();
-      // The void itself runs on the channel's lane, not this one: its retries must not hold up the next window's open_call (on a slow
-      // RPC that turned every late open into the next window's timeout). A call already past lock voids at its reveal deadline anyway.
-      void this.enqueue(a.channel, `void abandoned ${a.channel} #${a.windowId}`, () => this.retry(() => this.voidNow(call, keeper), 2));
+      toVoid = { call, keeper };
+    });
+    // The void runs on a lane of its own: its retries must hold up neither the next window's open_call (on a slow RPC that turned
+    // every late open into the next window's timeout) nor its lock and settle. An abandoned window never gets lockCall, settle or
+    // voidCall, so nothing needs ordering against it. The promise settles only after the void ran, so the runner's inflight marker
+    // (kept for restarts) lasts until then. A call already past lock voids at its reveal deadline anyway.
+    return lookup.then(() => {
+      const v = toVoid as { call: string; keeper: TransactionSigner } | null;
+      if (!v) return;
+      return this.runOnLane(`${a.channel}:abandon`, `void abandoned ${a.channel} #${a.windowId}`, () => this.retry(() => this.voidNow(v.call, v.keeper), 2));
     });
   }
 

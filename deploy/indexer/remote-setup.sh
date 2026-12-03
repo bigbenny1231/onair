@@ -177,10 +177,10 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   echo "HOUSE_STREAMS=${HOUSE_STREAMS:-}"
   # Every service on this box shares one address on the RPC (the public devnet RPC rate limits per address): crank less often.
   # The keeper's pass lists program accounts (getProgramAccounts, the most rate-limited call on the public RPC), so it runs every 20 s,
-  # its perp mark pokes every 30 s and the settler every 5 s, leaving the house runner's open_call room. A private RPC (DEVNET_RPC_URL)
+  # its perp mark pokes every 15 s and the settler every 5 s, leaving the house runner's open_call room. A private RPC (DEVNET_RPC_URL)
   # lifts this; the house runner also gets 18 s for an open_call to confirm (OPEN_TIMEOUT_MS = 12 s betting + 18 s).
   echo "KEEPER_INTERVAL_MS=${KEEPER_INTERVAL_MS:-20000}"
-  echo "KEEPER_POKE_MS=${KEEPER_POKE_MS:-30000}"
+  echo "KEEPER_POKE_MS=${KEEPER_POKE_MS:-15000}"
   echo "SETTLER_INTERVAL_MS=${SETTLER_INTERVAL_MS:-5000}"
   echo "OPEN_TIMEOUT_MS=${OPEN_TIMEOUT_MS:-30000}"
   # Browsers on the web app's origin open the relay's sockets and post coin screenings to the agents.
