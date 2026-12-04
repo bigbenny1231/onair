@@ -117,12 +117,12 @@ async function shot(page, name) {
 /** Runs the steps of one flow in order. After a failure the remaining steps are recorded as skipped (they depend on it). */
 async function flow(name, steps) {
   let broken = null;
-  for (const [label, page, fn] of steps) {
+  for (const [label, page, fn, opts] of steps) {
     const t0 = Date.now();
     if (broken) { results.push({ flow: name, step: label, status: "skipped", detail: `after: ${broken}` }); console.log(`[SKIPPED] ${name} / ${label}`); continue; }
     let status = "pass", detail = "";
     try { detail = (await fn()) ?? ""; } catch (e) {
-      if (e instanceof Pending) { status = "pending"; detail = e.message; } else { status = "fail"; detail = e instanceof Error ? e.message : String(e); broken = label; }
+      if (e instanceof Pending) { status = "pending"; detail = e.message; } else { status = "fail"; detail = e instanceof Error ? e.message : String(e); if (!opts?.soft) broken = label; }
     }
     const p = typeof page === "function" ? page() : page;
     if (status !== "pass" && p) console.log(`  page ${p.url()}:\n    ${(await bodyText(p)).replace(/\s*\n\s*/g, " | ").slice(0, 900)}`);
@@ -182,7 +182,13 @@ await flow("visitor", [
       if (PROGRAMS.onair_calls && info.value.owner !== PROGRAMS.onair_calls) throw new Error(`${slug} stream ${e.play} is owned by ${info.value.owner}, not onair_calls`);
     }
     S.botball = cat.streams.find((x) => x.id === "botball").play;
-    // the hero's switcher lists all three house rooms
+    S.house = house;
+    const onHome = await until("a house room on the home page", async () => { const t = await bodyText(A.page); const n = house.filter((h) => t.includes(h.title)).map((h) => h.title); return n.length && n; }, { timeout: 45_000 });
+    return `${house.map((h) => h.title).join(", ")} (accounts on chain); home shows ${onHome.join(", ")}`;
+  }],
+  // its own step (soft: the rest of the visitor flow does not depend on it)
+  ["home hero lists all three house rooms; live sections list them", () => A.page, async () => {
+    const house = S.house;
     await until("all three house rooms in the home hero", async () => { const t = await bodyText(A.page); return house.every((h) => t.includes(h.title)); }, { timeout: 45_000 })
       .catch(async (e) => { const t = await bodyText(A.page); throw new Error(`${e.message}; home shows ${house.filter((h) => t.includes(h.title)).map((h) => h.title).join(", ") || "none"}`); });
     // the live sections under the hero ("Calls about to lock" / "All live") should list rooms that are on air
@@ -191,8 +197,9 @@ await flow("visitor", [
     const listed = house.filter((h) => live.includes(h.title)).map((h) => h.title);
     S.homeLiveNote = listed.length ? `live sections list ${listed.join(", ")}` : "the Calls about to lock / All live sections list no room while the house rooms are live";
     if (!listed.length) await shot(A.page, "home-live-sections-empty");
-    return `${house.map((h) => h.title).join(", ")} (accounts on chain) in the home hero; ${S.homeLiveNote}`;
-  }],
+    if (!listed.length) throw new Error(`all three rooms in the hero, but ${S.homeLiveNote}`);
+    return `all three rooms in the hero; ${S.homeLiveNote}`;
+  }, { soft: true }],
   ["open Botball", () => A.page, async () => {
     const link = A.page.locator('a[href*="/live/botball"]').first();
     if (await link.count()) await link.click().catch(() => go(A.page, "/live/botball")); else await go(A.page, "/live/botball");
@@ -314,8 +321,10 @@ await flow("creator", [
       const x = await bodyText(B.page);
       return /PRICE \/ 1K\s*\n?\s*[0-9]/i.test(x) && /SINCE LAUNCH\s*\n?\s*[+\-−]?[0-9]/i.test(x) && /HOLDERS\s*\n?\s*[0-9]/i.test(x) && x;
     }, { timeout: 60_000, every: 1500 });
-    const price = (t.match(/PRICE \/ 1K\s*\n?\s*([0-9][0-9.,]*)/i) ?? [])[1];
-    if (!(Number(String(price).replace(/,/g, "")) > 0)) throw new Error(`price ${price} is not positive`);
+    if (!(Number(ic.price) > 0)) throw new Error(`the indexer's chain-read price is ${ic.price}`);
+    // the header's price is an animated digit ticker; the market section's "Price / 1K" stat is plain text
+    const price = [...t.matchAll(/PRICE \/ 1K\s*\n\s*([0-9][0-9.,]*)\s*(pts|SOL)/gi)].map((m) => m[1]).pop();
+    if (!(Number(String(price).replace(/,/g, "")) > 0)) throw new Error(`the coin page shows no positive Price / 1K (${price})`);
     const change = (t.match(/SINCE LAUNCH\s*\n?\s*([^\n]+)/i) ?? [])[1]?.trim();
     const holders = (t.match(/HOLDERS\s*\n?\s*([0-9][^\n]*)/i) ?? [])[1]?.trim();
     if (Number(String(holders).replace(/[^0-9.]/g, "")) !== Number(ic.holders)) throw new Error(`the page shows ${holders} holders, the indexer (chain) ${ic.holders}`);
@@ -418,8 +427,9 @@ await flow("markets", [
   }],
   ["place a small perp trade (Play mode)", () => C.page, async () => {
     const pts = await until("the viewer's free points (chain)", async () => (await pointsOf(C.address)) > 0 || false, { timeout: 90_000, every: 3000 });
-    const preset = C.page.getByRole("button", { name: "100", exact: true }).first();
-    if (await preset.isVisible().catch(() => false)) await preset.click();
+    // a small order that fits the side's room (1% of the seeded pool's depth): 1x leverage, 10 pts
+    await C.page.locator('input[aria-label="Leverage"]').evaluate((el) => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; set.call(el, "1"); el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); }).catch(() => {});
+    await C.page.getByLabel("Collateral").first().fill("10").catch(() => {});
     const btn = C.page.getByRole("button", { name: /Hold to (long|short)/ }).first();
     if (!(await btn.isVisible().catch(() => false))) pending("no order button on the perp page (perp page labels are being changed on another branch)");
     if (!(await btn.isEnabled())) {
