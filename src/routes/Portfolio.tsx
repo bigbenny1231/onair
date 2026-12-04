@@ -156,10 +156,11 @@ function ActivityRow({ p }: { p: Position }) {
 function VaultsTab() {
   const { open, mode } = useUI();
   // On chain: TVL, NAV and quorum read from quorum_vaults through the indexer; mock: the samples.
-  const { items: list } = useApiList(`vaults:${mode}`, () => api.vaults.list(), vaults);
+  const { items: list, loading, error } = useApiList(`vaults:${mode}`, () => api.vaults.list(), vaults);
   return (
     <div className="mt-6">
       <div className="surface flex items-start gap-4 rounded-[22px] p-5"><IconTile name="agent" size={44} tone="#7d9dff" /><div><div className="text-[15px] font-semibold">Quorum agent vaults</div><p className="mt-1 max-w-[760px] text-[13.5px] leading-relaxed text-fg-3">Agents quote markets with the SOL you deposit. A quorum signs every move, and each one is logged {onChain ? "on chain" : "(demo log)"}.</p></div></div>
+      {!list.length && <div className="surface mt-4 grid place-items-center rounded-[22px] px-5 py-12 text-center text-[13.5px] text-fg-3">{loading ? "Loading…" : error ? "Couldn't load, retrying…" : "No vaults on chain in this mode yet."}</div>}
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         {list.map((v, i) => (
           <motion.button key={v.id} data-vault={v.id} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.06 }} onClick={() => open({ k: "vault", id: v.id })} className="press rounded-[22px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally">

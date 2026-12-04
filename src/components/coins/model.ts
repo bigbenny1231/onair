@@ -1,6 +1,6 @@
 /** Show Coin view-model: holder level, next level, costs and live holder moments, all derived from the data layer. */
 import { useEffect, useState } from "react";
-import { api, coins, costForTokens, questions, streams, useCatalogVersion, useWallet } from "@/data";
+import { api, coins, costForTokens, onChain, questions, streams, useCatalogVersion, useWallet } from "@/data";
 import type { Coin, Mode, PerkTier, Position } from "@/data/types";
 import { useUI } from "@/state/ui";
 
@@ -48,6 +48,8 @@ export const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padSt
 
 export interface HolderMoment { id: string; level: number; icon: PerkTier["icon"]; kicker: string; title: string; options?: [string, string]; split?: number; period: number; perk: string }
 export function momentsFor(c: Coin, streamId?: string): HolderMoment[] {
+  // These are illustrations on looping timers (a sample question, a countdown nothing on chain runs): a chain build shows none.
+  if (onChain) return [];
   const v = c.votes[0];
   const q = (streamId && questions[streamId]?.[2]) || questions[streams.find((s) => s.creatorId === c.creatorId)?.id ?? ""]?.[2] || "Next big moment lands this minute?";
   // A new Show Coin has no vote yet (votes: []): the vote moment is left out rather than read from nothing.
@@ -57,3 +59,12 @@ export function momentsFor(c: Coin, streamId?: string): HolderMoment[] {
     { id: `${c.sym}-call`, level: 2, icon: "spark", kicker: "Holder-only call · +10% payout", title: q, period: 95, perk: c.perks[2].tier },
   ];
 }
+
+/* ---------- figures that may have no real source yet (Solana mode marks them in Coin.known) ---------- */
+export const knows = (c: Coin, k: keyof NonNullable<Coin["known"]>) => !c.known || c.known[k] !== false;
+/** "+4.2%", or "—" when nothing reports the coin's 24h move. */
+export const changeLabel = (c: Coin, suffix = "%") => (knows(c, "change24h") ? `${c.change24h >= 0 ? "+" : ""}${c.change24h}${suffix}` : "—");
+export const changeTone = (c: Coin, soft = false) => (!knows(c, "change24h") ? (soft ? "bg-white/[.06] text-fg-3" : "text-fg-3") : c.change24h >= 0 ? (soft ? "bg-yes-soft text-yes" : "text-yes") : soft ? "bg-no-soft text-no" : "text-no");
+export const holdersLabel = (c: Coin, f: (n: number) => string) => (knows(c, "holders") ? f(c.holders) : "—");
+/** The curve is full: only once the pool's own graduation point is known. */
+export const graduated = (c: Coin) => knows(c, "supply") && c.maxSupply > 0 && c.supply >= c.maxSupply;

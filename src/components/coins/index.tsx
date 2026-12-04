@@ -8,7 +8,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, coinPx, coinPxFmt, coins, compact, money, pxPer1K } from "@/data";
+import { api, coinPx, coinPxFmt, coins, compact, fmt, money, onChain, pxPer1K } from "@/data";
 import type { Coin as CoinT, Mode, PerkTier } from "@/data/types";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
@@ -16,7 +16,7 @@ import { spring } from "@/design/tokens";
 import { haptic } from "@/hooks";
 import { Coin } from "@/components/marks/bound";
 import { Ticker } from "@/components/ui/Ticker";
-import { costIn, levelOf, mmss, momentsFor, oneLiner, useLoopCountdown, useShowCoin, type HolderMoment } from "./model";
+import { changeLabel, changeTone, costIn, holdersLabel, levelOf, mmss, momentsFor, oneLiner, useLoopCountdown, useShowCoin, type HolderMoment } from "./model";
 
 export { oneLiner, useShowCoin, levelOf } from "./model";
 
@@ -184,6 +184,7 @@ export function HolderMomentCard({ c, m, unlocked, streamId, className, dense }:
 export function HolderMoments({ sym, streamId, className }: { sym: string; streamId?: string; className?: string }) {
   const v = useShowCoin(sym); if (!v) return null;
   const ms = momentsFor(v.c, streamId);
+  if (!ms.length) return null;
   return (
     <section className={className} aria-label={`$${sym} holder perks live now`}>
       <div className="flex items-end justify-between gap-3">
@@ -216,12 +217,12 @@ export function CoinEntry({ sym, streamId, className }: { sym: string; streamId?
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2"><span className="num text-[15.5px] font-semibold">${sym}</span><span className="rounded-full px-1.5 py-px text-[9.5px] font-bold uppercase tracking-[.1em]" style={{ color: c.hue, background: tint(c.hue, 14) }}>Show Coin</span>
               <span className="num ml-auto whitespace-nowrap text-[12.5px] font-semibold text-fg-1">{coinPxLabel2(sym, mode)}<span className="font-normal text-fg-3">/1K</span></span></div>
-            <div className="mt-0.5 flex items-start gap-2"><span className="min-w-0 flex-1 text-[13px] leading-snug text-fg-2">{c.pitch}</span><span className={cn("num shrink-0 text-[12px] font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}%</span></div>
+            <div className="mt-0.5 flex items-start gap-2"><span className="min-w-0 flex-1 text-[13px] leading-snug text-fg-2">{c.pitch}</span><span className={cn("num shrink-0 text-[12px] font-semibold", changeTone(c))}>{changeLabel(c)}</span></div>
           </div>
         </div>
         <div className="mt-3 flex items-center gap-2.5 border-t pt-3" style={{ borderColor: tint(c.hue, 14) }}>
           <LevelPips idx={lvl.idx} hue={c.hue} size="sm" />
-          <span className="line-clamp-2 min-w-0 flex-1 text-[12px] leading-snug text-fg-3">{lvl.idx >= 0 ? <><b className="font-semibold" style={{ color: c.hue }}>{lvl.cur!.tier}</b>{lvl.next ? <> · {money(nextCost, mode)} to {lvl.next.tier}</> : " · top level"}</> : <>Fan from <b className="font-semibold text-fg-2">{money(nextCost, mode)}</b> · {compact(c.holders)} holders</>}</span>
+          <span className="line-clamp-2 min-w-0 flex-1 text-[12px] leading-snug text-fg-3">{lvl.idx >= 0 ? <><b className="font-semibold" style={{ color: c.hue }}>{lvl.cur!.tier}</b>{lvl.next ? <> · {money(nextCost, mode)} to {lvl.next.tier}</> : " · top level"}</> : <>Fan from <b className="font-semibold text-fg-2">{money(nextCost, mode)}</b> · {holdersLabel(c, compact)} holders</>}</span>
           <span className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-full pl-3 pr-2 text-[12.5px] font-semibold text-ink-0" style={{ background: c.hue }}>{lvl.idx >= 0 ? "Level up" : `Get $${sym}`}<Icon name="chevronRight" size={14} /></span>
         </div>
       </div>
@@ -241,7 +242,7 @@ export function CoinEntry({ sym, streamId, className }: { sym: string; streamId?
         </div>
         <div className="shrink-0 text-right">
           <div className="num text-[15px] font-semibold"><Ticker value={coinPx(sym, mode)} format={coinPxFmt(mode)} flash /> <span className="text-[11.5px] font-medium text-fg-3">{mode === "play" ? "pts" : "SOL"}/1K</span></div>
-          <div className="num text-[12px] text-fg-3"><span className={cn("font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}%</span> · {compact(c.holders)} holders</div>
+          <div className="num text-[12px] text-fg-3"><span className={cn("font-semibold", changeTone(c))}>{changeLabel(c)}</span> · {holdersLabel(c, compact)} holders</div>
         </div>
         <span className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-[12px] px-4 text-[13.5px] font-semibold text-ink-0 shadow-[0_10px_28px_-12px_var(--h)] transition-[filter] group-hover:brightness-110" style={{ background: c.hue, ["--h" as string]: c.hue }}>{lvl.idx >= 0 ? "Level up" : `Get $${sym}`}<Icon name="arrowRight" size={14} /></span>
       </div>
@@ -298,13 +299,20 @@ export function ShowCoinSteps({ className, hue = "#ff4f1a" }: { className?: stri
   );
 }
 
+/** When a coin graduates, from its own pool on chain (unknown until read), the demo curve's point in the mock. */
+function graduationWhen(sym: string): string {
+  if (!onChain) return "At 47M tokens sold (85 SOL, 8,500 points in Play)";
+  const g = api.coins.curve?.(sym);
+  return g && g.maxM > 0 ? `At ${g.maxM >= 10 ? fmt(g.maxM) : g.maxM.toFixed(2)}M tokens sold (${fmt(g.gradSol, g.gradSol < 10 ? 2 : 0)} SOL, ${fmt(g.gradSol * 100)} points in Play)` : "When the curve fills,";
+}
+
 export function RisksDisclosure({ sym, className, defaultOpen }: { sym: string; className?: string; defaultOpen?: boolean }) {
   const [o, set] = useState(!!defaultOpen);
   const rows: [string, string][] = [
     ["Price follows a curve", `Every buy nudges the $${sym} price up and every sell nudges it down. Early backers pay less.`],
     ["Perks follow what you hold", "Your level updates the moment your balance changes. Sell below a level and its perks lock again."],
     ["Sell anytime", "Sell back to the curve whenever you want. You may get back less than you paid."],
-    ["Graduation", "At 47M tokens sold (85 SOL, 8,500 points in Play) the coin graduates to an open pool and its liquidity is locked forever."],
+    ["Graduation", `${graduationWhen(sym)} the coin graduates to an open pool and its liquidity is locked forever.`],
     ["For perks, not a payout", "Show Coins are for perks and backing creators. Nothing here promises you'll get back more than you paid."],
   ];
   return (
@@ -339,7 +347,7 @@ export function ShowCoinCard({ sym, rank, className }: { sym: string; rank?: str
           <div className="truncate text-[13px] text-fg-3">{cr.name}</div>
         </div>
         <div className="flex flex-col items-end gap-1">
-          <span className={cn("num rounded-full px-2 py-0.5 text-[12px] font-semibold", c.change24h >= 0 ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}%</span>
+          <span className={cn("num rounded-full px-2 py-0.5 text-[12px] font-semibold", changeTone(c, true))}>{changeLabel(c)}</span>
           {rank && <span className="text-[10.5px] font-semibold uppercase tracking-[.1em] text-fg-4">{rank}</span>}
         </div>
       </div>
@@ -350,7 +358,7 @@ export function ShowCoinCard({ sym, rank, className }: { sym: string; rank?: str
       </div>
       <div className="num mt-4 grid grid-cols-3 gap-2 text-[11px] text-fg-4">
         <div><div className="uppercase tracking-[.1em]">Price / 1K</div><div className="mt-0.5 text-[14px] font-semibold text-fg-1"><Ticker value={coinPx(sym, mode)} format={coinPxFmt(mode)} /> <span className="text-[11px] font-medium text-fg-3">{mode === "play" ? "pts" : "SOL"}</span></div></div>
-        <div><div className="uppercase tracking-[.1em]">Holders</div><div className="mt-0.5 text-[14px] font-semibold text-fg-1">{compact(c.holders)}</div></div>
+        <div><div className="uppercase tracking-[.1em]">Holders</div><div className="mt-0.5 text-[14px] font-semibold text-fg-1">{holdersLabel(c, compact)}</div></div>
         <div><div className="uppercase tracking-[.1em]">You</div><div className="mt-1"><LevelPips idx={lvl.idx} hue={c.hue} size="sm" /></div></div>
       </div>
       <div className="relative z-[2] mt-auto flex items-center gap-2 pt-4">

@@ -13,7 +13,7 @@ import { Ticker } from "@/components/ui/Ticker";
 import { HoldButton } from "@/components/ui/HoldButton";
 import { Sheet } from "@/components/ui/Sheet";
 import { Segmented } from "@/components/ui";
-import { costIn, levelOf, momentsFor, useShowCoin } from "./model";
+import { changeLabel, changeTone, costIn, holdersLabel, levelOf, momentsFor, useShowCoin } from "./model";
 import { HolderMomentCard, LevelPill, RisksDisclosure, ShowCoinTip, TierLadder, tint } from "./index";
 
 /* ================= buy ================= */
@@ -152,8 +152,8 @@ function CoinSheetBody({ sym, streamId, focus }: { sym: string; streamId?: strin
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><h2 className="num text-[24px] font-semibold tracking-[-0.03em]">${sym}</h2><span className="rounded-full px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-[.1em]" style={{ color: c.hue, background: tint(c.hue, 14) }}>Show Coin</span><ShowCoinTip /></div>
         <div className="num mt-0.5 flex flex-wrap items-center gap-x-2 text-[12.5px] text-fg-3">
           <span className="font-semibold text-fg-1"><Ticker value={coinPx(sym, mode)} format={coinPxFmt(mode)} flash /> {mode === "play" ? "pts" : "SOL"}<span className="font-normal text-fg-3"> / 1K</span></span>
-          <span className={cn("font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}% 24h</span>
-          <span>{fmt(c.holders)} holders</span>
+          <span className={cn("font-semibold", changeTone(c))}>{changeLabel(c)} 24h</span>
+          <span>{holdersLabel(c, fmt)} holders</span>
         </div>
       </div>
     </div>
@@ -166,7 +166,7 @@ function CoinSheetBody({ sym, streamId, focus }: { sym: string; streamId?: strin
       <div className="mt-1.5 text-[12px] text-fg-3">{lvl.next ? <>{compact(lvl.toNext)} more to <b className="font-semibold text-fg-2">{lvl.next.tier}</b> · {lvl.next.name.toLowerCase()}</> : "Top level. Thanks for backing them."}</div>
     </div>
   );
-  const moments = (
+  const moments = ms.length > 0 && (
     <div>
       <div className="mb-2 flex items-center gap-2 text-[10.5px] font-bold uppercase tracking-[.12em] text-fg-3"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />{streamId ? "Live in this stream" : "Live for holders now"}</div>
       <div className="space-y-2">{ms.map((m) => <HolderMomentCard key={m.id} c={c} m={m} unlocked={lvl.idx >= m.level} streamId={streamId} dense />)}</div>

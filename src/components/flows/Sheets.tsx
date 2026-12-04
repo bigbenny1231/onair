@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import { Icon } from "@/components/icons";
-import { api, coins, copy, fmt, money, onChain, realFunds, realModeLine, streams, toUnit, useVaultLog, useWallet, vaults } from "@/data";
+import { api, coins, copy, fmt, money, onChain, realFunds, realModeLine, streams, toUnit, useApiList, useVaultLog, useWallet, vaults } from "@/data";
+import type { Vault } from "@/data/types";
 import type { Proof } from "@/data/types";
 import { useUI } from "@/state/ui";
 import { Sheet } from "../ui/Sheet";
@@ -302,7 +303,14 @@ export function VaultSheet() {
   return <Sheet open={open} onClose={close} title="Vault">{open && <VaultBody id={sheet.id} />}</Sheet>;
 }
 function VaultBody({ id }: { id: string }) {
-  const v = vaults.find((x) => x.id === id)!;
+  const mode = useUI((s) => s.mode);
+  // Mock: the samples. On chain: the vault as the indexer reads it from quorum_vaults (the list the Vaults tab shows); none: nothing to show.
+  const list = useApiList(`vaults:${mode}`, () => api.vaults.list(), vaults);
+  const v = list.items.find((x) => x.id === id);
+  if (!v) return <div className="grid place-items-center py-12 text-center text-[13.5px] text-fg-3">{list.loading ? "Loading…" : list.error ? "Couldn't load, retrying…" : "This vault is not on chain in this mode."}</div>;
+  return <VaultView v={v} id={id} />;
+}
+function VaultView({ v, id }: { v: Vault; id: string }) {
   const mode = useUI((s) => s.mode); const { toast, close } = useUI();
   const w = useWallet();
   const [amt, setAmt] = useState(mode === "play" ? 1000 : 1);
@@ -321,6 +329,7 @@ function VaultBody({ id }: { id: string }) {
       </div>
       <div className="mt-4"><Sparkline data={v.series} color="#23e5a1" height={70} width={400} /></div>
       <Micro className="mt-5">Where the money goes</Micro>
+      {!v.alloc.length && <p className="mt-2 text-[13px] text-fg-3">Nothing deployed yet.</p>}
       <div className="mt-2.5 space-y-2">{v.alloc.map(([k, n]) => <div key={k} className="grid grid-cols-[130px_1fr_40px] items-center gap-3 text-[13px]"><span className="text-fg-2">{k}</span><Bar value={n} /><span className="num text-right text-fg-2">{n}%</span></div>)}</div>
       <Micro className="mt-5">Agent log</Micro>
       <div className="num mt-2 space-y-1.5 rounded-[14px] bg-black/30 p-3 text-[12px]">{log.map((e) => <div key={e.id} className="flex items-center gap-2.5"><Identicon seed={`${v.id}-${e.agent}`} kind="agent" size={20} /><span className="shrink-0 text-play">{e.agent}</span><span className="min-w-0 flex-1 text-fg-2">{e.text}</span><span className="shrink-0 text-fg-3">{e.signed[0]}/{e.signed[1]} signed</span></div>)}</div>

@@ -1,14 +1,20 @@
 /* Earnings: what the creator's streams, markets and coin paid out over 30 days, and where each number comes from. */
 import { useState } from "react";
 import { Bar, Button, Micro } from "@/components/ui";
-import { api, money, toUnit, useEarnings, useOwn } from "@/data";
+import { api, money, toUnit, useEarnings, useOwn, useStudio } from "@/data";
 import { useUI } from "@/state/ui";
+import { graduated } from "@/components/coins/model";
 
 export function Earnings() {
   const own = useOwn();
   const mode = useUI((s) => s.mode);
   const toast = useUI((s) => s.toast);
-  const e = useEarnings();
+  const all = useEarnings();
+  // On chain only the sources with a real figure are shown (call fees from the indexer's settled calls); none earned yet: no figure at all.
+  const known = useStudio().fees30dKnown;
+  const rows = known ? all.rows.filter((r) => known[r.id as keyof typeof known]) : all.rows;
+  const e = { rows, total: rows.reduce((a, r) => a + r.amount, 0) };
+  const none = !!known && e.total <= 0;
   const [busy, setBusy] = useState(false);
   const coin = own?.coin;
   const collect = async () => {
@@ -16,7 +22,7 @@ export function Earnings() {
     setBusy(true);
     try {
       await api.coins.claimFees({ sym: coin.sym, kind: "creation", mode });
-      if (coin.supply >= coin.maxSupply) {
+      if (graduated(coin)) {
         await api.coins.claimFees({ sym: coin.sym, kind: "surplus", mode });
         await api.coins.claimFees({ sym: coin.sym, kind: "migration", mode });
         toast({ title: "Migration fees collected", tone: "neutral" });
@@ -30,6 +36,7 @@ export function Earnings() {
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <div className="surface min-w-0 rounded-[24px] p-5 md:p-6">
         <Micro>Creator earnings · 30 days</Micro>
+        {none ? <p data-earnings-empty className="mt-3 text-[14px] text-fg-3">Earnings appear after your first settled call.</p> : <>
         <div className="num mt-2 break-words text-[36px] font-semibold tracking-[-0.04em]">{money(toUnit(e.total, mode), mode)}</div>
         <div className="mt-5 divide-y divide-line-1">
           {e.rows.map((r) => (
@@ -44,7 +51,7 @@ export function Earnings() {
               <Bar value={e.total > 0 ? (r.amount / e.total) * 100 : 0} color="#ff4f1a" className="mt-3" />
             </div>
           ))}
-        </div>
+        </div></>}
         {api.coins.claimFees && coin && (
           <div className="mt-4">
             <Button variant="secondary" size="md" disabled={busy} onClick={collect}>{busy ? "Collecting…" : "Collect fees"}</Button>

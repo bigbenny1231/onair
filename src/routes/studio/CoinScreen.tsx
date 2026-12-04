@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Icon } from "@/components/icons";
-import { api, fmt, money, pxPer1K, useOwn, useStudio } from "@/data";
+import { api, fmt, money, onChain, pxPer1K, useCatalogVersion, useOwn, useStudio } from "@/data";
 import type { Coin } from "@/data/types";
-import { CurveChart } from "@/components/charts/CurveChart";
+import { CurveChart, CurvePriceOnly } from "@/components/charts/CurveChart";
+import { graduated, holdersLabel, knows } from "@/components/coins/model";
 import { Button, Stat } from "@/components/ui";
 import { Coin as CoinMark } from "@/components/marks/bound";
 import { useUI } from "@/state/ui";
@@ -39,7 +40,12 @@ function CoinManager({ coin: c, startAdding = false }: { coin: Coin; startAdding
     setBusy(false);
   };
 
+  useCatalogVersion(); // the pool's figures arrive after the first render
+  // The graduation point and the curve: the coin's own DBC config on chain (unknown until its pool is read), the demo curve in the mock.
+  const curve = onChain ? api.coins.curve?.(c.sym) : undefined;
+  const supplyKnown = knows(c, "supply") && c.maxSupply > 0;
   const remaining = Math.max(0, c.maxSupply - c.supply);
+  const feesKnown = !st.fees30dKnown || st.fees30dKnown.coin;
   // Lowest holder level first; `index` stays the position the service knows the perk by.
   const levels = c.perks.map((p, index) => ({ p, index })).sort((a, b) => a.p.hold - b.p.hold);
   const full = c.perks.length >= MAX_PERKS;
@@ -51,14 +57,14 @@ function CoinManager({ coin: c, startAdding = false }: { coin: Coin; startAdding
           <CoinMark sym={c.sym} size={52} ring />
           <div className="min-w-0">
             <div className="num truncate text-[20px] font-semibold">${c.sym}</div>
-            <div className="text-[13px] text-fg-3">{Math.round((c.supply / c.maxSupply) * 100)}% to graduation · {fmt(c.holders)} holders</div>
+            <div className="text-[13px] text-fg-3">{supplyKnown ? `${Math.round((c.supply / c.maxSupply) * 100)}% to graduation` : "Graduation —"} · {holdersLabel(c, fmt)} holders</div>
           </div>
         </div>
-        <div className="mt-5"><CurveChart supply={c.supply} max={c.maxSupply} hue={c.hue} fmtPrice={(p) => pxPer1K(p, mode)} /></div>
+        <div className="mt-5">{!onChain ? <CurveChart supply={c.supply} max={c.maxSupply} hue={c.hue} fmtPrice={(p) => pxPer1K(p, mode)} /> : curve && curve.maxM > 0 ? <CurveChart supply={c.supply} max={curve.maxM} hue={c.hue} fmtPrice={(p) => pxPer1K(p, mode)} priceAt={curve.priceAt} /> : <CurvePriceOnly price={api.coins.price(c.sym)} supply={supplyKnown ? c.supply : undefined} fmtPrice={(p) => pxPer1K(p, mode)} />}</div>
         <div className="mt-4 grid grid-cols-2 gap-4 border-t border-line-1 pt-4 sm:grid-cols-3">
-          <Stat label="Your fees · 30d" value={money(st.fees30d.coin, mode, 1)} tone="yes" />
+          {feesKnown && <Stat label="Your fees · 30d" value={money(st.fees30d.coin, mode, 1)} tone="yes" />}
           <Stat label="Holder fund" value="Trading fees" sub="coin trading fees go to the holder fund" />
-          <Stat className="col-span-2 sm:col-span-1" label="Graduation" value={`${fmt(remaining, 1)}M left`} sub={graduationLine()} />
+          <Stat className="col-span-2 sm:col-span-1" label="Graduation" value={supplyKnown ? `${fmt(remaining, remaining < 10 ? 2 : 1)}M left` : "—"} sub={!onChain ? graduationLine() : curve ? `${fmt(curve.maxM, curve.maxM < 10 ? 2 : 0)}M tokens · ${mode === "play" ? `${fmt(curve.gradSol * 100)} pts` : `${fmt(curve.gradSol, 2)} SOL`}` : "read from the coin's pool"} />
         </div>
       </div>
 
@@ -84,7 +90,7 @@ function CoinManager({ coin: c, startAdding = false }: { coin: Coin; startAdding
         {full && <p className="mt-2 text-[12px] text-fg-3">A coin has at most {MAX_PERKS} holder levels.</p>}
         {chain && api.coins.claimFees && <div className="mt-3 flex flex-wrap gap-2">
           <Button size="md" variant="secondary" disabled={busy} onClick={() => void collect("creation", "Pool-creation fee collected")}>Collect pool-creation fee</Button>
-          {c.supply >= c.maxSupply && <Button size="md" variant="secondary" disabled={busy} onClick={() => void collect("surplus", "Pool surplus collected").then(() => collect("migration", "Migration fee collected"))}>Collect migration fees</Button>}
+          {graduated(c) && <Button size="md" variant="secondary" disabled={busy} onClick={() => void collect("surplus", "Pool surplus collected").then(() => collect("migration", "Migration fee collected"))}>Collect migration fees</Button>}
         </div>}
       </div>
 
