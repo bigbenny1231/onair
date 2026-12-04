@@ -1,4 +1,4 @@
-import { createPublicKey, randomBytes, verify } from "node:crypto";
+import { createPublicKey, randomBytes, timingSafeEqual, verify } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { getAddressEncoder, getProgramDerivedAddress, address, type Address } from "@solana/kit";
@@ -147,35 +147,115 @@ export function verifyStudioRequest<P>(body: unknown, action: string, nowS: numb
 
 /** Where the creator's encoder sends video for one session. */
 export interface IngestSession {
+  /** the session's secret: it authenticates the publisher and names the session in later Studio requests */
   streamKey: string;
   ingestUrl: string;
   whipUrl?: string;
+  /** what the browser sends as its WHIP bearer token (default: streamKey) */
+  whipToken?: string;
+  /** where viewers watch the stream (HLS playlist), when the ingest serves one */
+  hlsUrl?: string;
+  /** the two OBS fields (Settings > Stream > Custom), when they differ from ingestUrl + streamKey */
+  obs?: { server: string; streamKey: string };
   source: SourceSpec;
+  /** what restore() needs besides the key and path to rebuild this session after a restart (absent: the session cannot be restored) */
+  persist?: Record<string, unknown>;
   close(): Promise<void>;
 }
 export interface StudioIngress {
-  kind: "livekit" | "rtmp";
-  open(streamId: string, opts?: { allowScreenShare?: boolean }): Promise<IngestSession>;
+  kind: "livekit" | "rtmp" | "mediamtx";
+  /** `path`: the stream's public on-chain address (MediaMTX names its path after it) */
+  open(streamId: string, opts?: { allowScreenShare?: boolean; path?: string }): Promise<IngestSession>;
+  /** Rebuilds a session saved before a restart (same key, same URLs); undefined when it cannot be. */
+  restore?(saved: { streamId: string; streamKey: string; path: string; persist: Record<string, unknown> }): IngestSession | undefined;
+  /** True when this ingest can take a phone's WHIP publish (known before a session starts). */
+  whip?: boolean;
 }
 
 /** The worker's own RTMP ingest (an authenticating gate, then ffmpeg on stdin): one per session, on a port from a small pool. */
 export function rtmpIngress(o: { listenUrl: string; publicUrl: string; portBase: number; ports: number }): StudioIngress {
   const used = new Set<number>();
+  const session = (streamId: string, port: number, key: string): IngestSession => {
+    used.add(port);
+    const fill = (t: string) => t.replaceAll("{port}", String(port)).replaceAll("{streamKey}", key).replaceAll("{streamId}", streamId);
+    return {
+      streamKey: key,
+      ingestUrl: fill(o.publicUrl),
+      source: { kind: "url", url: fill(o.listenUrl), listen: true },
+      persist: { port },
+      close: async () => { used.delete(port); },
+    };
+  };
   return {
     kind: "rtmp",
     async open(streamId) {
       let port: number | undefined;
       for (let p = o.portBase; p < o.portBase + o.ports; p++) if (!used.has(p)) { port = p; break; }
       if (port === undefined) throw new InputError("every Studio ingest port is busy; try again in a minute");
-      used.add(port);
-      const key = randomKey();
-      const fill = (t: string) => t.replaceAll("{port}", String(port)).replaceAll("{streamKey}", key).replaceAll("{streamId}", streamId);
-      return {
-        streamKey: key,
-        ingestUrl: fill(o.publicUrl),
-        source: { kind: "url", url: fill(o.listenUrl), listen: true },
-        close: async () => { used.delete(port!); },
-      };
+      return session(streamId, port, randomKey());
+    },
+    restore(saved) {
+      const port = Number(saved.persist.port);
+      if (!Number.isInteger(port) || port < o.portBase || port >= o.portBase + o.ports || used.has(port)) return undefined;
+      return session(saved.streamId, port, saved.streamKey);
+    },
+  };
+}
+
+/** The MediaMTX API calls the Studio makes (kick a publisher whose session ended); real HTTP client or a fake in tests. */
+export interface MediaMtxApi {
+  kickPublisher(path: string): Promise<void>;
+}
+/** MediaMTX's control API (v3) over plain HTTP on the internal network: finds the path's publisher and kicks it. Best effort. */
+export function mediamtxApi(base: string, fetchImpl: typeof fetch = fetch): MediaMtxApi {
+  return {
+    async kickPublisher(path) {
+      const signal = AbortSignal.timeout(3000);
+      const r = await fetchImpl(`${base}/v3/paths/get/${encodeURIComponent(path)}`, { signal });
+      if (!r.ok) return;
+      const p = (await r.json()) as { source?: { type?: string; id?: string } | null };
+      const kind = { rtmpConn: "rtmpconns", webRTCSession: "webrtcsessions", rtspSession: "rtspsessions", srtConn: "srtconns" }[p.source?.type ?? ""];
+      if (!kind || !p.source?.id) return;
+      await fetchImpl(`${base}/v3/${kind}/kick/${encodeURIComponent(p.source.id)}`, { method: "POST", signal });
+    },
+  };
+}
+
+/** The user name a MediaMTX publisher presents; the password is the session's stream key. */
+export const MEDIAMTX_USER = "publisher";
+
+/**
+ * MediaMTX ingest: the creator publishes to MediaMTX at the path named after the stream's on-chain address, OBS over RTMP or the phone over
+ * WHIP, with the session's secret key as the password (MediaMTX asks POST /mediamtx/auth, see StudioSessions.authorizeMedia). Viewers read the
+ * path's HLS; the worker reads the same path back over RTSP (inside the compose network) with the URL source's restart loop.
+ * OBS: Server = rtmp://<host>:<port>/<stream address>?user=publisher&pass=<key>, Stream key empty (MediaMTX's documented OBS form).
+ */
+export function mediamtxIngress(o: { rtspBase: string; publicRtmp: string; publicWhip?: string; publicHls?: string; api?: MediaMtxApi }): StudioIngress {
+  const session = (path: string, key: string): IngestSession => {
+    if (!B58_RE.test(path)) throw new InputError("the stream address is not base58");
+    const server = `${o.publicRtmp}/${path}?user=${MEDIAMTX_USER}&pass=${key}`;
+    return {
+      streamKey: key,
+      ingestUrl: server,
+      obs: { server, streamKey: "" },
+      ...(o.publicWhip ? { whipUrl: `${o.publicWhip}/${path}/whip`, whipToken: `${MEDIAMTX_USER}:${key}` } : {}),
+      ...(o.publicHls ? { hlsUrl: `${o.publicHls}/${path}/index.m3u8` } : {}),
+      // the path may have no publisher yet (OBS not started): retried every few seconds rather than backing off to a minute
+      source: { kind: "url", url: `${o.rtspBase}/${path}`, retryMaxMs: 5000 },
+      persist: {},
+      // the publisher was let in while the session lived: once it ends, it is kicked (it cannot come back: its key no longer matches a session)
+      close: async () => { await o.api?.kickPublisher(path).catch(() => undefined); },
+    };
+  };
+  return {
+    kind: "mediamtx",
+    whip: !!o.publicWhip,
+    async open(_streamId, opts) {
+      if (!opts?.path) throw new InputError("a MediaMTX session needs the stream address");
+      return session(opts.path, randomKey());
+    },
+    restore(saved) {
+      try { return session(saved.path, saved.streamKey); } catch { return undefined; }
     },
   };
 }
@@ -204,6 +284,12 @@ export function livekitIngress(api: LiveKitIngressApi, input: "rtmp" | "whip" = 
   };
 }
 
+function safeEqual(a: string, b: string): boolean {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
 function randomKey(): string {
   return randomBytes(18).toString("base64url").replace(/[-_]/g, "x");
 }
@@ -214,7 +300,17 @@ export async function creatorPda(authority: string, coreProgram: Address): Promi
 }
 
 /** `tier`: "bonded" = the creator's REAL on-chain bond is at least the configured minimum (the payer covers its frame proofs); "credit" = no such bond, the creator prepays. */
-interface Session { authority: string; stream: string; streamId: string; ingest: IngestSession; startedAt: number; calls: number; tier: "credit" | "bonded"; /** the creator's real bond in lamports (L4); undefined without a chain reader */ bond?: number }
+interface Session {
+  authority: string; stream: string; streamId: string; creator: string; ingest: IngestSession; startedAt: number;
+  /** when the idle clocks start: the start, or the restart that restored the session (the worker's frame counters start again at 0) */
+  activeSince: number;
+  calls: number; tier: "credit" | "bonded"; /** the creator's real bond in lamports (L4); undefined without a chain reader */ bond?: number;
+}
+/** One saved session (studio-sessions.json). The file holds stream keys: written 0600 in the worker's data dir. */
+interface SavedSession { authority: string; stream: string; streamId: string; creator: string; streamKey: string; startedAt: number; calls: number; tier: "credit" | "bonded"; bond?: number; persist: Record<string, unknown> }
+
+/** What MediaMTX posts to authHTTPAddress (docs: "HTTP-based authentication"); every field may be missing or empty. */
+export interface MediaAuthRequest { user?: string; password?: string; token?: string; ip?: string; action?: string; path?: string; protocol?: string; id?: string | null; query?: string }
 
 /** The worker calls this layer needs (ProofWorker satisfies it). */
 export interface StudioWorker {
@@ -270,11 +366,15 @@ export interface StudioOptions {
   payerAddress?: string;
   /** what one call costs the payer, published so the app can prepay exactly that */
   callFeeLamports?: number;
+  /** live sessions are saved here (JSON, 0600) and reloaded by restore() after a restart (default: memory only) */
+  sessionFile?: string;
 }
 
 export class StudioSessions {
   private readonly byKey = new Map<string, Session>();
   private readonly byAuthority = new Map<string, Session>();
+  /** live sessions by stream address (MediaMTX's path name) */
+  private readonly byStream = new Map<string, Session>();
   private readonly starts = new Map<string, number[]>();
   /** open_call registrations in flight (one debit per call id, however many requests race). */
   private readonly opening = new Map<string, Promise<unknown>>();
@@ -296,7 +396,7 @@ export class StudioSessions {
     return { ...this.config(), feedKeys: [...derived, ...this.o.feedKeys] };
   }
   config() {
-    return { feedKeys: this.o.feedKeys, ingest: this.o.ingress.kind, ...(this.o.payerAddress ? { payer: this.o.payerAddress, callFeeLamports: this.o.callFeeLamports ?? 0, minBondLamports: this.o.minBondLamports ?? 0 } : {}) };
+    return { feedKeys: this.o.feedKeys, ingest: this.o.ingress.kind, ...(this.o.ingress.whip ? { whip: true } : {}), ...(this.o.payerAddress ? { payer: this.o.payerAddress, callFeeLamports: this.o.callFeeLamports ?? 0, minBondLamports: this.o.minBondLamports ?? 0 } : {}) };
   }
 
   /**
@@ -326,8 +426,8 @@ export class StudioSessions {
     for (const s of [...this.byKey.values()]) {
       const info = this.o.worker.streamInfo(s.streamId);
       const last = info?.lastFrameAt ?? 0;
-      const noFrames = !info?.frames && !last && now - s.startedAt > this.limits.noFrameIdleMs;
-      const idle = noFrames || now - Math.max(s.startedAt, last) > this.limits.idleMs;
+      const noFrames = !info?.frames && !last && now - s.activeSince > this.limits.noFrameIdleMs;
+      const idle = noFrames || now - Math.max(s.activeSince, last) > this.limits.idleMs;
       if (idle || now - s.startedAt > this.limits.maxSessionMs) {
         await this.end(s).catch(() => undefined);
         n++;
@@ -374,7 +474,7 @@ export class StudioSessions {
     const prev = this.byAuthority.get(r.authority);
     if (prev) await this.end(prev);
     const streamId = `studio-${randomBytes(6).toString("hex")}`;
-    const ingest = await this.o.ingress.open(streamId, { allowScreenShare: r.payload.allowScreenShare === true });
+    const ingest = await this.o.ingress.open(streamId, { allowScreenShare: r.payload.allowScreenShare === true, path: stream });
     try {
       this.o.worker.startStream({ streamId, creator, source: ingest.source });
     } catch (e) {
@@ -383,10 +483,91 @@ export class StudioSessions {
     }
     hist.push(now);
     this.starts.set(r.authority, hist);
-    const s: Session = { authority: r.authority, stream, streamId, ingest, startedAt: now, calls: 0, tier, ...(bond !== undefined ? { bond } : {}) };
-    this.byKey.set(ingest.streamKey, s);
-    this.byAuthority.set(r.authority, s);
-    return { streamKey: ingest.streamKey, ingestUrl: ingest.ingestUrl, whipUrl: ingest.whipUrl, kind: this.o.ingress.kind, streamId };
+    // a stream has one live session: another wallet's (the stream's operator) earlier session on it ends here
+    const other = this.byStream.get(stream);
+    if (other) await this.end(other).catch(() => undefined);
+    const s: Session = { authority: r.authority, stream, streamId, creator, ingest, startedAt: now, activeSince: now, calls: 0, tier, ...(bond !== undefined ? { bond } : {}) };
+    this.add(s);
+    this.save();
+    return {
+      streamKey: ingest.streamKey, ingestUrl: ingest.ingestUrl, whipUrl: ingest.whipUrl, kind: this.o.ingress.kind, streamId,
+      ...(ingest.whipToken ? { whipToken: ingest.whipToken } : {}), ...(ingest.hlsUrl ? { hlsUrl: ingest.hlsUrl } : {}), ...(ingest.obs ? { obs: ingest.obs } : {}),
+    };
+  }
+
+  private add(s: Session) {
+    this.byKey.set(s.ingest.streamKey, s);
+    this.byAuthority.set(s.authority, s);
+    this.byStream.set(s.stream, s);
+  }
+
+  /** Writes the live sessions that can be restored (atomic: temp file, fsync, rename). A failed write is logged by the caller's absence of a file, never fatal. */
+  private save() {
+    const file = this.o.sessionFile;
+    if (!file) return;
+    const rows: SavedSession[] = [...this.byKey.values()].filter((s) => s.ingest.persist).map((s) => ({
+      authority: s.authority, stream: s.stream, streamId: s.streamId, creator: s.creator, streamKey: s.ingest.streamKey, startedAt: s.startedAt,
+      calls: s.calls, tier: s.tier, ...(s.bond !== undefined ? { bond: s.bond } : {}), persist: s.ingest.persist!,
+    }));
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ v: 1, sessions: rows }), { mode: 0o600 });
+      const fd = openSync(tmp, "r");
+      try { fsyncSync(fd); } finally { closeSync(fd); }
+      renameSync(tmp, file);
+    } catch { /* the sessions still live in memory; only a restart would lose them */ }
+  }
+
+  /**
+   * After a restart: reloads the saved sessions that are still within their maximum age, rebuilds each one's ingest with the same key and URLs
+   * (the creator's OBS and phone keep working) and restarts its frame source under the same stream id, so open calls keep getting frames.
+   * Returns how many were restored.
+   */
+  async restore(): Promise<number> {
+    const file = this.o.sessionFile;
+    if (!file || !existsSync(file)) return 0;
+    let rows: SavedSession[] = [];
+    try { rows = (JSON.parse(readFileSync(file, "utf8")) as { sessions?: SavedSession[] }).sessions ?? []; } catch { rows = []; }
+    const now = this.nowMs();
+    let n = 0;
+    for (const row of rows) {
+      if (!row || typeof row.streamKey !== "string" || typeof row.stream !== "string" || typeof row.streamId !== "string" || typeof row.authority !== "string") continue;
+      if (now - Number(row.startedAt) > this.limits.maxSessionMs || this.byKey.has(row.streamKey) || this.byStream.has(row.stream) || this.byAuthority.has(row.authority)) continue;
+      const ingest = this.o.ingress.restore?.({ streamId: row.streamId, streamKey: row.streamKey, path: row.stream, persist: row.persist ?? {} });
+      if (!ingest) continue;
+      try {
+        this.o.worker.startStream({ streamId: row.streamId, creator: row.creator, source: ingest.source });
+      } catch {
+        await ingest.close().catch(() => undefined);
+        continue;
+      }
+      this.add({ authority: row.authority, stream: row.stream, streamId: row.streamId, creator: row.creator, ingest, startedAt: Number(row.startedAt), activeSince: now, calls: Number(row.calls) || 0, tier: row.tier === "credit" ? "credit" : "bonded", ...(typeof row.bond === "number" ? { bond: row.bond } : {}) });
+      n++;
+    }
+    this.save();
+    return n;
+  }
+
+  /**
+   * MediaMTX's authHTTPAddress (POST /mediamtx/auth). Publishing is allowed only over RTMP or WHIP, only to the path of a live session, and only
+   * with that session's key (as the password, a "publisher:<key>" or bare bearer token, or a pass= query parameter). Reading is public over HLS
+   * and WebRTC (viewers) and RTSP (the worker, internal only); RTMP/SRT reads, playback and every other action are refused.
+   */
+  authorizeMedia(req: MediaAuthRequest): boolean {
+    const action = String(req.action ?? "");
+    const protocol = String(req.protocol ?? "");
+    if (action === "read") return protocol === "hls" || protocol === "webrtc" || protocol === "rtsp";
+    if (action !== "publish" || (protocol !== "rtmp" && protocol !== "webrtc")) return false;
+    const path = String(req.path ?? "");
+    const s = B58_RE.test(path) ? this.byStream.get(path) : undefined;
+    if (!s) return false;
+    const want = s.ingest.streamKey;
+    const q = new URLSearchParams(String(req.query ?? ""));
+    const token = String(req.token ?? "");
+    const given = [req.password, token, token.includes(":") ? token.slice(token.indexOf(":") + 1) : undefined, q.get("pass") ?? undefined]
+      .filter((v): v is string => typeof v === "string" && v.length > 0);
+    return given.some((g) => safeEqual(g, want));
   }
 
   info(key: string) {
@@ -405,6 +586,8 @@ export class StudioSessions {
   private async end(s: Session) {
     this.byKey.delete(s.ingest.streamKey);
     if (this.byAuthority.get(s.authority) === s) this.byAuthority.delete(s.authority);
+    if (this.byStream.get(s.stream) === s) this.byStream.delete(s.stream);
+    this.save();
     await this.o.worker.stopStream(s.streamId);
     await s.ingest.close();
   }
@@ -441,6 +624,7 @@ export class StudioSessions {
     try {
       if (!this.o.chain) {
         s.calls++;
+        this.save();
         return this.o.worker.openCall(spec());
       }
       const key = `${s.streamId}:${callId}`;
@@ -457,11 +641,19 @@ export class StudioSessions {
     if (!c) throw new InputError("that call does not exist on chain");
     if (c.stream !== s.stream) throw new InputError("that call belongs to another stream");
     if (c.outcome !== 0) throw new InputError("that call is already settled");
-    if (count) s.calls++;
+    if (count) { s.calls++; this.save(); }
     return this.o.worker.openCall({ callId, streamId: s.streamId, openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000, verified: true });
   }
 
-  async shutdown() {
-    for (const s of [...this.byKey.values()]) await this.end(s).catch(() => undefined);
+  /**
+   * Process exit: stops the worker's readers but keeps the saved sessions (and the publishers) so the next start restores them. Ending them is
+   * what stop() and the idle sweep do.
+   */
+  async shutdown(opts: { endSessions?: boolean } = {}) {
+    if (opts.endSessions || !this.o.sessionFile) {
+      for (const s of [...this.byKey.values()]) await this.end(s).catch(() => undefined);
+      return;
+    }
+    for (const s of [...this.byKey.values()]) await this.o.worker.stopStream(s.streamId).catch(() => undefined);
   }
 }
