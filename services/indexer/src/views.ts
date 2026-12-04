@@ -458,6 +458,8 @@ export class Views {
         id: r.address,
         streamId: String(d.stream),
         question: (m?.question as string) ?? `Segment ${d.segment}`,
+        // The rule the market's verdict is decided by (operator meta, e.g. a house market's: devnet/bootstrap.json seeded.market.rule).
+        ...(m?.rule && typeof m.rule === "object" ? { rule: m.rule } : {}),
         yes: voided ? 0.5 : n(m?.yes ?? (status === 1 || status === 3 ? (n(d.outcome) === 1 ? 1 : 0) : 0.5)),
         volume: sol(vm.get(r.address) ?? 0, n(d.mode)),
         closesIn: closesIn(ms(d.end_ts), nowMs),

@@ -417,7 +417,19 @@ test("devnet-bootstrap: seed_markets input (default off) adds --seed-markets; th
   assert.match(src, /seedMarkets: args\.includes\("--seed-markets"\), seedResolvers: args\.includes\("--seed-resolvers"\)/);
   assert.match(src, /ks\.get\(name\)/, "resolver keys go to the ops key dir");
   assert.match(read("scripts/chain/ops-keys.sh"), /\*\.json\) echo ops;;/, "resolver-play-*.json lands in ops-keys.enc");
-  assert.match(read("deploy/indexer/seed-meta.mjs"), /items\.push\(\{ kind: "market", id: m\.link, data: \{ slug: m\.slug, question: m\.question \} \}\)/);
+  assert.match(read("deploy/indexer/seed-meta.mjs"), /items\.push\(\{ kind: "market", id: m\.link, data: \{ slug: m\.slug, question: m\.question, \.\.\.rule \} \}\)/);
+});
+
+test("the seeded house market's rule reaches the house runner: bootstrap.json -> ship.sh -> remote-setup.sh -> compose", () => {
+  const ship = read("deploy/indexer/ship.sh");
+  assert.match(ship, /HOUSE_MARKET_RULES=\$\(jq -r '\[\.seeded\.market \/\/ empty \| select\(\.rule\.id != null\) \| "\\\(\.link\):\\\(\.rule\.id\)"\] \| join\(","\)' devnet\/bootstrap\.json\)/);
+  assert.match(ship, /HOUSE_MARKET_RULES=\$\(q "\$HOUSE_MARKET_RULES"\)/);
+  const setup = read("deploy/indexer/remote-setup.sh");
+  assert.match(setup, /for v in [^\n]*\bHOUSE_MARKET_RULES\b[^\n]*; do/, "checked for characters deploy/.env cannot hold");
+  assert.match(setup, /echo "HOUSE_MARKET_RULES=\$\{HOUSE_MARKET_RULES:-\}"/);
+  assert.match(compose, /\n      HOUSE_MARKET_RULES: \$\{HOUSE_MARKET_RULES:-\}\n/);
+  const m = JSON.parse(read("devnet/bootstrap.json")).seeded?.market;
+  if (m) assert.match(`${m.link}:${m.rule.id}`, /^[1-9A-HJ-NP-Za-km-z]{32,44}:[a-z0-9.-]{1,64}$/);
 });
 
 test("MediaMTX: pinned image, bounded memory, config mounted, publish auth asked of the proof worker, ports opened on the box only", () => {

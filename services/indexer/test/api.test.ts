@@ -42,7 +42,7 @@ const question = "Does Blue score in the next 30 seconds?";
 const qHash = createHash("sha256").update(question).digest("hex");
 const meta: Record<string, Record<string, Json>> = {
   stream: { [STREAM_PLAY]: { slug: "botball" }, [STREAM_REAL]: { slug: "botball" } },
-  market: { [LINK]: { slug: "s8" } },
+  market: { [LINK]: { slug: "s8", question: "Blue leads the Botball match when this market closes (Dec 9)", rule: { id: "botball.blue-leads-at-end.v1", text: "YES if Blue leads" } } },
   coin: { [MINT]: { sym: "BOTS" } },
   question: { [qHash]: { text: question } },
 };
@@ -128,6 +128,9 @@ describe("indexer API: wave 1g markets and verdicts", () => {
     const all = (await get("/v1/markets")).body as unknown as Record<string, unknown>[];
     expect(all.find((m) => m.id === LINK)).toMatchObject({ status: "open", resolved: false });
     expect(all.find((m) => m.id === LINK)!.voided).toBeUndefined();
+    // the question and the rule its verdict is decided by come from the market's meta
+    expect(all.find((m) => m.id === LINK)).toMatchObject({ question: "Blue leads the Botball match when this market closes (Dec 9)", rule: { id: "botball.blue-leads-at-end.v1", text: "YES if Blue leads" } });
+    expect(all.find((m) => m.id === VOID_LINK)!.rule).toBeUndefined();
     expect(all.find((m) => m.id === VOID_LINK)).toMatchObject({
       status: "void", resolved: true, voided: true, yes: 0.5, voidAt: 2_000_000, refundEndsAt: (2000 + 7 * 86_400) * 1000, refunds: 2, refunded: 1.5,
     });

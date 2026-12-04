@@ -116,7 +116,7 @@ node -e "
 const c=require('$CHAIN'); const t={botball:'Botball','engine-room':'Engine Room',hilo:'Higher or Lower'}; const r={botball:'botball','engine-room':'chess',hilo:'cards'};
 const items=Object.entries(c.houseStreams).map(([slug,id])=>({kind:'stream',id,data:{slug,title:t[slug],renderer:r[slug],category:'House'}}));
 items.push({kind:'creator',id:c.houseCreator,data:{name:'Onair House',handle:'@onair'}});
-if(c.seeded){items.push({kind:'market',id:c.seeded.market.link,data:{slug:c.seeded.market.slug,question:'Blue wins the set'}});items.push({kind:'coin',id:c.seeded.coin.mint,data:{sym:c.seeded.coin.sym}});}
+if(c.seeded){items.push({kind:'market',id:c.seeded.market.link,data:{slug:c.seeded.market.slug,question:'Blue leads the Botball match when this market closes'}});items.push({kind:'coin',id:c.seeded.coin.mint,data:{sym:c.seeded.coin.sym}});}
 fetch('http://127.0.0.1:$IDX_PORT/v1/admin/meta',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer $ADMIN_TOKEN'},body:JSON.stringify({items})}).then(async r=>{if(!r.ok)throw new Error(await r.text());console.log('meta',await r.text())});
 " >>"$LOGS/bootstrap.log" 2>&1
 start keeper services/indexer SOLANA_RPC_URL="$RPC" KEEPER_KEYPAIR="$KEYS/keeper.json" KEEPER_INTERVAL_MS=2000 -- node src/keeper/main.ts
