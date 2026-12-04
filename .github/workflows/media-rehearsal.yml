@@ -1,0 +1,269 @@
+# Dress rehearsal of the self-hosted video path, end to end on one runner, with throwaway keys and no chain:
+#   1. Caddy parses deploy/Caddyfile (the deploy image: official caddy:2.11.9 + caddy-ratelimit; and stock caddy:2 with the rate_limit
+#      blocks taken out, so the rest of the file is known to parse on the official image alone).
+#   2. MediaMTX (bluenviron/mediamtx:1.12.3) starts on deploy/mediamtx.yml unchanged, with no config error.
+#   3. The proof worker (built from services/proof-worker) runs as compose wires it (deploy/docker-compose.yml + deploy/indexer/compose.box.yml,
+#      the box's MediaMTX settings) and issues a Studio session to a throwaway wallet's signed start_stream, sent through Caddy (/proof/studio/streams).
+#      PROOF_CHAIN=logging (compose's default): the Studio then checks the wallet signature, the audience and the replay guard but reads
+#      nothing on chain, so no RPC is needed and no production code is bent.
+#   4. ffmpeg publishes a 20 s test pattern (H.264 baseline + AAC) over RTMP to the issued URL with the session's key: MediaMTX's HLS lists
+#      segments (mediamtx:8888/<addr>/index.m3u8) and the proof worker reports frames for the session (read back over RTSP).
+#   5. A wrong key, and a path with no session, are refused by MediaMTX on the proof worker's auth answer.
+#   6. WHIP through Caddy (/whip/<addr>/whip): a preflight, a real SDP offer (werift) with the session's bearer and basic credentials -> 201 + Location;
+#      wrong credentials -> 401.
+#   7. Through Caddy, /hls/<addr>/index.m3u8 is 200 with one CORS origin and Cache-Control "public, max-age=1".
+name: media-rehearsal
+on:
+  workflow_dispatch:
+  push:
+    branches: [media-rehearsal]
+  pull_request:
+    paths:
+      - deploy/mediamtx.yml
+      - deploy/Caddyfile
+      - deploy/caddy/**
+      - deploy/docker-compose.yml
+      - deploy/indexer/compose.box.yml
+      - services/proof-worker/**
+      - scripts/ci/media/**
+      - .github/workflows/media-rehearsal.yml
+permissions:
+  contents: read
+concurrency:
+  group: media-rehearsal-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  media:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DC: docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/indexer/compose.box.yml --profile wave2
+      CORS: https://bigbenny1231.github.io
+      MEDIA: scripts/ci/media
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: "Check 1: caddy validate parses deploy/Caddyfile"
+        run: |
+          set -euo pipefail
+          docker build -q -t onair/caddy:local deploy/caddy
+          # the deploy image (official caddy:2.11.9 with the caddy-ratelimit module), the file unchanged
+          docker run --rm -e ONAIR_DOMAIN=onair.example.com -e ACME_EMAIL=ops@example.com \
+            -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" onair/caddy:local caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          # stock caddy:2 has no rate_limit directive: drop the order line and each rate_limit { ... } block, everything else must still parse
+          awk '/order rate_limit/ {next} /^[[:space:]]*rate_limit[[:space:]]*\{/ {d=1} d { n=gsub(/\{/,"{"); m=gsub(/\}/,"}"); depth+=n-m; if (depth<=0) {d=0; depth=0}; next } {print}' \
+            deploy/Caddyfile > "$RUNNER_TEMP/Caddyfile.stock"
+          ! grep -n rate_limit "$RUNNER_TEMP/Caddyfile.stock"
+          docker run --rm -e ONAIR_DOMAIN=onair.example.com -e ACME_EMAIL=ops@example.com \
+            -v "$RUNNER_TEMP/Caddyfile.stock:/etc/caddy/Caddyfile:ro" caddy:2 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          echo "CHECK 1 PASS"
+
+      - name: Throwaway settings (deploy/.env) as remote-setup.sh writes them for the box, logging chain
+        run: |
+          set -euo pipefail
+          umask 077
+          r() { openssl rand -hex 16; }
+          {
+            echo "ONAIR_DOMAIN=localhost"
+            echo "ACME_EMAIL=ops@example.com"
+            for k in GATEWAY_TOKEN GATEWAY_TOKEN_RELAY GATEWAY_TOKEN_HOUSE GATEWAY_TOKEN_AGENTS GATEWAY_TOKEN_SIGNER GATEWAY_TOKEN_ATTEST AGENTS_TOKEN POSTGRES_PASSWORD RELAY_SETTLE_TOKEN PROOF_WORKER_TOKEN; do echo "$k=$(r)"; done
+            echo "PROOF_CHAIN=logging"
+            echo "PROOF_STUDIO=on"
+            echo "PROOF_STUDIO_AUDIENCE=https://localhost/proof"
+            echo "PROOF_STUDIO_RTMP_BIND=127.0.0.1"
+            echo "PROOF_STUDIO_RTMP_HOST_PORTS=21955-21962"
+            echo "PROOF_MEDIAMTX_RTSP=rtsp://mediamtx:8554"
+            echo "PROOF_MEDIAMTX_API=http://mediamtx:9997"
+            echo "PROOF_PUBLIC_RTMP=rtmp://127.0.0.1:1955"
+            echo "PROOF_PUBLIC_WHIP=https://localhost/whip"
+            echo "PROOF_PUBLIC_HLS=https://localhost/hls"
+            echo "MEDIAMTX_RTMP_BIND=127.0.0.1"
+            echo "MEDIAMTX_RTMP_PORT=1955"
+            echo "MEDIAMTX_ICE_BIND=127.0.0.1"
+            echo "MEDIAMTX_PUBLIC_HOST=127.0.0.1"
+            echo "MEDIA_CORS_ORIGIN=$CORS"
+          } > deploy/.env
+          $DC config --quiet
+
+      - name: Start caddy, mediamtx and the proof worker (compose, box overrides)
+        run: |
+          set -euo pipefail
+          $DC build proof-worker caddy
+          $DC up -d caddy mediamtx proof-worker
+          $DC ps
+
+      - name: "Check 2: MediaMTX runs deploy/mediamtx.yml unchanged, no config errors"
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 30); do
+            $DC logs mediamtx 2>&1 | grep -q 'listener opened on :8889' && break; sleep 1
+          done
+          sleep 2
+          $DC logs --no-log-prefix mediamtx | tee "$RUNNER_TEMP/mtx-start.log"
+          [ "$(docker inspect -f '{{.State.Running}}' "$($DC ps -q mediamtx)")" = true ] || { echo "FAIL: mediamtx is not running"; exit 1; }
+          if grep -E 'ERR|WAR|unknown field|json:|invalid' "$RUNNER_TEMP/mtx-start.log"; then echo "FAIL: mediamtx logged a config error or warning"; exit 1; fi
+          grep -q 'MediaMTX v1.12.3' "$RUNNER_TEMP/mtx-start.log" || { echo "FAIL: not v1.12.3"; exit 1; }
+          for l in '\[RTSP\] listener opened on :8554' '\[RTMP\] listener opened on :1935' '\[HLS\] listener opened on :8888' '\[WebRTC\] listener opened on :8889' '\[API\] listener opened on :9997'; do
+            grep -q "$l" "$RUNNER_TEMP/mtx-start.log" || { echo "FAIL: missing: $l"; exit 1; }
+          done
+          echo "CHECK 2 PASS"
+
+      - name: "Check 3: the proof worker runs, wired to MediaMTX, and issues a Studio session (signed, through Caddy)"
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 60); do
+            $DC exec -T proof-worker node -e "fetch('http://127.0.0.1:8791/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" 2>/dev/null && break; sleep 1
+          done
+          for _ in $(seq 1 60); do curl -skf -o /dev/null https://localhost/healthz && break; sleep 1; done
+          curl -skf https://localhost/proof/studio/config | tee "$RUNNER_TEMP/config.json"; echo
+          node -e 'const c=require(process.argv[1]); if (c.ingest!=="mediamtx"||c.whip!==true) { console.error("FAIL: worker is not on the MediaMTX ingest"); process.exit(1) }' "$RUNNER_TEMP/config.json"
+          W="$RUNNER_TEMP/wallet.pem"
+          AUTH=$(node $MEDIA/studio-sign.mjs keygen "$W")
+          ADDR=$(node $MEDIA/studio-sign.mjs addr)
+          echo "wallet $AUTH, stream address $ADDR"
+          node $MEDIA/studio-sign.mjs sign "$W" start_stream "{\"stream\":\"$ADDR\",\"mode\":\"play\"}" https://localhost/proof > "$RUNNER_TEMP/start.json"
+          curl -sk -o "$RUNNER_TEMP/session.json" -w '%{http_code}\n' -H 'content-type: application/json' --data-binary @"$RUNNER_TEMP/start.json" https://localhost/proof/studio/streams | tee "$RUNNER_TEMP/code"
+          cat "$RUNNER_TEMP/session.json"; echo
+          [ "$(cat "$RUNNER_TEMP/code")" = 200 ] || { echo "FAIL: start_stream was not accepted"; exit 1; }
+          # a replay of the same signed body is refused
+          [ "$(curl -sk -o /dev/null -w '%{http_code}' -H 'content-type: application/json' --data-binary @"$RUNNER_TEMP/start.json" https://localhost/proof/studio/streams)" = 400 ] || { echo "FAIL: replay accepted"; exit 1; }
+          node -e '
+            const s = require(process.argv[1]); const a = process.argv[2];
+            const want = { kind: "mediamtx", ingestUrl: `rtmp://127.0.0.1:1955/${a}?user=publisher&pass=${s.streamKey}`, whipUrl: `https://localhost/whip/${a}/whip`, whipToken: `publisher:${s.streamKey}`, hlsUrl: `https://localhost/hls/${a}/index.m3u8` };
+            for (const [k, v] of Object.entries(want)) if (s[k] !== v) { console.error(`FAIL: ${k} is ${s[k]}, want ${v}`); process.exit(1); }
+          ' "$RUNNER_TEMP/session.json" "$ADDR"
+          KEY=$(node -p 'require(process.argv[1]).streamKey' "$RUNNER_TEMP/session.json")
+          { echo "ADDR=$ADDR"; echo "KEY=$KEY"; echo "INGEST=$(node -p 'require(process.argv[1]).ingestUrl' "$RUNNER_TEMP/session.json")"; } >> "$GITHUB_ENV"
+          curl -skf "https://localhost/proof/studio/streams/$KEY"; echo
+          echo "CHECK 3 PASS"
+
+      - name: "Check 4a: publish a 20 s test pattern over RTMP with the session's key"
+        run: |
+          set -euo pipefail
+          # ffmpeg from the proof worker image (static FFmpeg 7.1.1 with libx264), on the host network: it dials the published RTMP port like OBS
+          docker run -d --name pub-right --network host --entrypoint ffmpeg onair/proof-worker:local \
+            -hide_banner -loglevel warning -re \
+            -f lavfi -i testsrc=size=1280x720:rate=30 -f lavfi -i sine=frequency=1000:sample_rate=48000 -t 20 \
+            -c:v libx264 -profile:v baseline -preset veryfast -tune zerolatency -pix_fmt yuv420p -g 30 -keyint_min 30 \
+            -c:a aac -b:a 128k -ar 48000 -ac 2 -f flv "$INGEST"
+          sleep 3
+          docker logs pub-right 2>&1 | tail -5
+
+      - name: "Check 4b: MediaMTX's HLS (mediamtx:8888, inside the compose network) lists segments"
+        run: |
+          set -euo pipefail
+          $DC exec -T -e HLS_BASE="http://mediamtx:8888/$ADDR" -e HLS_WAIT_S=15 proof-worker node --input-type=module - < $MEDIA/hls-check.mjs
+          echo "CHECK 4b PASS"
+
+      - name: "Check 7: through Caddy, /hls/<addr>/index.m3u8 is 200 with sensible cache and CORS headers"
+        run: |
+          set -euo pipefail
+          curl -sk -D - -o /dev/null -H "Origin: $CORS" "https://localhost/hls/$ADDR/index.m3u8"
+          NODE_TLS_REJECT_UNAUTHORIZED=0 HLS_BASE="https://localhost/hls/$ADDR" HLS_WAIT_S=5 ORIGIN="$CORS" EXPECT_CACHE="public, max-age=1" EXPECT_ACAO="$CORS" \
+            node $MEDIA/hls-check.mjs 2>&1 | grep -v NODE_TLS_REJECT_UNAUTHORIZED
+          # preflight is answered by Caddy itself
+          code=$(curl -sk -o /dev/null -w '%{http_code}' -X OPTIONS -H "Origin: $CORS" -H 'Access-Control-Request-Method: GET' "https://localhost/hls/$ADDR/index.m3u8")
+          [ "$code" = 204 ] || { echo "FAIL: HLS preflight $code"; exit 1; }
+          # only the stream path shapes are forwarded
+          code=$(curl -sk -o /dev/null -w '%{http_code}' "https://localhost/hls/not-a-stream/index.m3u8")
+          [ "$code" = 404 ] || { echo "FAIL: odd HLS path answered $code"; exit 1; }
+          echo "CHECK 7 PASS"
+
+      - name: "Check 4c: the publish ran clean and the proof worker reports frames for the session"
+        run: |
+          set -euo pipefail
+          rc=$(docker wait pub-right); docker logs pub-right 2>&1 | tail -20
+          [ "$rc" = 0 ] || { echo "FAIL: the right-key publish exited $rc"; exit 1; }
+          info=$(curl -skf "https://localhost/proof/studio/streams/$KEY"); echo "$info"
+          node -e 'const i=JSON.parse(process.argv[1]); if (!(i.frames>=3) || !i.lastFrameAt) { console.error(`FAIL: ${i.frames} frames`); process.exit(1) } console.log(`frames: ${i.frames}`)' "$info"
+          $DC logs --no-log-prefix mediamtx | grep -E "is publishing to path '$ADDR'" || { echo "FAIL: no publish logged"; exit 1; }
+          $DC logs --no-log-prefix mediamtx | grep -E "\[RTSP\].*is reading from path '$ADDR'" || { echo "FAIL: the proof worker never read over RTSP"; exit 1; }
+          echo "CHECK 4 PASS"
+
+      - name: "Check 5: a wrong key and a path with no session are refused (auth hook)"
+        run: |
+          set -euo pipefail
+          before=$($DC logs mediamtx 2>&1 | grep -c 'authentication failed' || true)
+          pub() {
+            timeout 30 docker run --rm --network host --entrypoint ffmpeg onair/proof-worker:local -hide_banner -loglevel error \
+              -f lavfi -i testsrc=size=640x360:rate=30 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 6 \
+              -c:v libx264 -profile:v baseline -preset veryfast -pix_fmt yuv420p -g 30 -c:a aac -ar 48000 -f flv "$1"
+          }
+          UNKNOWN=$(node $MEDIA/studio-sign.mjs addr)
+          for url in \
+            "rtmp://127.0.0.1:1955/$ADDR?user=publisher&pass=WRONGKEYwrongkey12345678" \
+            "rtmp://127.0.0.1:1955/$ADDR" \
+            "rtmp://127.0.0.1:1955/$UNKNOWN?user=publisher&pass=$KEY" \
+            "rtmp://127.0.0.1:1955/not-a-stream?user=publisher&pass=$KEY"; do
+            echo "--- $url"
+            if pub "$url"; then echo "FAIL: MediaMTX took a publish it should refuse: $url"; exit 1; fi
+          done
+          sleep 1
+          $DC logs --no-log-prefix --since 2m mediamtx | grep -E 'authentication failed|closed|path .* is not configured|not configured' || true
+          after=$($DC logs mediamtx 2>&1 | grep -c 'authentication failed' || true)
+          echo "authentication failures logged: $before -> $after"
+          [ $((after - before)) -ge 3 ] || { echo "FAIL: expected 3 refusals by the auth hook"; exit 1; }
+          # nothing is served for the refused paths
+          code=$($DC exec -T proof-worker node -e "fetch('http://mediamtx:8888/$UNKNOWN/index.m3u8').then(r=>console.log(r.status))")
+          [ "$code" = 404 ] || { echo "FAIL: HLS for the unknown path answered $code"; exit 1; }
+          echo "CHECK 5 PASS"
+
+      - name: "Check 6: WHIP through Caddy: preflight, real SDP offer with bearer and basic credentials (201 + Location), wrong ones (401)"
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/whip"
+          cp $MEDIA/whip-offer.mjs "$RUNNER_TEMP/whip/"
+          (cd "$RUNNER_TEMP/whip" && echo '{"type":"module","private":true}' > package.json && npm install --no-audit --no-fund --silent werift@0.27.0)
+          node "$RUNNER_TEMP/whip/whip-offer.mjs" > "$RUNNER_TEMP/offer.sdp"
+          head -c 600 "$RUNNER_TEMP/offer.sdp"; echo; echo "..."
+          U="https://localhost/whip/$ADDR/whip"
+          # preflight: Caddy answers it itself with the web app's origin
+          curl -sk -D "$RUNNER_TEMP/h0" -o /dev/null -X OPTIONS -H "Origin: $CORS" -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: authorization, content-type' "$U"
+          cat "$RUNNER_TEMP/h0"
+          head -1 "$RUNNER_TEMP/h0" | grep -q ' 204' || { echo "FAIL: preflight"; exit 1; }
+          grep -qi "^access-control-allow-origin: $CORS" "$RUNNER_TEMP/h0" || { echo "FAIL: preflight origin"; exit 1; }
+          post() { # $1 label, then curl auth args
+            local label=$1; shift
+            curl -sk -D "$RUNNER_TEMP/h-$label" -o "$RUNNER_TEMP/b-$label" -w '%{http_code}' -X POST -H "Origin: $CORS" -H 'Content-Type: application/sdp' "$@" --data-binary @"$RUNNER_TEMP/offer.sdp" "$U"
+          }
+          for label in bearer basic; do
+            if [ $label = bearer ]; then code=$(post $label -H "Authorization: Bearer publisher:$KEY"); else code=$(post $label -u "publisher:$KEY"); fi
+            echo "--- $label: $code"; cat "$RUNNER_TEMP/h-$label"
+            [ "$code" = 201 ] || { cat "$RUNNER_TEMP/b-$label"; echo "FAIL: WHIP POST with $label credentials: $code"; exit 1; }
+            loc=$(grep -i '^location:' "$RUNNER_TEMP/h-$label" | tr -d '\r' | cut -d' ' -f2-)
+            case "$loc" in "/whip/$ADDR/whip/"?*) ;; *) echo "FAIL: Location '$loc' does not keep the /whip prefix"; exit 1;; esac
+            grep -q '^v=0' "$RUNNER_TEMP/b-$label" && grep -q 'a=fingerprint' "$RUNNER_TEMP/b-$label" || { echo "FAIL: no SDP answer"; exit 1; }
+            [ "$(grep -ci '^access-control-allow-origin:' "$RUNNER_TEMP/h-$label")" = 1 ] || { echo "FAIL: CORS origin header missing or doubled"; exit 1; }
+            # the session can be deleted at its Location through Caddy
+            dcode=$(curl -sk -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer publisher:$KEY" "https://localhost$loc")
+            echo "DELETE $loc -> $dcode"
+          done
+          for spec in "wrongkey:-H|Authorization: Bearer publisher:WRONGKEYwrongkey12345678" "wrongbasic:-u|publisher:WRONGKEYwrongkey12345678" "nocreds:-H|X-None: 1"; do
+            label=${spec%%:*}; rest=${spec#*:}; flag=${rest%%|*}; val=${rest#*|}
+            code=$(post "$label" "$flag" "$val")
+            echo "--- $label: $code"
+            [ "$code" = 401 ] || { cat "$RUNNER_TEMP/h-$label" "$RUNNER_TEMP/b-$label"; echo "FAIL: WHIP POST with $label: $code, want 401"; exit 1; }
+          done
+          # the right key on a path with no session is refused too
+          UNKNOWN=$(node $MEDIA/studio-sign.mjs addr)
+          code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/sdp' -H "Authorization: Bearer publisher:$KEY" --data-binary @"$RUNNER_TEMP/offer.sdp" "https://localhost/whip/$UNKNOWN/whip")
+          echo "--- unknown path: $code"
+          [ "$code" = 401 ] || { echo "FAIL: WHIP on a path with no session: $code"; exit 1; }
+          echo "CHECK 6 PASS"
+
+      - name: Logs of every container
+        if: always()
+        run: |
+          $DC ps -a || true
+          for s in caddy mediamtx proof-worker; do echo "===== $s"; $DC logs --no-log-prefix --tail 400 $s || true; done
+          docker logs pub-right 2>&1 | tail -50 || true
+
+      - name: Tear down
+        if: always()
+        run: |
+          $DC down -v --remove-orphans || true
+          docker rm -f pub-right >/dev/null 2>&1 || true
+          rm -f deploy/.env
