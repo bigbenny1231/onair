@@ -87,8 +87,13 @@
       "passMint": "GS154b5XzwjZbrXnKUzFtwg4ZEsxrv8HM3omndz6GAt9"
     },
     "created": [
-      "calls.set_house_params",
-      "core.post_bond(house)"
+      "vaults.deposit(oracle, 2000 PTS)",
+      "vaults.deposit(tempo, 1500 PTS)",
+      "markets.create_market(house s8, 1000 PTS)",
+      "perps.create_market(BOTS-SWEEP)",
+      "proof.stake_resolver[0]",
+      "proof.stake_resolver[1]",
+      "proof.stake_resolver[2]"
     ],
     "skipped": [
       "core.initialize",
@@ -101,12 +106,14 @@
       "proof.init_real_pool",
       "proof.set_market_verdict_secs",
       "calls.init_config",
+      "calls.set_house_params",
       "calls.init_treasury(0)",
       "calls.init_treasury(1)",
       "core.register_house_creator",
       "calls.create_stream(house botball)",
       "calls.create_stream(house engine-room)",
       "calls.create_stream(house hilo)",
+      "core.post_bond(house)",
       "vaults.init_registry",
       "vaults.initialize_vault(sentinel)",
       "vaults.initialize_vault(oracle)",
@@ -118,5 +125,34 @@
       "dbc.create_config(real)",
       "coins.init_config"
     ]
+  },
+  "seeded": {
+    "skipped": [],
+    "vaultDeposits": {
+      "oracle": "2000 PTS",
+      "tempo": "1500 PTS"
+    },
+    "vaultDepositDone": {
+      "oracle": "CBgY2rabxwqNLXyxhDBGPEWqMPMrNPuLir18RS56A4gJ",
+      "tempo": "G8rCqdZWu5ScPjJNeiacB5oYEpSnV8Y8dqPFxfgS9fsH"
+    },
+    "market": {
+      "id": "8827887",
+      "slug": "s8",
+      "question": "Blue wins the set",
+      "link": "6gWD9odJZY7nz3omVfE33R6uAbmigr8KERBDsZotZCu8",
+      "pmMarket": "C6pfEGmN7pbjtAMVzcoobLueruCgG4vgjeVxAmBWCZEt",
+      "stream": "Fakjbqf1Y79WUwn7XiLxz16DwYfHyxJf8kzwKnmz2h6i",
+      "endTs": 1796836978
+    },
+    "perp": {
+      "sym": "BOTS-SWEEP",
+      "address": "AsDaC9fSRNEL59Bp3Bf4kPsr96hr68xX5Xzd5ZLkX2ge"
+    },
+    "resolvers": {
+      "resolver-play-0": "ARfwb2RbEGMVnmA48RfYJePqsvL5g7tsX6gE3NRwwDb8",
+      "resolver-play-1": "7KGbHbcfFmWHa2jDimvVEWfRDDiYWGj1TSAwuqam2vDH",
+      "resolver-play-2": "F6HvcCAn1grwBF6YXQKZDQp7ipKZv7fdCJoghbzMsEZn"
+    }
   }
 }
