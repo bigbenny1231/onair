@@ -4,7 +4,7 @@
 # so the rehearsal exercises the same commands as the deploy.
 #
 # Usage, from the repo root:  SSH_OPTS="-i key -o ..." deploy/indexer/ship.sh HOST
-# Passes ONAIR_DOMAIN, ACME_EMAIL, INDEXER_CORS_ORIGIN, SOLANA_RPC_URL, SOLANA_WS_URL, HOUSE_RPC_URL and HOUSE_CHAIN through when set; ONAIR_PROGRAM_IDS
+# Passes ONAIR_DOMAIN, ACME_EMAIL, INDEXER_CORS_ORIGIN, SOLANA_RPC_URL, SOLANA_WS_URL, HOUSE_RPC_URL, HOUSE_CHAIN, FEEDER_ENABLED and HOUSE_IDLE_PAUSE_MS through when set; ONAIR_PROGRAM_IDS
 # comes from devnet/pubkeys.json (the seven programs), HOUSE_STREAMS and HOUSE_AUTHORITY from devnet/bootstrap.json.
 # KEYS_DIR (optional): a directory laid out by deploy/indexer/stage-keys.mjs; it is sent to /opt/onair/keys.new on the box (tar over the
 # same SSH connection, never written anywhere else) and remote-setup.sh installs it. Without it the box keeps the keys it already has.
@@ -50,7 +50,8 @@ for pair in ONAIR_CORE_PROGRAM_ID:onair_core ONAIR_CALLS_PROGRAM_ID:onair_calls 
   [[ "$id" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "devnet/pubkeys.json has no ${pair#*:}" >&2; exit 1; }
   envs="$envs ${pair%%:*}=$id"
 done
-for v in ONAIR_DOMAIN ACME_EMAIL INDEXER_CORS_ORIGIN SOLANA_RPC_URL SOLANA_WS_URL HOUSE_RPC_URL HOUSE_CHAIN; do
+# FEEDER_ENABLED and HOUSE_IDLE_PAUSE_MS: optional settings from indexer-deploy (remote-setup.sh checks them and writes the defaults when unset).
+for v in ONAIR_DOMAIN ACME_EMAIL INDEXER_CORS_ORIGIN SOLANA_RPC_URL SOLANA_WS_URL HOUSE_RPC_URL HOUSE_CHAIN FEEDER_ENABLED HOUSE_IDLE_PAUSE_MS; do
   [ -n "${!v:-}" ] && envs="$envs $v=$(q "${!v}")"
 done
 ssh_ "export $envs; bash /opt/onair/app.new/deploy/indexer/remote-setup.sh"

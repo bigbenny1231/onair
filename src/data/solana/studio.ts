@@ -39,7 +39,7 @@ export interface StudioDeps {
   agentsUrl?: string;
   /** Bridge relay HTTP base; unset = Bridge status comes from the chain only. */
   relayUrl?: string;
-  /** Prefix for the coin metadata uri (the uri is screened and bound on chain; empty by default). */
+  /** Base of the coin metadata uri, `${coinUriBase}/${mint}.json` (the indexer's /v1/coin-meta; the uri is bound on chain; empty by default = no uri). */
   coinUriBase?: string;
   /** Feed keys this build trusts the proof worker to sign frame roots with (VITE_PROOF_FEED_KEYS). With none, the worker must be reached over this origin, https or loopback. */
   feedKeyPins?: string[];
@@ -632,7 +632,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       if (existing) throw new Error("You already have a Show Coin (one per creator)");
       yield { step: "Creator bond checked", ok: true };
       const mint = await port.newMint();
-      const uri = d.coinUriBase ? `${d.coinUriBase}${sym}` : "";
+      // The indexer serves the coin's metadata at <base>/<mint>.json (GET /v1/coin-meta, built from the screened name and symbol and the pitch published below).
+      const uri = d.coinUriBase ? `${d.coinUriBase.replace(/\/+$/, "")}/${mint.address}.json` : "";
       // The fresh mint key signs the very same request: the screening is keyed by the mint address, and only whoever holds its key may claim it (RT-C-4).
       const signedReq = await signStudio(port, "screen_coin", { mint: mint.address, name, symbol: sym, uri, description: pitch, mode: md }, now(), d.agentsAudience);
       const mintSignature = hex(await port.signWithMint(mint, enc.encode(signedReq.message)));

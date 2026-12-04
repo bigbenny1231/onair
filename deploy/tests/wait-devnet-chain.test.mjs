@@ -72,3 +72,11 @@ test("without a run id the order cannot be decided: it fails", () => {
   const r = spawnSync("bash", [SCRIPT, "devnet-deploy.yml"], { encoding: "utf8", env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "" } });
   assert.notEqual(r.status, 0);
 });
+
+test("devnet-topup (not a chain workflow itself) waits for older runs of all three chain workflows", () => {
+  for (const w of WF) {
+    const d = world({ [w]: [{ databaseId: 7, status: "in_progress" }] });
+    assert.equal(run(d, "devnet-topup.yml", 50).status, 1, w);
+  }
+  assert.equal(run(world({}), "devnet-topup.yml", 50).status, 0);
+});

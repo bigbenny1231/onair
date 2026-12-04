@@ -41,6 +41,14 @@ services:
   proof-worker:
     environment:
       ONAIR_PROOF_PROGRAM_ID: ${ONAIR_PROOF_PROGRAM_ID:-}
+  # Show Coin metadata (GET /v1/coin-meta/<mint>.json and .svg, public at /api/v1/coin-meta): the absolute base the JSON's image points at, and
+  # the same prefix, which the coin screener does not fetch (written by remote-setup.sh; empty = the indexer derives the base, the screener fetches all).
+  indexer:
+    environment:
+      COIN_META_PUBLIC_BASE: ${COIN_META_PUBLIC_BASE:-}
+  agents:
+    environment:
+      SCREENING_SKIP_URI_PREFIX: ${SCREENING_SKIP_URI_PREFIX:-}
   # Devnet fee faucet for Play burners (services/indexer/src/faucet): small grants to nearly empty wallets, rate limited, devnet only.
   # Public at /faucet through Caddy. Its key (keys/faucet/faucet.json) is made on the box and topped up from the deployer by indexer-deploy.
   faucet:

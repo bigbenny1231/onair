@@ -231,6 +231,9 @@ const WEB_ROUTES = [
   ["POST", "/proof/studio/credit", "proof-worker:8791"],
   ["POST", "/api/v1/creator-meta", "indexer:8080"],
   ["OPTIONS", "/api/v1/creator-meta", "indexer:8080"],
+  // Show Coin metadata: the uri a Studio coin is registered with (VITE_COIN_URI_BASE) and its image, read by wallets and explorers.
+  ["GET", `/api/v1/coin-meta/${MINT}.json`, "indexer:8080"],
+  ["GET", `/api/v1/coin-meta/${MINT}.svg`, "indexer:8080"],
 ];
 test("house-runner: its stop grace period outlasts the runner's drain cap, so a deploy never kills it mid-window (STOP_DRAIN_MS 110 s + 10 s to close), on the box too", () => {
   const box = read("deploy/indexer/compose.box.yml");
@@ -324,4 +327,72 @@ test("fin-off2: the edge attaches no immutable Cache-Control to /text/<hash> (th
   assert.ok(block, "the @textread handle exists");
   assert.doesNotMatch(block[0], /Cache-Control/i);
   assert.match(read("services/agents/src/server.ts"), /public, max-age=31536000, immutable/);
+});
+
+test("Show Coin metadata: the devnet build registers coins with the box's public /api/v1/coin-meta base, and the box tells the indexer and the screener", () => {
+  const env = read(".env.devnet");
+  const base = /^VITE_COIN_URI_BASE=(https:\/\/[^\s/]+)\/api\/v1\/coin-meta$/m.exec(env);
+  assert.ok(base, "VITE_COIN_URI_BASE is https://<box>/api/v1/coin-meta");
+  assert.equal(base[1], /^VITE_INDEXER_URL=(https:\/\/[^\s/]+)\/api$/m.exec(env)?.[1], "the same box as VITE_INDEXER_URL");
+  assert.match(read("src/data/solana/studio.ts"), /\$\{d\.coinUriBase\.replace\(\/\\\/\+\$\/, ""\)\}\/\$\{mint\.address\}\.json/);
+  const sh = read("deploy/indexer/remote-setup.sh");
+  assert.match(sh, /echo "COIN_META_PUBLIC_BASE=https:\/\/\$DOMAIN\/api\/v1\/coin-meta"/);
+  assert.match(sh, /echo "SCREENING_SKIP_URI_PREFIX=https:\/\/\$DOMAIN\/api\/v1\/coin-meta\/"/);
+  const box = read("deploy/indexer/compose.box.yml");
+  assert.match(box, /\n  indexer:\n    environment:\n      COIN_META_PUBLIC_BASE: \$\{COIN_META_PUBLIC_BASE:-\}/);
+  assert.match(box, /\n  agents:\n    environment:\n      SCREENING_SKIP_URI_PREFIX: \$\{SCREENING_SKIP_URI_PREFIX:-\}/);
+});
+
+test("devnet-topup: every 6 hours and by hand, main only, devnet environment, waits for the chain workflows, only the deployer key, shredded", () => {
+  const wf = read(".github/workflows/devnet-topup.yml");
+  assert.match(wf, /schedule:\n    - cron: "\d+ \*\/6 \* \* \*"\n  workflow_dispatch:/);
+  assert.match(wf, /if: github\.ref == 'refs\/heads\/main'/);
+  assert.match(wf, /environment: devnet/);
+  assert.match(wf, /scripts\/ci\/wait-devnet-chain\.sh devnet-topup\.yml/);
+  assert.match(wf, /-pass env:PASS -in devnet\/keys\.enc \| tar -x -C "\$RUNNER_TEMP\/dk" --wildcards '\*deployer\.json'/);
+  assert.match(wf, /node src\/devnet\/top-up\.ts "\$dk" \.\.\/\.\.\/devnet\/bootstrap\.json 3/);
+  assert.match(wf, /if: always\(\)\n        run: \|\n          d="\$RUNNER_TEMP\/dk"; \[ -d "\$d" \] && find "\$d" -type f -exec shred -u \{\} \+/);
+  assert.ok(wf.indexOf("npm ci") < wf.indexOf("devnet/keys.enc | tar"), "dependencies are installed before the key is decrypted");
+  assert.ok(!/ssh|ship\.sh|deploy-programs|contents: write/.test(wf), "it deploys nothing and writes nothing");
+  // indexer-deploy tops up with the same targets file and records the faucet's address for it
+  const dep = read(".github/workflows/indexer-deploy.yml");
+  assert.match(dep, /node src\/devnet\/top-up\.ts "\$dk" \.\.\/\.\.\/devnet\/bootstrap\.json 3/);
+  assert.match(dep, /keeper_target="\$\{KEEPER_TARGET_SOL:-10\}"/);
+  assert.match(dep, /\{faucet: \$faucet\}/);
+});
+
+test("indexer-deploy: FEEDER_ENABLED (default false) and HOUSE_IDLE_PAUSE_MS (default 300000) reach the box, checked there", () => {
+  const dep = read(".github/workflows/indexer-deploy.yml");
+  assert.match(dep, /FEEDER_ENABLED: \$\{\{ \(inputs\.feeder_enabled && 'true'\) \|\| vars\.FEEDER_ENABLED \|\| 'false' \}\}/);
+  assert.match(dep, /HOUSE_IDLE_PAUSE_MS: \$\{\{ vars\.HOUSE_IDLE_PAUSE_MS \|\| '300000' \}\}/);
+  assert.match(read("deploy/indexer/ship.sh"), /for v in [^;]*\bFEEDER_ENABLED HOUSE_IDLE_PAUSE_MS; do/);
+  const sh = read("deploy/indexer/remote-setup.sh");
+  assert.match(sh, /FEEDER_ENABLED=\$\{FEEDER_ENABLED:-false\}/);
+  assert.match(sh, /HOUSE_IDLE_PAUSE_MS=\$\{HOUSE_IDLE_PAUSE_MS:-300000\}/);
+  assert.match(sh, /echo "FEEDER_ENABLED=\$FEEDER_ENABLED"/);
+  assert.match(sh, /echo "HOUSE_IDLE_PAUSE_MS=\$HOUSE_IDLE_PAUSE_MS"/);
+  assert.ok(!/echo "FEEDER_ENABLED=false"/.test(sh), "no longer fixed to false");
+  // the snippet itself refuses anything else
+  const start = sh.indexOf("FEEDER_ENABLED=${FEEDER_ENABLED:-false}");
+  const end = sh.indexOf("umask 077", start);
+  const snippet = "set -euo pipefail\n" + sh.slice(start, end);
+  const run = (env) => { try { execFileSync("bash", ["-c", snippet], { env: { PATH: process.env.PATH, ...env }, stdio: "pipe" }); return true; } catch { return false; } };
+  assert.equal(run({}), true);
+  assert.equal(run({ FEEDER_ENABLED: "true", HOUSE_IDLE_PAUSE_MS: "0" }), true);
+  for (const bad of [{ FEEDER_ENABLED: "yes" }, { FEEDER_ENABLED: "true\nX=1" }, { HOUSE_IDLE_PAUSE_MS: "5m" }, { HOUSE_IDLE_PAUSE_MS: "-1" }, { HOUSE_IDLE_PAUSE_MS: "1$(id)" }]) assert.equal(run(bad), false, JSON.stringify(bad));
+  // the verdict key the feeder signs with is staged for the agents and topped up
+  assert.match(read("deploy/indexer/stage-keys.mjs"), /put\("agents\/verdict\.json"/);
+  assert.match(read("services/indexer/src/devnet/top-up.ts"), /\{ label: "verdict", key: "verdictKey", sol: 0\.5 \}/);
+});
+
+test("devnet-bootstrap: seed_markets input (default off) adds --seed-markets; the seeded market's labels reach the indexer", () => {
+  const wf = read(".github/workflows/devnet-bootstrap.yml");
+  assert.match(wf, /workflow_dispatch:\n    inputs:\n      seed_markets:\n        description: [^\n]+\n        type: boolean\n        default: false/);
+  assert.match(wf, /SEED_MARKETS: \$\{\{ inputs\.seed_markets && 'true' \|\| 'false' \}\}/);
+  assert.match(wf, /if \[ "\$SEED_MARKETS" = true \]; then node src\/devnet\/bootstrap-devnet\.ts --seed-markets; else node src\/devnet\/bootstrap-devnet\.ts; fi/);
+  const src = read("services/indexer/src/devnet/bootstrap-devnet.ts");
+  assert.match(src, /seedMarkets: args\.includes\("--seed-markets"\), seedResolvers: args\.includes\("--seed-resolvers"\)/);
+  assert.match(src, /ks\.get\(name\)/, "resolver keys go to the ops key dir");
+  assert.match(read("scripts/chain/ops-keys.sh"), /\*\.json\) echo ops;;/, "resolver-play-*.json lands in ops-keys.enc");
+  assert.match(read("deploy/indexer/seed-meta.mjs"), /items\.push\(\{ kind: "market", id: m\.link, data: \{ slug: m\.slug, question: m\.question \} \}\)/);
 });

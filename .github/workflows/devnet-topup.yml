@@ -1,0 +1,89 @@
+# Keeps the devnet service wallets in SOL between deploys: every 6 hours (and by hand) the deployer tops up, in this order, the keeper (house
+# windows at about 0.011 SOL each, cranks, closes, claims and the proof worker's frame commits; KEEPER_TARGET_SOL, default 10), the settler (1),
+# the screening key (0.5), the verdict key (0.5) and the Play fee faucet (6, when devnet/indexer.json records its address), each as far as the
+# deployer's balance above its 3 SOL reserve allows (services/indexer/src/devnet/top-up.ts). It first asks devnet for a few airdrops to the deployer.
+# Nothing else runs: no deploy, no SSH, no program change. The deployer key is decrypted from devnet/keys.enc on the runner with the
+# DEVNET_KEY_PASSPHRASE secret (devnet environment), only deployer.json is extracted, and it is shredded at the end. Only public addresses are printed.
+#
+# Run: on its schedule from main, or by hand: Actions > devnet-topup > Run workflow (branch: main). Dispatching from another branch does nothing.
+name: devnet-topup
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: devnet-topup
+  cancel-in-progress: false
+jobs:
+  topup:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: devnet
+    env:
+      SOLANA_RPC_URL: ${{ secrets.DEVNET_RPC_URL || vars.DEVNET_RPC_URL || 'https://api.devnet.solana.com' }}
+      KEEPER_TARGET_SOL: ${{ vars.KEEPER_TARGET_SOL }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check preconditions
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          [ "${#PASS}" -ge 12 ] || { echo "::error::DEVNET_KEY_PASSPHRASE secret is missing"; exit 1; }
+          [ -s devnet/keys.enc ] || { echo "::error::devnet/keys.enc is missing (run devnet-keys first)"; exit 1; }
+          [ -s devnet/bootstrap.json ] || { echo "::error::devnet/bootstrap.json is missing (run devnet-bootstrap first)"; exit 1; }
+          kt="${KEEPER_TARGET_SOL:-10}"
+          if ! printf '%s' "$kt" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || ! awk -v t="$kt" 'BEGIN{exit !(t > 0 && t <= 10)}'; then
+            echo "::error::KEEPER_TARGET_SOL must be a number above 0 and at most 10 (got '$kt'); nothing was sent"; exit 1
+          fi
+      # A deploy or bootstrap spends the deployer's SOL on buffers and rent: never take from it while one of them runs (scripts/ci/wait-devnet-chain.sh).
+      - name: Wait for the other chain workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAIT_MINUTES: "20"
+        run: scripts/ci/wait-devnet-chain.sh devnet-topup.yml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+      - name: Install indexer dependencies
+        # Before any key is decrypted: install scripts never run next to the deployer key.
+        working-directory: services/indexer
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Ask devnet for airdrops to the deployer (best effort)
+        run: |
+          set -uo pipefail
+          dep=$(jq -r .deployer devnet/pubkeys.json)
+          [[ "$dep" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "::error::devnet/pubkeys.json has no deployer address"; exit 1; }
+          # The public devnet faucet only (a private RPC usually refuses requestAirdrop); it rate limits per address, so most tries may say no.
+          for i in 1 2 3; do
+            r=$(curl -sS --max-time 20 -H 'content-type: application/json' -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"requestAirdrop\",\"params\":[\"$dep\",2000000000]}" https://api.devnet.solana.com || true)
+            if echo "$r" | jq -e '.result' >/dev/null 2>&1; then echo "airdrop $i: requested 2 SOL"; else echo "airdrop $i: refused ($(echo "$r" | jq -r '.error.message // "no answer"' 2>/dev/null | head -c 120))"; fi
+            sleep 10
+          done
+          sleep 20
+      - name: Top up the service wallets (partial, highest priority first)
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/dk"
+          # Only the deployer keypair is extracted: it stays on this runner and is shredded below.
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/keys.enc | tar -x -C "$RUNNER_TEMP/dk" --wildcards '*deployer.json'
+          dk=$(find "$RUNNER_TEMP/dk" -name deployer.json | head -1)
+          faucet=$(jq -r '.faucet // empty' devnet/indexer.json 2>/dev/null || true)
+          [[ -z "$faucet" || "$faucet" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || faucet=""
+          log="$RUNNER_TEMP/topup.log"
+          (cd services/indexer && EXPECT_DEPLOYER="$(jq -r .deployer ../../devnet/pubkeys.json)" FAUCET_ADDRESS="$faucet" \
+            node src/devnet/top-up.ts "$dk" ../../devnet/bootstrap.json 3) 2>&1 | tee "$log"
+          if grep -Eq '::warning::.*(partial|skipped)' "$log"; then
+            echo "### Deployer short on devnet SOL: a service wallet is below its target. Fund the deployer ($(jq -r .deployer devnet/pubkeys.json)) at https://faucet.solana.com" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Shred key
+        if: always()
+        run: |
+          d="$RUNNER_TEMP/dk"; [ -d "$d" ] && find "$d" -type f -exec shred -u {} + || true; rm -rf "$d"

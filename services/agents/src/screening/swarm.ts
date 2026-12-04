@@ -171,7 +171,12 @@ export class ScreeningSwarm {
     private readonly logger: Logger = silentLogger,
     /** Fetches the metadata URI the coin registers with, so the screener sees what the audience will see. */
     private readonly fetchMeta?: MetaFetcher,
-    private readonly opts: { persistFile?: string; recheckTtlMs?: number; now?: () => number } = {},
+    /**
+     * skipUriPrefix (SCREENING_SKIP_URI_PREFIX): the platform's own coin metadata base, e.g. https://<box>/api/v1/coin-meta/. A coin whose uri is
+     * exactly `${skipUriPrefix}${mint}.json` is not fetched: the indexer builds that document from the coin's screened name and symbol after
+     * register_coin, so nothing exists there to screen yet (a fetch would hold every launch), and its image is generated, not uploaded.
+     */
+    private readonly opts: { persistFile?: string; recheckTtlMs?: number; now?: () => number; skipUriPrefix?: string } = {},
   ) {
     if (opts.persistFile) this.load(opts.persistFile);
   }
@@ -193,6 +198,12 @@ export class ScreeningSwarm {
   /** (P6-08) A recheck of one mint is answered from this for the TTL (default 5 min): a coin page opening is not a fetch of the creator's host. */
   private readonly rechecks = new Map<string, { at: number; value: Awaited<ReturnType<ScreeningSwarm["recheckMetadata"]>> }>();
 
+  /** The platform's own metadata document for this very mint (opts.skipUriPrefix + mint + ".json", nothing else). */
+  isOwnMetadataUri(uri: string, mint: string): boolean {
+    const p = this.opts.skipUriPrefix;
+    return !!p && /^https:\/\/[^/?#]+\/.*\/$/.test(p) && uri === `${p}${mint}.json`;
+  }
+
   get signer(): string {
     return this.key.address;
   }
@@ -203,7 +214,7 @@ export class ScreeningSwarm {
     let metaError: string | null = null;
     // Nothing is fetched from the network for a submission that already fails a deterministic check (an unbonded or excluded
     // wallet, a bad or taken symbol, a reserved name): the agents' egress is never spent on those.
-    if (this.fetchMeta && c.uri && checks.every((x) => x.pass)) {
+    if (this.fetchMeta && c.uri && !this.isOwnMetadataUri(c.uri, c.mint) && checks.every((x) => x.pass)) {
       try {
         meta = await this.fetchMeta(c.uri);
         const sameName = !meta.json.name || foldForChecks(meta.json.name) === foldForChecks(c.name);

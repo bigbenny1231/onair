@@ -22,6 +22,8 @@ export interface IndexerConfig {
   /** Per-address, per-minute budgets of the public read routes (INDEXER_RL_SCAN / _BOARD / _EVENTS / _READS) and of POST /v1/creator-meta (INDEXER_RL_CREATOR_META). */
   limits: { scan: number; board: number; events: number; reads: number };
   creatorMetaPerMin: number;
+  /** COIN_META_PUBLIC_BASE: public base of GET /v1/coin-meta (the metadata JSON's image URL); unset = derived per request. */
+  coinMetaBase?: string;
 }
 
 /** ws(s) URL next to an http(s) RPC URL; solana-test-validator serves websockets on port + 1. */
@@ -67,6 +69,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): IndexerConfig 
     followSessionTtlS: Number(env.INDEXER_FOLLOW_SESSION_TTL_S ?? 7200) || 7200,
     limits: { scan: posInt(env.INDEXER_RL_SCAN, 1200), board: posInt(env.INDEXER_RL_BOARD, 300), events: posInt(env.INDEXER_RL_EVENTS, 600), reads: posInt(env.INDEXER_RL_READS, 3000) },
     creatorMetaPerMin: posInt(env.INDEXER_RL_CREATOR_META, 600),
+    coinMetaBase: /^https?:\/\/[^\s"'<>]+$/.test(env.COIN_META_PUBLIC_BASE?.trim() ?? "") ? env.COIN_META_PUBLIC_BASE!.trim() : undefined,
   };
 }
 

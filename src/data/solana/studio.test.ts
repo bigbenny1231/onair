@@ -315,8 +315,8 @@ describe("Launch coin", () => {
     const it = studio.launchCoin({ sym: "KETTLE", name: "Kettle Club", pitch: "Vote on the next stall.", mode: "play" });
     for (;;) { const r = await it.next(); if (r.done) break; steps.push(r.value.step); }
     expect(steps).toHaveLength(5);
-    expect(seen).toMatchObject({ action: "screen_coin", authority: OWNER, payload: { mint: "FqUwnBMN1shpeqKVm7W5fN73tvrjVr19TQFFgkoFFzhq", name: "Kettle Club", symbol: "KETTLE", uri: "https://meta.test/KETTLE" } });
-    expect(port.registerCoin).toHaveBeenCalledWith(expect.objectContaining({ name: "Kettle Club", symbol: "KETTLE", uri: "https://meta.test/KETTLE", mode: "play" }));
+    expect(seen).toMatchObject({ action: "screen_coin", authority: OWNER, payload: { mint: "FqUwnBMN1shpeqKVm7W5fN73tvrjVr19TQFFgkoFFzhq", name: "Kettle Club", symbol: "KETTLE", uri: "https://meta.test/FqUwnBMN1shpeqKVm7W5fN73tvrjVr19TQFFgkoFFzhq.json" } });
+    expect(port.registerCoin).toHaveBeenCalledWith(expect.objectContaining({ name: "Kettle Club", symbol: "KETTLE", uri: "https://meta.test/FqUwnBMN1shpeqKVm7W5fN73tvrjVr19TQFFgkoFFzhq.json", mode: "play" }));
     expect(studio.state()).toMatchObject({ coinLaunched: "KETTLE", screening: { status: "passed", signer: "Screen1111", tx: "attest-sig" } });
     await expect(studio.launchCoin({ sym: "TWO", name: "Two", pitch: "", mode: "play" }).next()).rejects.toThrow(/one per creator/);
   });
