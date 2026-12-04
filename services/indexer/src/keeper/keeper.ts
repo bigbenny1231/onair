@@ -49,7 +49,7 @@
 import { resolveDammVault, type DammHistory } from "./damm.ts";
 import type { TransactionSigner } from "@solana/kit";
 import { base58Encode, ChainError, DEFAULT_PUBKEY, DISPUTE_STATUS, LAPSE_SECS, OnairClient, VERDICT_STATUS, type CallAccount, type DisputeAccount, type StreamAccount, type VerdictAccount } from "../chain/onair-client.ts";
-import { MARKET_STALE_SECS, MARKET_STATUS, OnairIx, POKE_EVERY_SECS, type MarketLinkAccount } from "../chain/onair-ix.ts";
+import { MARKET_STALE_SECS, MARKET_STATUS, OnairIx, type MarketLinkAccount } from "../chain/onair-ix.ts";
 import { pubkeyBytes } from "../chain/idl-codec.ts";
 import { u64le } from "../chain/onair-client.ts";
 import { CloseIx } from "./close-ix.ts";
@@ -99,6 +99,11 @@ export interface KeeperOptions {
   closeScan?: number;
   /** Withdrawal requests per process_withdrawals transaction. Default 5. */
   withdrawBatch?: number;
+  /**
+   * Seconds between pokes of one perp (default 3). A sample weighs at most 5 s and a trade needs the last 15 s fully covered, so any gap
+   * over 5 s between landed pokes refuses trading: the keeper aims well under 5 s, because landing times on devnet drift by seconds.
+   */
+  pokeEverySecs?: number;
   /** Tests only: the migration-fee-option -> DAMM v2 config table (default: the program's DAMM_V2_MIGRATION_CONFIGS, keeper/damm.ts). */
   dammConfigTable?: readonly string[];
   /** History reads for finding the migration transaction (tests; default: the client's RPC). */
@@ -195,7 +200,7 @@ export class Keeper {
   private readonly raise: (msg: string, extra?: Record<string, unknown>) => void;
   private readonly clock: () => Promise<number>;
   private readonly closeIx: CloseIx;
-  private readonly opt: Required<Pick<KeeperOptions, "priorityMicroLamports" | "rebroadcastMs" | "concurrency" | "closeBudget" | "closeEveryPasses" | "slowEveryPasses" | "closeScan" | "withdrawBatch">>;
+  private readonly opt: Required<Pick<KeeperOptions, "priorityMicroLamports" | "rebroadcastMs" | "concurrency" | "closeBudget" | "closeEveryPasses" | "slowEveryPasses" | "closeScan" | "withdrawBatch" | "pokeEverySecs">>;
   private readonly dammConfigTable?: readonly string[];
   private readonly dammHistory?: DammHistory;
   private closePasses = 0;
@@ -224,6 +229,7 @@ export class Keeper {
       slowEveryPasses: Math.max(1, o.slowEveryPasses ?? 1),
       closeScan: Math.max(1, o.closeScan ?? 200),
       withdrawBatch: Math.max(1, o.withdrawBatch ?? DEFAULT_WITHDRAW_BATCH),
+      pokeEverySecs: Math.max(1, o.pokeEverySecs ?? 3),
     };
   }
 
@@ -1002,32 +1008,34 @@ export class Keeper {
   }
 
   /**
-   * poke_mark every unsettled perp before its cut_ts whose last sample is POKE_EVERY_SECS old or more (a sample
-   * weighs at most 5 s, and settle_cut needs the whole TWAP window covered). Nothing after cut_ts (PastCut).
+   * poke_mark every unsettled perp before its cut_ts, about every pokeEverySecs (a sample weighs at most 5 s, and opening a trade or
+   * settle_cut needs the whole 15 s window covered). Nothing after cut_ts (PastCut). The perp list is read at most every 30 s (a
+   * getProgramAccounts scan, the most rate-limited call on a public RPC); the pace comes from the keeper's own record of what it sent.
    */
   async pokeMarks(now: number): Promise<KeeperAction[]> {
     const todo: Promise<KeeperAction>[] = [];
     const wall = Date.now();
-    for (const { address: market, data: m } of await this.client.accounts<PerpMarketAccount>("onair_perps", "PerpMarket")) {
+    if (!this.perpList || wall - this.perpList.at >= 30_000) this.perpList = { at: wall, rows: await this.client.accounts<PerpMarketAccount>("onair_perps", "PerpMarket") };
+    const every = Math.max(1, this.opt.pokeEverySecs);
+    for (const { address: market, data: m } of this.perpList.rows) {
       if (m.settle_kind !== 0) continue;
       if (m.cut_ts > 0n && now >= Number(m.cut_ts)) continue;
-      if (now - Number(m.last_mark_ts) < POKE_EVERY_SECS) continue;
-      // A poke sent less than POKE_EVERY_SECS ago may still be confirming (several seconds on devnet), so the account still shows the old
-      // sample: it is not sent twice. Pokes do not wait for each other, so each perp gets a sample every 5 s, which a full-weight mark needs.
+      // A poke sent a moment ago may still be confirming (several seconds on devnet): it is not sent twice. Pokes do not wait for each other.
       const sent = this.pokeSentAt.get(market);
-      if (sent !== undefined && wall - sent < POKE_EVERY_SECS * 1000 - 250) continue;
+      if (sent !== undefined && wall - sent < every * 1000 - 250) continue;
       this.pokeSentAt.set(market, wall);
-      // No priority fee: a poke goes out every 5 s per perp, and at the keeper's priority fee that alone would cost about 3.5 SOL a day.
-      // A late poke only shortens one sample's weight; the next one follows 5 s later.
+      // No priority fee: a poke goes out every few seconds per perp, and at the keeper's priority fee that alone would cost SOL by the day.
+      // A late poke only shortens one sample's weight; the next one follows a few seconds later.
       todo.push(this.act("poke_mark", market, async () => [await this.ixs.pokeMark(market, m.pm_market)], 200_000, false));
     }
     return Promise.all(todo);
   }
+  private perpList: { at: number; rows: { address: string; data: PerpMarketAccount }[] } | undefined;
   /** Wall-clock ms of the last poke sent per perp (sent, not necessarily landed). */
   private readonly pokeSentAt = new Map<string, number>();
 }
 
-/** Keeper loop for perp marks: one pokeMarks pass every `everyMs` (default 5 s), passes never overlap. */
+/** Keeper loop for perp marks: one pokeMarks pass every `everyMs`; passes overlap (at most maxInFlight) while earlier pokes confirm. */
 export async function runPokes(k: Keeper, everyMs: number, signal: AbortSignal, log: (m: string, x?: Record<string, unknown>) => void = () => undefined, maxInFlight = 4): Promise<void> {
   // A pass waits for its pokes to confirm, which on devnet takes longer than the 5 s a sample may weigh: passes start on the clock and
   // overlap (at most maxInFlight at once), so samples land about every 5 s instead of once per confirmation (a 15 s gap never warms the mark).

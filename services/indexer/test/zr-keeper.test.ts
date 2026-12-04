@@ -448,6 +448,23 @@ describe("perp mark pokes on a slow chain", () => {
     expect(c.sent).toHaveLength(1);
     expect(c.sent[0]!.opts.priorityFee).toBeUndefined(); // pokes skip the keeper's priority fee (one every 5 s per perp)
   });
+  it("pokes each perp about every 3 s, reading the perp list at most every 30 s", async () => {
+    const { c, keeper } = await world();
+    c.lists.PerpMarket = [perp("PerpA111111111111111111111111111111111111111")];
+    (keeper as any).ixs.pokeMark = async (m: string) => ({ programAddress: ZERO, accounts: [], data: new Uint8Array(), name: `poke:${m}` });
+    let scans = 0; const orig = c.accounts.bind(c); (c as any).accounts = async (p: any, name: string, f?: any) => { if (name === "PerpMarket") scans++; return orig(p, name, f); };
+    const realNow = Date.now; let t = realNow();
+    Date.now = () => t;
+    try {
+      await keeper.pokeMarks(NOW);
+      t += 2_000; await keeper.pokeMarks(NOW + 2); // under 3 s: not again
+      t += 1_000; await keeper.pokeMarks(NOW + 3); // 3 s after the first: poked again
+      expect(c.sent).toHaveLength(2);
+      expect(scans).toBe(1);
+      t += 30_000; await keeper.pokeMarks(NOW + 33);
+      expect(scans).toBe(2);
+    } finally { Date.now = realNow; }
+  });
   it("starts passes on the clock while earlier ones wait for confirmation", async () => {
     let started = 0;
     const k = { now: async () => NOW, pokeMarks: async () => { started++; await new Promise((r) => setTimeout(r, 300)); return []; } } as unknown as Keeper;

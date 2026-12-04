@@ -54,6 +54,8 @@ export interface ModelFailure {
 
 /** Attempt outcomes that count as a model failure for /healthz. "unconfigured" (a missing key) is reported by the providers flags instead. */
 const FAILED_OUTCOMES: AttemptOutcome[] = ["error", "timeout", "invalid_output", "refusal"];
+/** Output fields that are only shown to viewers: cut to their schema length instead of failing the answer. */
+const FLAVOUR_TEXT: Partial<Record<JobName, { field: string; max: number }>> = { headline_chess: { field: "comment", max: 80 }, coach_pick: { field: "reason", max: 90 } };
 
 export interface RunOptions {
   requestId?: string;
@@ -350,9 +352,11 @@ export class Gateway {
           attempts.push({ model: model.alias, provider: model.provider, outcome: "invalid_output", ms, costUsd: cost, detail: "unparseable" });
           continue;
         }
-        // A chess comment is flavour text for viewers: one a little over its length is cut to fit, not thrown away with a good (and paid-for) move.
-        if (j === "headline_chess" && output && typeof output === "object" && typeof output.comment === "string" && [...output.comment].length > 80) {
-          output.comment = `${[...output.comment].slice(0, 79).join("").trimEnd()}…`;
+        // Viewer-facing flavour text (a chess comment, a coach's reason) a little over its length is cut to fit, not thrown away with a good,
+        // paid-for answer: the move or the card is what counts.
+        const flavour = FLAVOUR_TEXT[j];
+        if (flavour && output && typeof output === "object" && typeof output[flavour.field] === "string" && [...output[flavour.field]].length > flavour.max) {
+          output[flavour.field] = `${[...output[flavour.field]].slice(0, flavour.max - 1).join("").trimEnd()}…`;
         }
         const validateOut = this.outputValidators.get(j)!;
         const problem = !validateOut(output) ? this.ajv.errorsText(validateOut.errors) : semanticCheck(j, input, output);
