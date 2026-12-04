@@ -139,7 +139,11 @@
     "market": {
       "id": "8827887",
       "slug": "s8",
-      "question": "Blue wins the set",
+      "question": "Blue leads the Botball match when this market closes (Dec 9)",
+      "rule": {
+        "id": "botball.blue-leads-at-end.v1",
+        "text": "YES if Blue's score is higher than Red's in the Botball match state at the house runner's first signed Botball checkpoint at or after the market's end time; NO if lower; VOID on a tie."
+      },
       "link": "6gWD9odJZY7nz3omVfE33R6uAbmigr8KERBDsZotZCu8",
       "pmMarket": "C6pfEGmN7pbjtAMVzcoobLueruCgG4vgjeVxAmBWCZEt",
       "stream": "Fakjbqf1Y79WUwn7XiLxz16DwYfHyxJf8kzwKnmz2h6i",

@@ -52,6 +52,7 @@ import { ViewerGate } from "./demand.ts";
 import type { RunnerConfig } from "./config.ts";
 import { FeedServer } from "./feed-server.ts";
 import { FeedWorkerHost } from "./feed-host.ts";
+import { HouseMarketResolver, type MarketChain } from "./market-resolver.ts";
 import { SolanaHouseChain, solanaHouseOptionsFromEnv } from "./solana-chain.ts";
 import { alignOpenToRound, DiskStore, HttpBeaconSource, LocalBeaconSource, LoggingChainAdapter, loadFeedSigner, systemClock, type BeaconSource, type ChainAdapter, type Clock } from "./infra.ts";
 
@@ -69,6 +70,8 @@ export interface RunnerOverrides {
   chessPlayers?: [PlayerCfg, PlayerCfg];
   /** Skip the HTTP/WS server (tests that drive channels directly). */
   noServer?: boolean;
+  /** The house market resolver's chain side and the house streams (tests); the Solana chain adapter otherwise. */
+  markets?: { chain: MarketChain; houseStreams: Partial<Record<"botball" | "engine-room" | "hilo", string>> };
 }
 
 /** The daily headline game (P4-11): committed in the config root so who plays the next game is a pure function of the clock. */
@@ -142,6 +145,8 @@ export class HouseRunner {
   draining = false;
   /** Who is watching (HOUSE_IDLE_PAUSE_MS): a channel nobody watches opens no windows. */
   readonly viewers: ViewerGate;
+  /** Writes the verdicts of the house markets named in HOUSE_MARKET_RULES (market-resolver.ts); null when there are none. */
+  markets: HouseMarketResolver | null = null;
 
   constructor(cfg: RunnerConfig, o: RunnerOverrides = {}) {
     this.cfg = cfg;
@@ -217,6 +222,7 @@ export class HouseRunner {
       ...(this.chain instanceof SolanaHouseChain ? { chain: this.chain.health(), keeperLamports: this.chain.health().keeperLamports, keeperEstimatePerWindowLamports: this.chain.health().estimatePerWindowLamports } : {}),
       demand: this.viewers.status(this.clock.now()),
       ...(this.digest ? { archiveDigest: this.digest.status() } : {}),
+      ...(this.markets ? { markets: this.markets.status() } : {}),
     };
   }
 
@@ -255,6 +261,7 @@ export class HouseRunner {
       this.hilo = new HiloChannel(deps);
       this.channels.push(this.hilo as HouseChannel<unknown>);
     }
+    this.initMarkets();
     // The keeper pays every window's rent: read its balance before the first open, so a runner started with an empty keeper pauses at once.
     if (this.chain instanceof SolanaHouseChain) {
       let t: ReturnType<typeof setTimeout> | undefined;
@@ -297,6 +304,31 @@ export class HouseRunner {
     }
   }
 
+  /**
+   * The house market resolver: only with market rules (HOUSE_MARKET_RULES) and a chain that can write market verdicts. It observes on the
+   * channel's own signed checkpoints (feed events), so it is wired before resume() replays any state.
+   */
+  private initMarkets(): void {
+    const rules = this.cfg.marketRules ?? {};
+    if (!Object.keys(rules).length) return;
+    const side = this.overrides.markets ?? (this.chain instanceof SolanaHouseChain ? { chain: this.chain, houseStreams: this.chain.houseStreams() } : null);
+    if (!side) {
+      this.log("HOUSE_MARKET_RULES is set but the chain adapter is not solana: no house market verdicts are written");
+      return;
+    }
+    const botball = this.botball;
+    const resolver = new HouseMarketResolver({
+      chain: side.chain, store: this.store, clock: this.clock, rules, houseStreams: side.houseStreams, log: this.log,
+      observe: (ch) => (ch === "botball" && botball ? botball.marketObservation() : null),
+    });
+    this.markets = resolver;
+    this.onEvent((e) => {
+      if (e.type !== "checkpoint") return;
+      resolver.onCheckpoint(e.channel, { windowId: Number(e.windowId), tick: Number(e.tick), stateHash: String(e.stateHash), prevDigest: String(e.prevDigest), sig: String(e.sig) });
+    });
+    this.log(`house markets: ${Object.entries(rules).map(([l, r]) => `${l} (${r})`).join(", ")}`);
+  }
+
   /** Drive every channel up to `now` (tests use this with a manual clock). */
   async advanceAll(now: number): Promise<void> {
     for (const c of this.channels) await c.advance(now, Infinity);
@@ -313,6 +345,15 @@ export class HouseRunner {
     }
     // Keeper balance and bond room, read again every minute (status shows them; a low keeper pauses opening).
     if (this.chain instanceof SolanaHouseChain) this.chain.startWatch();
+    // House market verdicts: one pass a minute (the MarketLinks are listed at most every 5 minutes); none once a stop has begun.
+    if (this.markets) {
+      const markets = this.markets;
+      const pass = () => {
+        if (!this.draining && !this.stopped) void markets.tick();
+      };
+      this.timers.push(setInterval(pass, 60_000));
+      setTimeout(pass, 10_000).unref();
+    }
     // Replay bundles older than HOUSE_BUNDLE_RETENTION_HOURS go (about 90 MB a day otherwise): every 10 minutes.
     if (this.cfg.bundleRetentionHours > 0) {
       const prune = () => {

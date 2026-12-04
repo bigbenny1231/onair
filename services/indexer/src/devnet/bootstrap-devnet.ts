@@ -50,7 +50,7 @@ import { DEFAULT_BLOCKING_MASK, latestCut, OnairIx } from "../chain/onair-ix.ts"
 import { claimDaily, PTS } from "../dev/local.ts";
 import { HOUSE_CHANNELS, keypairJson } from "../dev/bootstrap.ts";
 import { createHash } from "node:crypto";
-import { createDbcConfig, ensureAtaIx, SEED, SEED_PROGRAMS, setAllowance, transferIx, VAULTS } from "../dev/seed.ts";
+import { createDbcConfig, ensureAtaIx, SEED, SEED_PROGRAMS, seedQuestion, setAllowance, transferIx, VAULTS } from "../dev/seed.ts";
 
 export const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
 export const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
@@ -92,8 +92,9 @@ export function realPoolCostSol(o: { resolvers?: number; stakeSol?: number; hous
  * FUNDER_SOL to pay the claim's profile and token account rent and the fees, not recovered), so every 1,000 points cost the deployer about 0.03 SOL.
  *   vaults     Oracle and Tempo topped up (free + reserved + outstanding + deployed) to their allowance caps (DEFAULT_ALLOWANCE_PTS: 2,000 and 1,500 PTS);
  *              the deployer holds the shares
- *   market     "Blue wins the set" (app id s8) on the botball house stream, 5 days, 1,000 PTS of liquidity from the Oracle vault (the house's
- *              20,000 PTS Play bond already covers the 125%); pm-AMM market id derived from the house authority (marketIdFor)
+ *   market     "Blue leads the Botball match when this market closes" (app id s8) on the botball house stream, 5 days, 1,000 PTS of liquidity
+ *              from the Oracle vault (the house's 20,000 PTS Play bond already covers the 125%); pm-AMM market id derived from the house authority
+ *              (marketIdFor). Its rule (SEED.rule) goes into devnet/bootstrap.json: the house runner writes the verdict by it, the indexer shows it
  *   perp       BOTS-SWEEP on that market, keeper = the bootstrap keeper, one mark sample
  *   resolvers  3 Play resolvers: a profile (their own claim), the eligibility pass and Silver reputation from the core admin, then
  *              proof_config.resolver_stake (10,000 PTS by default) each
@@ -200,7 +201,8 @@ export interface DevnetBootstrapResult {
      * again, even after its value fell below the cap (a loss is not demo liquidity to refill).
      */
     vaultDepositDone?: Record<string, string>;
-    market?: { id: string; slug: string; question: string; link: string; pmMarket: string; stream: string; endTs: number };
+    /** `rule`: what the house runner decides the market's verdict by (HOUSE_MARKET_RULES, written from this record by deploy/indexer/ship.sh). */
+    market?: { id: string; slug: string; question: string; rule?: { id: string; text: string }; link: string; pmMarket: string; stream: string; endTs: number };
     perp?: { sym: string; address: string };
     resolvers?: Record<string, string>;
     skipped: string[];
@@ -604,7 +606,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
           // create_market must be followed, in the same transaction, by the Oracle deposit_liquidity for the same link (as in src/dev/seed.ts)
           const ixs = [
             await client.ix("onair_markets", "create_market", {
-              market_id: marketId, end_ts: BigInt(endTs), name: SEED.question, initial_price_bps: 5000, kind: 0, mode: 0, stream: houseStreams.botball!, segment: SEED.segment,
+              market_id: marketId, end_ts: BigInt(endTs), name: SEED.marketName, initial_price_bps: 5000, kind: 0, mode: 0, stream: houseStreams.botball!, segment: SEED.segment,
             }, { creator: house, pm_market: pmMarket, collateral_mint: ptsMint, yes_mint: yesMint, no_mint: noMint, pm_vault: pmVault, yes_metadata: await metaOf(yesMint), no_metadata: await metaOf(noMint), token_metadata_program: SEED_PROGRAMS.tokenMetadata }),
             await client.ix("onair_markets", "deposit_liquidity", { amount: SEED.liquidity }, {
               admin, link, authority: pmAuth, pm_market: pmMarket, collateral_mint: ptsMint, pm_vault: pmVault, core_creator: houseCreator,
@@ -615,7 +617,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
         });
         const linkData = await client.account<{ end_ts: string | number | bigint }>("onair_markets", link, "MarketLink");
         endTs = linkData ? Number(linkData.end_ts) : endTs;
-        seeded.market = { id: String(marketId), slug: SEED.marketSlug, question: SEED.question, link, pmMarket, stream: houseStreams.botball!, endTs };
+        seeded.market = { id: String(marketId), slug: SEED.marketSlug, question: seedQuestion(endTs), rule: { ...SEED.rule }, link, pmMarket, stream: houseStreams.botball!, endTs };
         const perp = await client.pda("onair_perps", ["perp", base58Decode(link)]);
         await step(`perps.create_market(${SEED.perpSym})`, perp, async () => {
           const sym = new Uint8Array(16); sym.set(new TextEncoder().encode(SEED.perpSym).slice(0, 16));

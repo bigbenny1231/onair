@@ -5,7 +5,7 @@
 #
 # Usage, from the repo root:  SSH_OPTS="-i key -o ..." deploy/indexer/ship.sh HOST
 # Passes ONAIR_DOMAIN, ACME_EMAIL, INDEXER_CORS_ORIGIN, SOLANA_RPC_URL, SOLANA_WS_URL, HOUSE_RPC_URL, HOUSE_CHAIN, FEEDER_ENABLED and HOUSE_IDLE_PAUSE_MS through when set; ONAIR_PROGRAM_IDS
-# comes from devnet/pubkeys.json (the seven programs), HOUSE_STREAMS and HOUSE_AUTHORITY from devnet/bootstrap.json.
+# comes from devnet/pubkeys.json (the seven programs), HOUSE_STREAMS, HOUSE_AUTHORITY and HOUSE_MARKET_RULES from devnet/bootstrap.json.
 # KEYS_DIR (optional): a directory laid out by deploy/indexer/stage-keys.mjs; it is sent to /opt/onair/keys.new on the box (tar over the
 # same SSH connection, never written anywhere else) and remote-setup.sh installs it. Without it the box keeps the keys it already has.
 # Ends with the line ONAIR_INDEXER_URL=<url> from the box.
@@ -26,6 +26,10 @@ HOUSE_AUTHORITY=$(jq -r '.house' devnet/bootstrap.json)
 [[ "$HOUSE_STREAMS" =~ ^botball:[1-9A-HJ-NP-Za-km-z]{32,44},engine-room:[1-9A-HJ-NP-Za-km-z]{32,44},hilo:[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] \
   || { echo "devnet/bootstrap.json does not list the three house streams" >&2; exit 1; }
 [[ "$HOUSE_AUTHORITY" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "devnet/bootstrap.json has no house authority" >&2; exit 1; }
+# The house market the bootstrap seeded and the rule its verdict is decided by (the house runner writes it): "<link>:<ruleId>", empty without one.
+HOUSE_MARKET_RULES=$(jq -r '[.seeded.market // empty | select(.rule.id != null) | "\(.link):\(.rule.id)"] | join(",")' devnet/bootstrap.json)
+[[ -z "$HOUSE_MARKET_RULES" || "$HOUSE_MARKET_RULES" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}:[a-z0-9.-]{1,64}(,[1-9A-HJ-NP-Za-km-z]{32,44}:[a-z0-9.-]{1,64})*$ ]] \
+  || { echo "devnet/bootstrap.json has a malformed seeded market rule" >&2; exit 1; }
 
 # Only what the box builds and runs: the compose files and Caddy, the build contexts of the services it starts (the house runner and
 # the relay build from the repository root with packages/house-sim and apps/bridge), and the public devnet addresses.
@@ -44,7 +48,7 @@ envs="ONAIR_PROGRAM_IDS=$(q "$ids")"
 FAUCET_WATCH=$(jq -r '"keeper:\(.keeper),settler:\(.settler),house:\(.house),screening:\(.screening // "")"' devnet/bootstrap.json)
 [[ "$FAUCET_WATCH" =~ ^keeper:[1-9A-HJ-NP-Za-km-z]{32,44},settler:[1-9A-HJ-NP-Za-km-z]{32,44},house:[1-9A-HJ-NP-Za-km-z]{32,44},screening:([1-9A-HJ-NP-Za-km-z]{32,44})?$ ]] || FAUCET_WATCH=""
 envs="$envs FAUCET_WATCH=$(q "$FAUCET_WATCH")"
-envs="$envs HOUSE_STREAMS=$(q "$HOUSE_STREAMS") HOUSE_AUTHORITY=$(q "$HOUSE_AUTHORITY")"
+envs="$envs HOUSE_STREAMS=$(q "$HOUSE_STREAMS") HOUSE_AUTHORITY=$(q "$HOUSE_AUTHORITY") HOUSE_MARKET_RULES=$(q "$HOUSE_MARKET_RULES")"
 for pair in ONAIR_CORE_PROGRAM_ID:onair_core ONAIR_CALLS_PROGRAM_ID:onair_calls ONAIR_PROOF_PROGRAM_ID:onair_proof; do
   id=$(jq -r --arg k "${pair#*:}" '.[$k]' <<<"$ids")
   [[ "$id" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "devnet/pubkeys.json has no ${pair#*:}" >&2; exit 1; }
