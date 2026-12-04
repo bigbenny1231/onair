@@ -29,7 +29,7 @@ const b64=(u8)=>btoa(String.fromCharCode(...u8)); const unb64=(s)=>Uint8Array.fr
     const t0=Date.now();
     try{
       if(!bh||Date.now()-bhAt>20e3){bh=(await rpc(GATE,"getLatestBlockhash",[{commitment:"confirmed"}])).value;bh.lastValidBlockHeight=BigInt(bh.lastValidBlockHeight);bhAt=Date.now();}
-      seq=(seq+1)%1000; const cuData=new Uint8Array([2,0,0,0,0]); new DataView(cuData.buffer).setUint32(1,30000+seq,true);
+      seq=(seq+1)%1000; const cuData=new Uint8Array([2,0,0,0,0]); new DataView(cuData.buffer).setUint32(1,200000+seq,true);
       const cu={programAddress:"ComputeBudget111111111111111111111111111111",accounts:[],data:cuData};
       const msg=K.pipe(K.createTransactionMessage({version:0}),x=>K.setTransactionMessageFeePayerSigner(signer,x),x=>K.setTransactionMessageLifetimeUsingBlockhash(bh,x),x=>K.appendTransactionMessageInstructions([cu,ix],x));
       const tx=await K.signTransactionMessageWithSigners(msg); const wire=K.getBase64EncodedWireTransaction(tx);
