@@ -1,6 +1,6 @@
 /** --seed-markets planning (src/devnet/bootstrap-devnet.ts): what it costs, how many daily claims it takes, and the house market's pm-AMM id. */
 import { describe, expect, it } from "vitest";
-import { fundersFor, marketIdFor, SEED_MARKETS, seedMarketsCost } from "../src/devnet/bootstrap-devnet.ts";
+import { fundersFor, marketIdFor, mergeSeeded, SEED_MARKETS, seedMarketsCost, vaultDepositSettled } from "../src/devnet/bootstrap-devnet.ts";
 import { PTS } from "../src/dev/local.ts";
 
 describe("seed markets plan", () => {
@@ -28,5 +28,39 @@ describe("seed markets plan", () => {
     expect(a).toBe(marketIdFor("AjQFFgm2ThUTJwcraEjeWe99fDVy2FFNPVSot2EgQAE1"));
     expect(a).not.toBe(marketIdFor("7aEyu1PA6NpJyK2cxK3zT2tf2krn2VyEKWYddy6EVS1d"));
     expect(a >= 8_000_000n && a < 9_000_000n).toBe(true);
+  });
+});
+
+describe("seeded record across runs (devnet/bootstrap.json)", () => {
+  const ORACLE = "Orac1e1111111111111111111111111111111111111", TEMPO = "Temp111111111111111111111111111111111111111";
+  const market = { id: "8123456", slug: "blue-wins", question: "Blue wins the set", link: "Link111111111111111111111111111111111111111", pmMarket: "Pm11111111111111111111111111111111111111111", stream: "Strm111111111111111111111111111111111111111", endTs: 1_800_000_000 };
+  const marketsRun = {
+    vaultDeposits: { oracle: "2000 PTS", tempo: "1500 PTS" }, vaultDepositDone: { oracle: ORACLE, tempo: TEMPO }, market, perp: { sym: "BLUE", address: "Perp111111111111111111111111111111111111111" },
+    resolvers: { "resolver-play-0": "Res0111111111111111111111111111111111111111" }, skipped: [],
+  };
+
+  it("--seed-resolvers alone keeps the earlier market, perp, deposits and flags, and takes the new resolvers", () => {
+    const resolversRun = { resolvers: { "resolver-play-0": "Res0111111111111111111111111111111111111111", "resolver-play-1": "Res1111111111111111111111111111111111111111" }, skipped: [] };
+    expect(mergeSeeded(marketsRun, resolversRun)).toEqual({ ...marketsRun, resolvers: resolversRun.resolvers });
+  });
+
+  it("a run with no seeding keeps the record; a first run is written as is; a --seed-markets run replaces the market fields", () => {
+    expect(mergeSeeded(marketsRun, undefined)).toBe(marketsRun);
+    expect(mergeSeeded(undefined, marketsRun)).toBe(marketsRun);
+    const why = "house market and perp skipped: pm-AMM (x) not deployed on this cluster";
+    const again = { vaultDeposits: marketsRun.vaultDeposits, vaultDepositDone: { oracle: ORACLE, tempo: TEMPO }, resolvers: marketsRun.resolvers, skipped: [why] };
+    const m = mergeSeeded(marketsRun, again)!;
+    expect(m.market).toBeUndefined();
+    expect(m.skipped).toEqual([why]);
+    // skip notes of the markets part survive a resolvers-only run
+    expect(mergeSeeded(again, { resolvers: marketsRun.resolvers, skipped: [] })!.skipped).toEqual([why]);
+  });
+
+  it("the vault deposit is done once recorded for that vault, even when the vault's value fell below its cap since (a loss is not refilled)", () => {
+    const cap = 2_000n * 1_000_000n;
+    expect(vaultDepositSettled(marketsRun, "oracle", ORACLE, cap / 2n, cap)).toBe(true);
+    expect(vaultDepositSettled(undefined, "oracle", ORACLE, cap / 2n, cap)).toBe(false);
+    expect(vaultDepositSettled(undefined, "oracle", ORACLE, cap, cap)).toBe(true); // an older record without flags: the value says so
+    expect(vaultDepositSettled(marketsRun, "oracle", "NewVau1t11111111111111111111111111111111111", cap / 2n, cap)).toBe(false); // another vault (a fresh cluster)
   });
 });

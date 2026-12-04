@@ -96,7 +96,7 @@ test("P5-11 devnet-authority runs only on main, validates the input before it is
   }
   assert.equal(groups.size, 3, "each chain workflow has its own group, so a queued request of one kind is never replaced by another kind's");
   const wait = read("scripts/ci/wait-devnet-chain.sh");
-  for (const w of ["devnet-deploy.yml", "devnet-bootstrap.yml", "devnet-authority.yml"]) assert.ok(wait.includes(w));
+  assert.match(wait, /^OTHERS=\(devnet-deploy\.yml devnet-bootstrap\.yml devnet-authority\.yml devnet-topup\.yml\)$/m, "the chain workflows also wait for an older top-up");
 });
 
 test("P5-11 the input check rejects a newline-injected value and accepts a real address (the snippet itself is run)", () => {
@@ -352,6 +352,9 @@ test("Show Coin metadata: the devnet build registers coins with the box's public
   const box = read("deploy/indexer/compose.box.yml");
   assert.match(box, /\n  indexer:\n    environment:\n      COIN_META_PUBLIC_BASE: \$\{COIN_META_PUBLIC_BASE:-\}/);
   assert.match(box, /\n  agents:\n    environment:\n      SCREENING_SKIP_URI_PREFIX: \$\{SCREENING_SKIP_URI_PREFIX:-\}/);
+  // the screener skips that uri, so the indexer serves only screened text: the pitch is checked against the agents' digest (only when they run here)
+  assert.match(box, /\n  indexer:\n    environment:\n      COIN_META_PUBLIC_BASE: \$\{COIN_META_PUBLIC_BASE:-\}\n      SCREENING_RESULTS_URL: \$\{SCREENING_RESULTS_URL:-\}/);
+  assert.match(sh, /if \[ "\$HAVE_AI" = 1 \]; then echo "SCREENING_RESULTS_URL=http:\/\/agents:8788\/studio\/screening"; else echo "SCREENING_RESULTS_URL="; fi/);
 });
 
 test("devnet-topup: every 6 hours and by hand, main only, devnet environment, waits for the chain workflows, only the deployer key, shredded", () => {
@@ -370,6 +373,12 @@ test("devnet-topup: every 6 hours and by hand, main only, devnet environment, wa
   assert.match(dep, /node src\/devnet\/top-up\.ts "\$dk" \.\.\/\.\.\/devnet\/bootstrap\.json 3/);
   assert.match(dep, /keeper_target="\$\{KEEPER_TARGET_SOL:-10\}"/);
   assert.match(dep, /\{faucet: \$faucet\}/);
+  // the two top-ups never send from the deployer at once: one job-level group, next to each workflow's own (unchanged) group
+  const job = /\n    concurrency:\n      group: (\S+)\n      cancel-in-progress: false\n/;
+  assert.equal(job.exec(wf)?.[1], "devnet-deployer-sol", "devnet-topup's job is in the shared group");
+  assert.equal(job.exec(dep)?.[1], "devnet-deployer-sol", "indexer-deploy's job (it holds the top-up step) is in the shared group");
+  assert.match(wf, /\nconcurrency:\n  group: devnet-topup\n  cancel-in-progress: false\n/);
+  assert.match(dep, /\nconcurrency:\n  group: indexer-deploy\n  cancel-in-progress: false\n/);
 });
 
 test("indexer-deploy: FEEDER_ENABLED (default false) and HOUSE_IDLE_PAUSE_MS (default 300000) reach the box, checked there", () => {
@@ -440,4 +449,36 @@ test("MediaMTX: pinned image, small memory cap, config mounted, publish auth ask
   assert.match(sh, /echo "PROOF_STUDIO_RTMP_HOST_PORTS=21955-21962"/);
   const box = read("deploy/indexer/compose.box.yml");
   assert.match(box, /proof-worker:\n(?:    #.*\n)*    depends_on:\n      mediamtx:/);
+});
+
+test("indexer-deploy: before any SSH, the deployed domain's coin metadata base must equal VITE_COIN_URI_BASE in .env.devnet (the snippet itself is run)", () => {
+  const wf = read(".github/workflows/indexer-deploy.yml");
+  const name = "- name: Check the coin metadata base against the deployed domain";
+  const at = wf.indexOf(name);
+  assert.ok(at > 0, "the check exists");
+  for (const ssh of ["ssh-keyscan -T", "ssh $SSH_OPTS", "deploy/indexer/ship.sh \"$HOST\""]) assert.ok(at < wf.indexOf(ssh), `the check runs before ${ssh}`);
+  // the same default domain as the ship step
+  assert.ok(wf.includes('export ONAIR_DOMAIN="${ONAIR_DOMAIN:-${HOST//./-}.sslip.io}"'));
+  const start = wf.indexOf("          set -euo pipefail\n", at);
+  const end = wf.indexOf("\n      - name:", start);
+  const snippet = wf.slice(start, end).split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+  const run = (env, cwd = ROOT) => {
+    try { return { ok: true, out: String(execFileSync("bash", ["-c", snippet], { cwd, env: { PATH: process.env.PATH, ...env }, stdio: "pipe" })) }; }
+    catch (e) { return { ok: false, out: String(e.stdout ?? "") + String(e.stderr ?? "") }; }
+  };
+  const base = /^VITE_COIN_URI_BASE=https:\/\/([^\s/]+)\/api\/v1\/coin-meta$/m.exec(read(".env.devnet"));
+  assert.ok(base, "VITE_COIN_URI_BASE is https://<box>/api/v1/coin-meta");
+  const domain = base[1];
+  // the committed .env.devnet and the default box agree (the sslip.io name of the host input's default)
+  const def = /host:\n        description: [^\n]*\n        default: (\S+)/.exec(wf)?.[1];
+  assert.equal(`${def.replaceAll(".", "-")}.sslip.io`, domain, "the default host input deploys the box .env.devnet names");
+  assert.equal(run({ HOST: def }).ok, true);
+  assert.equal(run({ HOST: "1.2.3.4", ONAIR_DOMAIN: domain }).ok, true, "an explicit INDEXER_DOMAIN wins over the host");
+  const other = run({ HOST: "1.2.3.4" });
+  assert.equal(other.ok, false, "another host with no domain: refused");
+  assert.match(other.out, /::error::VITE_COIN_URI_BASE in \.env\.devnet is 'https:\/\/[^']+', but this run deploys the box as 1-2-3-4\.sslip\.io/);
+  assert.equal(run({ HOST: def, ONAIR_DOMAIN: "onair.example.com" }).ok, false, "a domain .env.devnet does not name: refused");
+  const empty = mkdtempSync(join(tmpdir(), "envdevnet-"));
+  writeFileSync(join(empty, ".env.devnet"), "VITE_DATA=solana\n");
+  assert.match(run({ HOST: def }, empty).out, /is 'unset'/);
 });

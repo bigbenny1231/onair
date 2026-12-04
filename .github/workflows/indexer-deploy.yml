@@ -35,6 +35,11 @@ concurrency:
 jobs:
   deploy:
     if: github.ref == 'refs/heads/main'
+    # Shared with devnet-topup's job: this job's top-up and the 6-hourly one never send from the deployer at once. Each workflow's own group above
+    # admits one run at a time, so this group never holds two pending jobs and never replaces a queued one.
+    concurrency:
+      group: devnet-deployer-sol
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     environment: devnet
@@ -63,6 +68,20 @@ jobs:
           [ "${#PASS}" -ge 12 ] || { echo "::error::DEVNET_KEY_PASSPHRASE secret is missing"; exit 1; }
           [ -s devnet/indexer-ssh.enc ] && [ -s devnet/indexer-ssh.pub ] || { echo "::error::run indexer-ssh-key first"; exit 1; }
           jq -e 'del(.deployer) | length == 7' devnet/pubkeys.json >/dev/null || { echo "::error::devnet/pubkeys.json does not list the 7 programs"; exit 1; }
+      # The web build hard-codes the coin metadata base (VITE_COIN_URI_BASE in .env.devnet) that every Studio coin registers with, while the box derives
+      # the metadata's own base and the screener's skip prefix (remote-setup.sh: SCREENING_SKIP_URI_PREFIX) from the domain this run deploys. Both must
+      # name the same address, so it is checked here, before anything reaches the box.
+      - name: Check the coin metadata base against the deployed domain
+        run: |
+          set -euo pipefail
+          domain="${ONAIR_DOMAIN:-${HOST//./-}.sslip.io}"
+          want="https://$domain/api/v1/coin-meta"
+          got=$(sed -n 's/^VITE_COIN_URI_BASE=//p' .env.devnet | tail -1 | tr -d '\r')
+          if [ "$got" != "$want" ]; then
+            echo "::error::VITE_COIN_URI_BASE in .env.devnet is '${got:-unset}', but this run deploys the box as $domain, whose coin metadata base is $want. Coins would register with one address while the box tells the coin screener to skip the other. Make .env.devnet (VITE_COIN_URI_BASE and the other VITE_ addresses) and the INDEXER_DOMAIN variable or the host input name the same box, then run again. Nothing was deployed."
+            exit 1
+          fi
+          echo "coin metadata base: $want (matches .env.devnet)"
       - name: Decrypt the deploy key and pin the host key
         env:
           PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}

@@ -225,6 +225,9 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   # prefix the coin screener does not fetch (the document does not exist before the coin is registered; the indexer builds it from the screened fields).
   echo "COIN_META_PUBLIC_BASE=https://$DOMAIN/api/v1/coin-meta"
   echo "SCREENING_SKIP_URI_PREFIX=https://$DOMAIN/api/v1/coin-meta/"
+  # The screener's digest of the description it judged (GET /studio/screening/<mint>): the indexer serves a coin's pitch in that document only when it
+  # matches. Without the agents on this box no pitch is served (the name and symbol come from the chain either way).
+  if [ "$HAVE_AI" = 1 ]; then echo "SCREENING_RESULTS_URL=http://agents:8788/studio/screening"; else echo "SCREENING_RESULTS_URL="; fi
   echo "ANTHROPIC_API_KEY=$ANTHROPIC"
   # The house runner's AI (Botball coaches, the Engine Room's AI game): only when the gateway runs on this box, with the house's own token.
   if [ "$HAVE_AI" = 1 ] && [ "$HAVE_HOUSE" = 1 ]; then

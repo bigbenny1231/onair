@@ -111,6 +111,32 @@ export function seedMarketsCost(o: { markets?: boolean; resolvers?: number; vaul
   return { sol: Math.round(sol * 1000) / 1000, pts: vaultPts + n * stake, funders };
 }
 
+type Seeded = NonNullable<DevnetBootstrapResult["seeded"]>;
+
+/** The seeding deposit into `vault` is done: an earlier run recorded it for this very vault, or (no record yet) the vault already holds `target`. */
+export function vaultDepositSettled(prev: Seeded | undefined, vid: string, vault: string, nav: bigint, target: bigint): boolean {
+  return prev?.vaultDepositDone?.[vid] === vault || nav >= target;
+}
+
+/**
+ * The `seeded` record to write after a run, field by field: a run that seeded the markets (--seed-markets) replaces their fields; a run that did not
+ * (--seed-resolvers alone, or neither) keeps the earlier vault deposits, market and perp (the indexer reads the market's labels from them) and their
+ * skip notes. Resolvers come from the run that staked them. The deposit-done flags accumulate.
+ */
+export function mergeSeeded(prev: Seeded | undefined, next: Seeded | undefined): Seeded | undefined {
+  if (!prev) return next;
+  if (!next) return prev;
+  const ranMarkets = next.vaultDeposits !== undefined;
+  const done = { ...(prev.vaultDepositDone ?? {}), ...(next.vaultDepositDone ?? {}) };
+  const pick = <K extends keyof Seeded>(k: K): Seeded[K] => (ranMarkets ? next[k] : (next[k] ?? prev[k]));
+  const out: Seeded = { skipped: ranMarkets ? [...next.skipped] : [...new Set([...(prev.skipped ?? []), ...next.skipped])] };
+  for (const k of ["vaultDeposits", "market", "perp"] as const) { const v = pick(k); if (v !== undefined) (out as Record<string, unknown>)[k] = v; }
+  const resolvers = next.resolvers ?? prev.resolvers;
+  if (resolvers) out.resolvers = resolvers;
+  if (Object.keys(done).length) out.vaultDepositDone = done;
+  return out;
+}
+
 /** The pm-AMM market id of the seeded house market: pm-AMM's market PDA is global on a cluster, so the id is derived from this deployment's house authority. */
 export function marketIdFor(houseAuthority: string): bigint {
   return 8_000_000n + BigInt(createHash("sha256").update(`onair-devnet-seed-market:${houseAuthority}`).digest().readUInt32BE(0) % 1_000_000);
@@ -143,6 +169,8 @@ export interface DevnetBootstrapOptions {
   seedMarkets?: boolean;
   /** OFF by default: only the Play resolvers of --seed-markets. CLI: --seed-resolvers. */
   seedResolvers?: boolean;
+  /** What an earlier run recorded under `seeded` (devnet/bootstrap.json): its vaultDepositDone flags keep a vault from being filled again after a loss. */
+  prevSeeded?: DevnetBootstrapResult["seeded"];
   repoRoot?: string;
   log?: (s: string) => void;
 }
@@ -167,6 +195,11 @@ export interface DevnetBootstrapResult {
   /** What --seed-markets / --seed-resolvers put on chain (public addresses), and any part skipped with the reason. */
   seeded?: {
     vaultDeposits?: Record<string, string>;
+    /**
+     * Vault id -> the vault address the seeding deposit went into (or that was found at its cap). Once recorded, a re-run never deposits into that vault
+     * again, even after its value fell below the cap (a loss is not demo liquidity to refill).
+     */
+    vaultDepositDone?: Record<string, string>;
     market?: { id: string; slug: string; question: string; link: string; pmMarket: string; stream: string; endTs: number };
     perp?: { sym: string; address: string };
     resolvers?: Record<string, string>;
@@ -519,11 +552,13 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
         return v ? (["free", "reserved", "outstanding", "deployed"] as const).reduce((n, k) => n + BigInt(v[k] ?? 0), 0n) : 0n;
       };
       seeded.vaultDeposits = {};
+      seeded.vaultDepositDone = {};
       for (const vid of ["oracle", "tempo"] as const) {
         const vault = vaults[vid]!;
         const target = caps[vid] * PTS;
         seeded.vaultDeposits[vid] = `${caps[vid]} PTS`;
-        await step(`vaults.deposit(${vid}, ${caps[vid]} PTS)`, async () => (await navOf(vault)) >= target, async () => {
+        // Done once recorded in devnet/bootstrap.json for this vault: a vault whose value fell below its cap since (a loss) is not filled again.
+        await step(`vaults.deposit(${vid}, ${caps[vid]} PTS)`, async () => vaultDepositSettled(o.prevSeeded, vid, vault, await navOf(vault), target), async () => {
           const need = target - (await navOf(vault));
           const src = await ensureAtaIx(client, admin, admin.address, ptsMint);
           await client.send([src.ix]);
@@ -535,6 +570,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
             vault, owner: admin, mint: ptsMint, source: src.ata, treasury: await client.pda("quorum_vaults", ["treasury", base58Decode(vault)]), share_mint: shareMint, share_account: share.ata, token_program: TOKEN_PROGRAM,
           })]);
         });
+        seeded.vaultDepositDone[vid] = vault;
       }
 
       // the house market and its perp: only where pm-AMM and Metaplex token metadata are deployed (partner programs, not ours)
@@ -652,21 +688,23 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const admin = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(must("DEVNET_DEPLOYER_KEYPAIR"), "utf8")) as number[]), true);
   if (pubkeys && admin.address !== pubkeys.deployer) throw new Error(`the deployer keypair is ${admin.address}, devnet/pubkeys.json says ${pubkeys.deployer}`);
   const outJson = process.env.BOOTSTRAP_OUT_JSON ?? join(REPO, "devnet/bootstrap.json");
+  let prev: Partial<DevnetBootstrapResult> | undefined;
+  if (existsSync(outJson)) { try { prev = JSON.parse(readFileSync(outJson, "utf8")) as Partial<DevnetBootstrapResult>; } catch { /* unreadable: written fresh */ } }
   // On a real cluster: a slower confirm poll keeps the run under the public devnet RPC's rate limit, and a 429 is retried, not fatal.
   const client = new OnairClient({ rpcUrl, ...(programIds ? { programIds } : {}), ...(allowLocalTest ? {} : { pollMs: 1000, rpcRetry: true }) });
   const result = await bootstrapDevnet(client, {
     admin, rpcUrl, allowLocalTest, keysDir: must("BOOTSTRAP_KEYS_DIR"), demoCreator: args.includes("--demo-creator"),
     realPool: args.includes("--real-pool") ? {} : undefined,
-    seedMarkets: args.includes("--seed-markets"), seedResolvers: args.includes("--seed-resolvers"),
+    seedMarkets: args.includes("--seed-markets"), seedResolvers: args.includes("--seed-resolvers"), prevSeeded: prev?.seeded,
     feeRecipients: process.env.DEVNET_FEE_RECIPIENTS?.split(",").map((s) => s.trim()).filter(Boolean),
     fundSol: process.env.DEVNET_FUND_SOL ? JSON.parse(process.env.DEVNET_FUND_SOL) : undefined,
     allowancePts: process.env.DEVNET_ALLOWANCE_PTS ? Object.fromEntries(Object.entries(JSON.parse(process.env.DEVNET_ALLOWANCE_PTS) as Record<string, number>).map(([k, v]) => [k, BigInt(v)])) : undefined,
     log: (s) => console.log(`bootstrap: ${s}`),
   });
-  // A run without --seed-markets keeps the record of what an earlier seeding run put on chain (the indexer's market labels are read from it).
-  if (!result.seeded && existsSync(outJson)) {
-    try { const prev = JSON.parse(readFileSync(outJson, "utf8")) as Partial<DevnetBootstrapResult>; if (prev.seeded) result.seeded = prev.seeded; } catch { /* unreadable: written fresh */ }
-  }
+  // A run without --seed-markets (none, or --seed-resolvers alone) keeps the record of what an earlier seeding run put on chain, field by field (the
+  // indexer's market labels are read from it; the deposit-done flags keep the vaults from being refilled).
+  const seeded = mergeSeeded(prev?.seeded, result.seeded);
+  if (seeded) result.seeded = seeded;
   mkdirSync(dirname(outJson), { recursive: true });
   writeFileSync(outJson, JSON.stringify(result, null, 2) + "\n");
   console.log(`bootstrap: ${result.accounts.created.length} steps done, ${result.accounts.skipped.length} already existed; public addresses in ${outJson}`);

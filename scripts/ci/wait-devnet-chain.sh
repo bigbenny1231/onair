@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# The three chain workflows (devnet-deploy, devnet-bootstrap, devnet-authority) must never overlap, and no queued request may be dropped.
+# The three chain workflows (devnet-deploy, devnet-bootstrap, devnet-authority) must never overlap, and no queued request may be dropped. devnet-topup
+# takes part in the same order: a deploy or bootstrap spends the deployer's SOL on buffers and rent, so neither may run while a top-up sends it away
+# (and a top-up waits for them).
 #
 # One serialized order: runs go in RUN ID order. A run waits only for the OTHER chain workflows' runs that are still unfinished (in_progress, queued,
 # waiting, pending, requested) and have a SMALLER run id than this one (GITHUB_RUN_ID). The smallest unfinished id never waits, so two runs that start
@@ -18,7 +20,7 @@ RUN_ID="${GITHUB_RUN_ID:?GITHUB_RUN_ID is not set: the order of the chain workfl
 REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
 WAIT_MINUTES="${WAIT_MINUTES:-45}"
 POLL_SECONDS="${POLL_SECONDS:-20}"
-OTHERS=(devnet-deploy.yml devnet-bootstrap.yml devnet-authority.yml)
+OTHERS=(devnet-deploy.yml devnet-bootstrap.yml devnet-authority.yml devnet-topup.yml)
 case "$RUN_ID" in ''|*[!0-9]*) echo "::error::GITHUB_RUN_ID is not a number"; exit 1;; esac
 deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
 while :; do
@@ -31,7 +33,7 @@ while :; do
     case "$n" in ''|*[!0-9]*) unknown="$unknown $w"; continue;; esac
     [ "$n" -gt 0 ] && busy="$busy $w"
   done
-  [ -z "$busy" ] && [ -z "$unknown" ] && { echo "no older chain workflow run is unfinished"; exit 0; }
+  [ -z "$busy" ] && [ -z "$unknown" ] && { echo "no older chain workflow or top-up run is unfinished"; exit 0; }
   if [ "$(date +%s)" -ge "$deadline" ]; then
     echo "::error::after ${WAIT_MINUTES} min still waiting for older runs of:${busy:- none}; GitHub could not be asked about:${unknown:- none}. This request was not started (re-run it when they are done)"
     exit 1
