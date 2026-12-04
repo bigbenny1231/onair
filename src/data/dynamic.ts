@@ -9,6 +9,7 @@ import { useSyncExternalStore } from "react";
 import type { Category, Coin, Creator, PerkTier, ProofGrade, Stream } from "./types";
 import { hueFor } from "./creatorProfile";
 import { coins as fxCoins } from "./fixtures";
+import { hlsUrlFor } from "@/lib/hls";
 
 type PerMode = { play?: string; real?: string };
 export interface DynCatalog { streams: ({ id: string } & PerMode)[]; coins: ({ sym: string } & PerMode)[] }
@@ -103,13 +104,14 @@ export function mergeIndexed(into: Fixtures, catalog: DynCatalog, rows: DynStrea
     const coin = symOfMint(row.coin);
     const next: Stream = {
       id: e.id, title: clip(row.title, 60) || `${handle} live`, creatorId, category: (CATEGORIES as readonly string[]).includes(row.category ?? "") ? (row.category as Category) : "IRL",
-      kind: "creator", renderer: "livekit", video: "", poster: `${import.meta.env?.BASE_URL ?? "/"}media/night-market.jpg`, viewers: have?.viewers ?? 0,
+      // the creator's live video: MediaMTX's HLS playlist for this stream address (empty without VITE_HLS_BASE: the poster)
+      kind: "creator", renderer: "livekit", video: hlsUrlFor(row.id), poster: `${import.meta.env?.BASE_URL ?? "/"}media/night-market.jpg`, viewers: have?.viewers ?? 0,
       ...(coin ? { coin } : {}), tagline: clip(row.tagline, 140), markets: Number(row.markets) || 0, segment: clip(row.segment, 40) || "Live", grade: (GRADES as readonly string[]).includes(row.grade ?? "") ? (row.grade as ProofGrade) : "F",
     };
     if (have) {
-      const before = JSON.stringify([have.title, have.category, have.coin, have.tagline, have.grade]);
-      Object.assign(have, { title: next.title, category: next.category, coin: next.coin, tagline: next.tagline, grade: next.grade, segment: next.segment });
-      if (JSON.stringify([have.title, have.category, have.coin, have.tagline, have.grade]) !== before) changed = true;
+      const before = JSON.stringify([have.title, have.category, have.coin, have.tagline, have.grade, have.video]);
+      Object.assign(have, { title: next.title, category: next.category, coin: next.coin, tagline: next.tagline, grade: next.grade, segment: next.segment, video: next.video });
+      if (JSON.stringify([have.title, have.category, have.coin, have.tagline, have.grade, have.video]) !== before) changed = true;
     } else {
       into.streams.push(next); dynamicIds.add(e.id); changed = true;
     }

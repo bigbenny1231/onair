@@ -23,6 +23,7 @@ import { claimHandle, handleHolder, loadOwnCoin, loadProfile, storeOwnCoin, stor
 import type { StudioPort } from "./studioPort";
 import { BUSY_MESSAGE, isRateLimited, plainError, withBackoff } from "@/lib/rpcErrors";
 import { screeningProblems } from "@/lib/screeningCopy";
+import { hlsUrlFor } from "@/lib/hls";
 
 export interface StudioDeps {
   port: StudioPort;
@@ -180,6 +181,10 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     const c = ownHandle ? creators.find((x) => x.id === streamIdFor(ownHandle!)) : undefined;
     if (!c) return;
     c.bond = st.bond; c.exposure = st.exposure; c.exposureCap = st.exposureCap; c.coin = st.coinSym;
+    // the own stream's live video follows its on-chain address (the same HLS URL every viewer derives)
+    const sv = streams.find((x) => x.id === streamIdFor(ownHandle!));
+    const video = hlsUrlFor(st.streamAddress);
+    if (sv && video && sv.video !== video) sv.video = video;
   };
   const set = (p: Partial<StudioState>) => { st = { ...st, ...p }; patchOwn(); emit(); };
   const upsert = <T extends { id: string }>(list: T[], row: T) => { const i = list.findIndex((x) => x.id === row.id); if (i >= 0) list[i] = row; else list.push(row); };
@@ -190,7 +195,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     if (ownHandle && (!p || p.handle !== ownHandle)) { removeById(creators, streamIdFor(ownHandle)); removeById(streams, streamIdFor(ownHandle)); }
     if (!p) { ownHandle = undefined; set({ profile: undefined, streamId: undefined }); return; }
     upsert(creators, profileToCreator(p, st.bond, st.exposure, st.exposureCap, coin));
-    upsert(streams, profileToStream(p, coin));
+    upsert(streams, profileToStream(p, coin, st.streamAddress));
     forgetDynamic(streamIdFor(p.handle)); // Studio's own rows: the indexer-driven merge must not overwrite them
     ownHandle = p.handle;
     set({ profile: p, streamId: streamIdFor(p.handle) });
@@ -434,14 +439,23 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     }
     return port.creator(owner).catch(() => undefined);
   }
+  /** POST /studio/streams answer (MediaMTX adds whipToken, hlsUrl and the OBS fields). */
+  type StartStreamAnswer = { streamKey: string; ingestUrl: string; whipUrl?: string; whipToken?: string; hlsUrl?: string; obs?: { server: string; streamKey: string }; kind: "livekit" | "rtmp" | "mediamtx" };
+  function ingestOf(r: StartStreamAnswer, frameRoots: boolean): NonNullable<StudioState["ingest"]> {
+    return {
+      kind: r.kind, whipUrl: r.whipUrl, ...(r.whipUrl ? { whip: true } : st.ingest?.whip ? { whip: true } : {}),
+      ...(r.whipToken ? { whipToken: r.whipToken } : {}), ...(r.hlsUrl ? { hlsUrl: r.hlsUrl } : {}), ...(r.obs ? { obs: r.obs } : {}),
+      proof: "running", frameRoots,
+    };
+  }
   async function workerConfig(owner: string) {
     let keys = workerKeysByOwner.get(owner);
     if (!keys) {
-      const c = await withBackoff(() => json<{ feedKeys: string[]; ingest: "livekit" | "rtmp"; payer?: string; callFeeLamports?: number; minBondLamports?: number }>(`${d.proofUrl}/studio/config?authority=${encodeURIComponent(owner)}`));
+      const c = await withBackoff(() => json<{ feedKeys: string[]; ingest: "livekit" | "rtmp" | "mediamtx"; whip?: boolean; payer?: string; callFeeLamports?: number; minBondLamports?: number }>(`${d.proofUrl}/studio/config?authority=${encodeURIComponent(owner)}`));
       keys = c.feedKeys;
       workerKeysByOwner.set(owner, keys);
       // What the worker takes video over is known before going live: an RTMP-only worker has no phone camera path (no WHIP).
-      if (!st.ingest && (c.ingest === "livekit" || c.ingest === "rtmp")) set({ ingest: { kind: c.ingest, proof: "off" } });
+      if (!st.ingest && (c.ingest === "livekit" || c.ingest === "rtmp" || c.ingest === "mediamtx")) set({ ingest: { kind: c.ingest, ...(c.whip ? { whip: true } : {}), proof: "off" } });
       if (c.payer) feeInfo = { payer: c.payer, callFeeLamports: Number(c.callFeeLamports ?? 0), minBondLamports: Number(c.minBondLamports ?? 0) };
     }
     return keys;
@@ -562,20 +576,30 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       set({ streamAddress: stream });
       // The creator and stream rows are published once the accounts exist on chain (best effort; the video does not wait for them).
       await syncMeta(false, true).catch(() => undefined);
-      const r = await post<{ streamKey: string; ingestUrl: string; whipUrl?: string; kind: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/streams`, await signStudio(port, "start_stream", { stream, mode: md, ...(opts?.allowScreenShare ? { allowScreenShare: true } : {}) }, now(), d.audience));
+      const r = await post<StartStreamAnswer>(`${d.proofUrl}/studio/streams`, await signStudio(port, "start_stream", { stream, mode: md, ...(opts?.allowScreenShare ? { allowScreenShare: true } : {}) }, now(), d.audience));
       streamKey = r.streamKey;
-      set({ streamKey: r.streamKey, ingestUrl: r.ingestUrl, streamAddress: stream, live: false, ingest: { kind: r.kind, whipUrl: r.whipUrl, proof: "running", frameRoots: keys.includes(account?.feedKey ?? "") } });
+      set({ streamKey: r.streamKey, ingestUrl: r.ingestUrl, streamAddress: stream, live: false, ingest: ingestOf(r, keys.includes(account?.feedKey ?? "")) });
       await refresh().catch(() => undefined);
       return { ingestUrl: r.ingestUrl, streamKey: r.streamKey };
     },
     async endLive() {
-      if (streamKey) {
-        // A worker that restarted (or closed an idle session) no longer knows the key: the stream is already stopped, so ending it must not fail.
-        try { await post(`${d.proofUrl}/studio/streams/stop`, await signStudio(port, "stop_stream", { streamKey }, now(), d.audience)); }
-        catch (e) { if (!/unknown stream key/i.test((e as Error).message)) throw e; }
+      const key = streamKey;
+      try {
+        if (key) {
+          // A worker that restarted (or closed an idle session) no longer knows the key: the stream is already stopped, so ending it must not fail.
+          try { await post(`${d.proofUrl}/studio/streams/stop`, await signStudio(port, "stop_stream", { streamKey: key }, now(), d.audience)); }
+          catch (e) {
+            if (/unknown stream key/i.test((e as Error).message)) return;
+            // Any other failure (the worker restarting answers 502 for a while): the page still goes off air, and the worker's idle sweep ends
+            // the session it may still hold. The caller shows this message.
+            throw new Error(`You're off air here, but the proof worker didn't confirm the stop (${errText(e)}). It closes the session by itself within a few minutes.`);
+          }
+        }
+      } finally {
+        // Always: a stuck key would keep the page "on air" and send open calls to a session that is gone.
+        if (streamKey === key) streamKey = undefined;
+        set({ live: false, streamKey: undefined, ingest: st.ingest ? { ...st.ingest, proof: "off", whipUrl: undefined, whipToken: undefined, obs: undefined } : undefined });
       }
-      streamKey = undefined;
-      set({ live: false, streamKey: undefined, ingest: st.ingest ? { ...st.ingest, proof: "off" } : undefined });
     },
     async connectGame({ game, key }) {
       const k = (key ?? "").trim();

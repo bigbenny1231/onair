@@ -34,6 +34,10 @@ services:
       RL_FAUCET_EVENTS: ${RL_FAUCET_EVENTS:-60}
       RL_CREATOR_META_EVENTS: ${RL_CREATOR_META_EVENTS:-300}
       RL_RPC_EVENTS: ${RL_RPC_EVENTS:-3000}
+      RL_WHIP_EVENTS: ${RL_WHIP_EVENTS:-120}
+      RL_HLS_EVENTS: ${RL_HLS_EVENTS:-12000}
+      # The web app's origin, the one page that may post WHIP and read HLS from another origin (Caddy answers the CORS headers).
+      MEDIA_CORS_ORIGIN: ${MEDIA_CORS_ORIGIN:-https://bigbenny1231.github.io}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -534,6 +538,15 @@ services:
       # rtmp://onair.example.com:{port}/live). The default public URL is loopback and only works on the box itself.
       PROOF_STUDIO_RTMP_LISTEN: ${PROOF_STUDIO_RTMP_LISTEN:-rtmp://0.0.0.0:{port}/live/{streamKey}}
       PROOF_STUDIO_RTMP_PUBLIC: ${PROOF_STUDIO_RTMP_PUBLIC:-rtmp://127.0.0.1:{port}/live}
+      # MediaMTX ingest (the mediamtx service below). Set PROOF_MEDIAMTX_RTSP and the worker hands creators MediaMTX's addresses instead of its
+      # own RTMP listeners: OBS dials PROOF_PUBLIC_RTMP (rtmp://<public host>:<MEDIAMTX_RTMP_PORT>), the phone posts WHIP to PROOF_PUBLIC_WHIP
+      # (https://<domain>/whip), viewers play PROOF_PUBLIC_HLS (https://<domain>/hls), and the worker reads frames over RTSP from MediaMTX.
+      # PROOF_MEDIAMTX_API (http://mediamtx:9997) lets it kick the publisher of a session that ended. Empty: the worker's own RTMP gate.
+      PROOF_MEDIAMTX_RTSP: ${PROOF_MEDIAMTX_RTSP:-}
+      PROOF_MEDIAMTX_API: ${PROOF_MEDIAMTX_API:-}
+      PROOF_PUBLIC_RTMP: ${PROOF_PUBLIC_RTMP:-}
+      PROOF_PUBLIC_WHIP: ${PROOF_PUBLIC_WHIP:-}
+      PROOF_PUBLIC_HLS: ${PROOF_PUBLIC_HLS:-}
       ONAIR_CORE_PROGRAM_ID: ${ONAIR_CORE_PROGRAM_ID:-}
       ONAIR_CALLS_PROGRAM_ID: ${ONAIR_CALLS_PROGRAM_ID:-}
       PROOF_PUBLIC_BASE: /proof
@@ -551,13 +564,40 @@ services:
     #   1955-1962  Studio: creators' encoders (PROOF_STUDIO_RTMP_PORT_BASE / _PORTS, defaults 1955 and 8). Public by nature, so
     #              PROOF_STUDIO_RTMP_BIND=0.0.0.0 only when Studio is on; every session needs its per-stream secret, and the worker
     #              caps protected sockets per /24 and in total (P6-20).
-    # The two ranges below match those defaults (change both together).
+    # The two ranges below match those defaults (change both together). With MediaMTX as the ingest the Studio range is unused: move its host
+    # side away (PROOF_STUDIO_RTMP_HOST_PORTS) so MediaMTX can take the public RTMP port.
     ports:
       - "${PROOF_RTMP_BIND:-127.0.0.1}:1935-1950:1935-1950"
-      - "${PROOF_STUDIO_RTMP_BIND:-127.0.0.1}:1955-1962:1955-1962"
+      - "${PROOF_STUDIO_RTMP_BIND:-127.0.0.1}:${PROOF_STUDIO_RTMP_HOST_PORTS:-1955-1962}:1955-1962"
     networks: [internal, egress]
     cpus: 1.0
     mem_limit: 512m
+    logging: *logging
+
+  # Creators' live video (deploy/mediamtx.yml): OBS over RTMP, a phone over WHIP, HLS out for viewers (Caddy /whip/* and /hls/*), RTSP for the
+  # proof worker. Who may publish is asked of the proof worker (POST /mediamtx/auth). No transcoding, so it stays small.
+  # Host ports, closed to the internet by default (127.0.0.1); the devnet box opens them (deploy/indexer/remote-setup.sh):
+  #   MEDIAMTX_RTMP_PORT (default 1963, 1955 on the box) -> 1935 RTMP for OBS
+  #   8189 UDP + TCP -> WebRTC ICE for the phone; MEDIAMTX_PUBLIC_HOST is the address announced to browsers (the box's public IP)
+  # 8554 (RTSP), 8888 (HLS), 8889 (WHIP) and 9997 (control API) stay inside the compose networks.
+  mediamtx:
+    profiles: [wave2]
+    # Pinned by version; pin by digest (bluenviron/mediamtx:1.12.3@sha256:...) once the digest is read from a trusted pull.
+    image: bluenviron/mediamtx:1.12.3
+    restart: unless-stopped
+    environment:
+      # MediaMTX reads MTX_<KEY> as an override of mediamtx.yml (a list is comma-separated).
+      MTX_WEBRTCADDITIONALHOSTS: ${MEDIAMTX_PUBLIC_HOST:-127.0.0.1}
+    volumes:
+      - ./mediamtx.yml:/mediamtx.yml:ro
+    ports:
+      - "${MEDIAMTX_RTMP_BIND:-127.0.0.1}:${MEDIAMTX_RTMP_PORT:-1963}:1935"
+      - "${MEDIAMTX_ICE_BIND:-127.0.0.1}:8189:8189/udp"
+      - "${MEDIAMTX_ICE_BIND:-127.0.0.1}:8189:8189/tcp"
+    # internal: Caddy, the proof worker (auth, RTSP); edge: a network with a route out, which Docker needs to publish the ports above.
+    networks: [internal, edge]
+    cpus: 0.5
+    mem_limit: 128m
     logging: *logging
 
   postgres:

@@ -15,8 +15,11 @@ export interface PhoneCameraDeps {
   secure?: boolean;
 }
 
+interface CodecLike { mimeType: string; sdpFmtpLine?: string; clockRate?: number }
+interface TransceiverLike { sender?: { track?: { kind?: string } | null } | null; setCodecPreferences?(codecs: CodecLike[]): void }
 interface PeerLike {
   addTrack(track: MediaStreamTrack, stream: MediaStream): unknown;
+  getTransceivers?(): TransceiverLike[];
   createOffer(): Promise<{ sdp?: string; type: string }>;
   setLocalDescription(d: unknown): Promise<void>;
   setRemoteDescription(d: { type: "answer"; sdp: string }): Promise<void>;
@@ -32,6 +35,34 @@ export interface WhipDeps {
   fetch?: (url: string, init?: RequestInit) => Promise<{ status: number; headers?: { get(name: string): string | null }; text(): Promise<string> }>;
   /** Max wait for ICE gathering before the offer is sent. */
   iceTimeoutMs?: number;
+  /** The browser's video codecs (default RTCRtpReceiver.getCapabilities("video").codecs), reordered so H.264 is offered alone. */
+  videoCodecs?: CodecLike[];
+}
+
+/**
+ * The codec list for the video transceiver: H.264 only (constrained baseline with packetization-mode=1 first, the profile every phone and
+ * every HLS player decodes), plus the repair streams (rtx, red, fec). MediaMTX does not transcode, so what the phone sends is what HLS
+ * viewers get: VP8/VP9 would not play in Safari's native HLS. A browser without H.264 keeps its own list (the publish still works; iOS
+ * viewers may not see it).
+ */
+export function preferH264<T extends CodecLike>(codecs: T[]): T[] {
+  const h264 = codecs.filter((c) => /^video\/h264$/i.test(c.mimeType));
+  if (!h264.length) return codecs;
+  const score = (c: CodecLike) => {
+    const f = c.sdpFmtpLine ?? "";
+    return (/packetization-mode=1/.test(f) ? 2 : 0) + (/profile-level-id=42e0/i.test(f) ? 1 : 0);
+  };
+  const repair = codecs.filter((c) => /\/(rtx|red|ulpfec|flexfec-03)$/i.test(c.mimeType));
+  return [...h264.sort((a, b) => score(b) - score(a)), ...repair];
+}
+
+function forceH264(pc: PeerLike, codecs: CodecLike[] | undefined): void {
+  if (!codecs?.length || !pc.getTransceivers) return;
+  const list = preferH264(codecs);
+  for (const t of pc.getTransceivers()) {
+    if (t.sender?.track?.kind !== "video" || typeof t.setCodecPreferences !== "function") continue;
+    try { t.setCodecPreferences(list); } catch { /* an older browser: it offers its own order */ }
+  }
 }
 
 export function cameraSupported(nav: NavLike | undefined = globalThis.navigator): boolean {
@@ -85,6 +116,8 @@ export async function publishWhip(url: string, stream: MediaStream, token?: stri
   const auth: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
   const pc = new Ctor();
   for (const track of stream.getTracks()) pc.addTrack(track, stream);
+  const caps = deps.videoCodecs ?? (globalThis as { RTCRtpReceiver?: { getCapabilities?(k: string): { codecs: CodecLike[] } | null } }).RTCRtpReceiver?.getCapabilities?.("video")?.codecs;
+  forceH264(pc, caps);
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
   await waitForIce(pc, deps.iceTimeoutMs ?? 2000);

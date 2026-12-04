@@ -201,8 +201,16 @@ export interface StudioState {
   registered?: boolean;
   /** Mode the bond, exposure and cap numbers belong to (they are SOL-equivalent, like the rest of the UI). */
   bondMode?: Mode;
-  /** How the encoder reaches Onair, from the proof worker: LiveKit ingress or the worker's own RTMP listener. */
-  ingest?: { kind: "livekit" | "rtmp" | "sample"; whipUrl?: string; proof: "running" | "off" | "sample"; frameRoots?: boolean };
+  /**
+   * How the encoder reaches Onair, from the proof worker: LiveKit ingress, the worker's own RTMP listener, or MediaMTX (OBS over RTMP, the
+   * phone over WHIP, viewers over HLS). `whip` is known before a session (GET /studio/config): the phone camera has somewhere to send.
+   * `whipToken` is the WHIP bearer token (default: the stream key); `hlsUrl` is where viewers watch; `obs` holds the two OBS fields when they
+   * are not simply ingestUrl + streamKey (MediaMTX: the key rides in the server URL and the OBS stream key stays empty).
+   */
+  ingest?: {
+    kind: "livekit" | "rtmp" | "mediamtx" | "sample"; whip?: boolean; whipUrl?: string; whipToken?: string; hlsUrl?: string; obs?: { server: string; streamKey: string };
+    proof: "running" | "off" | "sample"; frameRoots?: boolean;
+  };
   /** The creator's onair_calls stream for the active mode. */
   streamAddress?: string;
   /** Feed key on chain (public key of the Bridge or the proof worker). */

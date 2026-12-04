@@ -1,0 +1,92 @@
+# MediaMTX (bluenviron/mediamtx, open source, one binary): the creators' live video for Studio streams.
+#   in:  OBS over RTMP (container 1935, published on the host as MEDIAMTX_RTMP_PORT, 1955 on the devnet box)
+#        a phone browser over WHIP (WebRTC; HTTP on 8889, proxied by Caddy at /whip/*, media over ICE on 8189 UDP and TCP, published)
+#   out: HLS (fMP4, 2 s segments) on 8888, proxied by Caddy at /hls/*, for viewers
+#        RTSP on 8554, inside the compose network only, for the proof worker's frame grabs
+# No transcoding: what the encoder sends is what viewers get. The phone sends H.264 (the browser is told to prefer it), so HLS plays
+# on iOS and Android; OBS's default is H.264 + AAC.
+#
+# A path is the stream's public on-chain address. Who may publish is decided by the proof worker (POST /mediamtx/auth): only to the
+# path of a live Studio session, with that session's secret key. Reading is public (HLS, WebRTC) and RTSP is internal.
+# Any key can also be set from the environment as MTX_<KEY IN CAPITALS> (MediaMTX's own override): compose sets
+# MTX_WEBRTCADDITIONALHOSTS to the box's public address.
+# Keys checked against MediaMTX v1.12.3's sample mediamtx.yml and README.
+
+logLevel: info
+logDestinations: [stdout]
+
+readTimeout: 10s
+writeTimeout: 10s
+writeQueueSize: 512
+udpMaxPayloadSize: 1472
+
+# ---- authentication: every publish and read is asked of the proof worker (internal network)
+authMethod: http
+authHTTPAddress: http://proof-worker:8791/mediamtx/auth
+# The control API, metrics and pprof are not checked over HTTP; the API listens on the internal network only (never published,
+# never proxied) and the proof worker uses it to kick the publisher of a session that ended.
+authHTTPExclude:
+  - action: api
+  - action: metrics
+  - action: pprof
+
+# ---- control API (internal only: the proof worker's PROOF_MEDIAMTX_API)
+api: yes
+apiAddress: :9997
+metrics: no
+pprof: no
+playback: no
+
+# ---- RTSP: the proof worker reads each session's path here (rtsp://mediamtx:8554/<stream address>), interleaved over TCP
+rtsp: yes
+rtspTransports: [tcp]
+rtspEncryption: "no"
+rtspAddress: :8554
+rtspAuthMethods: [basic]
+
+# ---- RTMP: OBS publishes here (Server rtmp://<box>:1955/<stream address>?user=publisher&pass=<key>, Stream key empty)
+rtmp: yes
+rtmpAddress: :1935
+rtmpEncryption: "no"
+
+# ---- HLS for viewers (Caddy /hls/* -> :8888). fMP4 plays in Safari natively and in hls.js elsewhere, and carries Opus as well as AAC.
+# Low-latency HLS is off on purpose: plain fMP4 HLS is more forgiving of a phone's uneven keyframes and of slow networks.
+hls: yes
+hlsAddress: :8888
+hlsEncryption: no
+hlsAllowOrigin: '*'
+hlsTrustedProxies: []
+hlsAlwaysRemux: no
+hlsVariant: fmp4
+hlsSegmentCount: 7
+hlsSegmentDuration: 2s
+hlsPartDuration: 200ms
+hlsSegmentMaxSize: 50M
+hlsMuxerCloseAfter: 60s
+
+# ---- WebRTC / WHIP for the phone (Caddy /whip/* -> :8889; Caddy answers CORS itself and strips these)
+webrtc: yes
+webrtcAddress: :8889
+webrtcEncryption: no
+webrtcAllowOrigin: '*'
+webrtcTrustedProxies: []
+# ICE: UDP and TCP on 8189, both published on the host. The container's own interface addresses are private (Docker), so the box's
+# public address is announced instead (MTX_WEBRTCADDITIONALHOSTS from compose).
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: :8189
+webrtcIPsFromInterfaces: no
+webrtcAdditionalHosts: []
+webrtcICEServers2: []
+
+srt: no
+
+# ---- paths: only a base58 address is a path; anything else is refused (no all_others entry)
+pathDefaults:
+  source: publisher
+  # a phone that dropped and reconnects with the same key takes its path back at once
+  overridePublisher: yes
+  record: no
+
+paths:
+  "~^[1-9A-HJ-NP-Za-km-z]{32,44}$":
+    source: publisher

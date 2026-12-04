@@ -18,7 +18,7 @@ export const WATCH_MS = 30_000;
 export const CLIP_SECONDS = 12;
 
 export type SourceSpec =
-  | { kind: "url"; url: string; realtime?: boolean; timestamps?: "wallclock" | "stream"; listen?: boolean }
+  | { kind: "url"; url: string; realtime?: boolean; timestamps?: "wallclock" | "stream"; listen?: boolean; /** cap of the restart back-off, ms (default 60 s); a MediaMTX path the creator has not published yet is retried every few seconds */ retryMaxMs?: number }
   | { kind: "livekit"; room: string; identity: string; /** the creator ticked "allow screen share" in Studio (P6-21); camera only otherwise */ allowScreenShare?: boolean };
 
 export interface StreamSpec {
@@ -146,7 +146,7 @@ export class ProofWorker {
       if (st.stopped || !live || !delay) break;
       await new Promise((r) => setTimeout(r, delay));
       if (st.stopped) break;
-      delay = Math.min(60_000, delay * 2);
+      delay = Math.min(st.spec.source.kind === "url" && st.spec.source.retryMaxMs ? st.spec.source.retryMaxMs : 60_000, delay * 2);
       st.source = this.o.makeSource(st.spec, st.segmentsDir);
       this.log.log("info", "stream source restarted", { streamId: st.spec.streamId });
     }

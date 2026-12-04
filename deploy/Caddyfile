@@ -10,6 +10,7 @@
 #   RL_TEXT_EVENTS 600 (GET /text/:hash, the wording of a challenge or vote), RL_STUDIO_SCREEN_EVENTS 120 (GET /studio/screening/:mint),
 #   RL_STUDIO_AI_STATUS_EVENTS 60 (GET /studio/ai-status: whether the AI side has its key and its last failure), RL_CREATOR_META_EVENTS 300 (POST /api/v1/creator-meta, wallet-signed),
 #   RL_RPC_EVENTS 3000 (/rpc: the app's Solana calls; the gate behind it keeps its own tighter per-address and shared budgets).
+#   RL_WHIP_EVENTS 120 (/whip: a phone's WebRTC publish), RL_HLS_EVENTS 12000 (/hls: a viewer fetches about 60 a minute, a venue NAT carries many).
 # /studio/screen-coin (RL_STUDIO_EVENTS) has its own zone: the reads of GET /text/:hash and GET /studio/screening/:mint never draw on its budget.
 # Sizing: these numbers are per client address, and a venue or campus Wi-Fi is ONE address (a NAT). With about 20 events a page and a
 # reconnect or two, 600 relay events a minute carry roughly 150 people opening the app in the same minute behind one address; 3000 API
@@ -182,6 +183,80 @@
 		}
 		uri strip_prefix /proof
 		reverse_proxy proof-worker:8791
+	}
+
+	# Creators' live video (MediaMTX, deploy/mediamtx.yml). The phone publishes over WHIP at /whip/<stream address>/whip (POST the SDP offer,
+	# PATCH ICE candidates and DELETE the session at the Location it is answered with); viewers play HLS at /hls/<stream address>/index.m3u8.
+	# Only those two path shapes are forwarded (a stream address is base58); MediaMTX's other ports and its API stay internal. Caddy answers
+	# CORS itself for the web app's origin (MEDIA_CORS_ORIGIN) and drops MediaMTX's own CORS headers, so each answer carries one set. The WHIP
+	# Location header is rewritten to keep the /whip prefix. Who may publish is decided by the proof worker (MediaMTX asks it; see mediamtx.yml).
+	@whip {
+		path_regexp whip ^/whip/[1-9A-HJ-NP-Za-km-z]{32,44}/whip(/[A-Za-z0-9-]+)?$
+		method POST PATCH DELETE OPTIONS
+	}
+	handle @whip {
+		rate_limit {
+			zone whip {
+				key {rl_key}
+				events {$RL_WHIP_EVENTS:120}
+				window 1m
+			}
+		}
+		header {
+			Access-Control-Allow-Origin "{$MEDIA_CORS_ORIGIN:https://bigbenny1231.github.io}"
+			Access-Control-Allow-Methods "POST, PATCH, DELETE, OPTIONS"
+			Access-Control-Allow-Headers "Authorization, Content-Type, If-Match"
+			Access-Control-Expose-Headers "Location, Link, ETag, Accept-Patch"
+			Access-Control-Max-Age "600"
+			Vary "Origin"
+			Cache-Control "no-store"
+		}
+		@whippreflight method OPTIONS
+		respond @whippreflight 204
+		request_body {
+			max_size 64KB
+		}
+		uri strip_prefix /whip
+		reverse_proxy mediamtx:8889 {
+			header_down -Access-Control-Allow-Origin
+			header_down -Access-Control-Allow-Credentials
+			header_down -Access-Control-Allow-Methods
+			header_down -Access-Control-Allow-Headers
+			header_down -Access-Control-Expose-Headers
+			header_down Location ^/ /whip/
+		}
+	}
+	@hls {
+		path_regexp hls ^/hls/[1-9A-HJ-NP-Za-km-z]{32,44}/[A-Za-z0-9_.-]+$
+		method GET HEAD OPTIONS
+	}
+	handle @hls {
+		rate_limit {
+			zone hls {
+				key {rl_key}
+				events {$RL_HLS_EVENTS:12000}
+				window 1m
+			}
+		}
+		header {
+			Access-Control-Allow-Origin "{$MEDIA_CORS_ORIGIN:https://bigbenny1231.github.io}"
+			Access-Control-Allow-Methods "GET, HEAD, OPTIONS"
+			Access-Control-Allow-Headers "Range"
+			Vary "Origin"
+			# A live playlist changes every segment and a 404 means "not on air yet": short enough that a viewer sees either within a second.
+			Cache-Control "public, max-age=1"
+		}
+		@hlspreflight method OPTIONS
+		respond @hlspreflight 204
+		uri strip_prefix /hls
+		reverse_proxy mediamtx:8888 {
+			header_down -Access-Control-Allow-Origin
+			header_down -Access-Control-Allow-Credentials
+			header_down -Access-Control-Allow-Methods
+			header_down -Access-Control-Allow-Headers
+			header_down -Access-Control-Expose-Headers
+			header_down -Cache-Control
+		}
 	}
 
 	# Studio coin screening (agents, wallet-signed, public). Only this one route is proxied: the agents' other

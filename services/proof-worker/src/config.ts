@@ -39,7 +39,14 @@ export interface Config {
   studio: {
     budget: { dailyLamports: number; perWalletCalls: number; lamportsPerCall: number; walletShare: number; bondMultiple: number; minBondLamports: number; file: string };
     ipLimit: { burst: number; refillS: number };
-    ingest: "livekit" | "rtmp";
+    ingest: "livekit" | "rtmp" | "mediamtx";
+    /**
+     * MediaMTX media server (PROOF_MEDIAMTX_RTSP): creators publish to MediaMTX (OBS over RTMP, a phone over WHIP), viewers watch its HLS,
+     * and the worker reads each session's frames back over RTSP. Takes precedence over LiveKit and the worker's own RTMP gate.
+     */
+    mediamtx: { rtspBase: string; publicRtmp: string; publicWhip?: string; publicHls?: string; apiUrl?: string } | null;
+    /** Live sessions are written here and reloaded at start, so a restart does not drop an open session (D). */
+    sessionFile: string;
     livekitInput: "rtmp" | "whip";
     rtmp: { listenUrl: string; publicUrl: string; portBase: number; ports: number };
     coreProgramId: string;
@@ -109,7 +116,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     studio: env.PROOF_STUDIO === "on"
       ? {
           ipLimit: { burst: num(env.PROOF_STUDIO_IP_BURST, 30, "PROOF_STUDIO_IP_BURST", 1), refillS: num(env.PROOF_STUDIO_IP_REFILL_S, 2, "PROOF_STUDIO_IP_REFILL_S", 1) },
-          ingest: lkUrl ? "livekit" : "rtmp",
+          ingest: s(env.PROOF_MEDIAMTX_RTSP) ? "mediamtx" : lkUrl ? "livekit" : "rtmp",
+          mediamtx: s(env.PROOF_MEDIAMTX_RTSP)
+            ? {
+                rtspBase: s(env.PROOF_MEDIAMTX_RTSP)!.replace(/\/+$/, ""),
+                publicRtmp: (s(env.PROOF_PUBLIC_RTMP) ?? "").replace(/\/+$/, ""),
+                publicWhip: s(env.PROOF_PUBLIC_WHIP)?.replace(/\/+$/, ""),
+                publicHls: s(env.PROOF_PUBLIC_HLS)?.replace(/\/+$/, ""),
+                apiUrl: s(env.PROOF_MEDIAMTX_API)?.replace(/\/+$/, ""),
+              }
+            : null,
+          sessionFile: env.PROOF_STUDIO_SESSION_FILE ?? `${env.PROOF_DATA_DIR ?? "/data"}/studio-sessions.json`,
           livekitInput: env.PROOF_STUDIO_LIVEKIT_INPUT === "whip" ? "whip" : "rtmp",
           rtmp: {
             listenUrl: env.PROOF_STUDIO_RTMP_LISTEN ?? "rtmp://0.0.0.0:{port}/live/{streamKey}",
@@ -156,6 +173,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   if (cfg.livekit && cfg.livekit.listenUrl.includes("{streamKey}") && !cfg.livekit.pushUrl.includes("{streamKey}")) {
     throw new Error("PROOF_RTMP_PUSH_URL must contain {streamKey} (the listener only accepts a publisher that uses it), e.g. rtmp://host:{port}/live/{streamKey}");
+  }
+  const mtx = cfg.studio?.mediamtx;
+  if (mtx) {
+    if (!/^rtsp:\/\//.test(mtx.rtspBase)) throw new Error("PROOF_MEDIAMTX_RTSP must be rtsp://host:port (MediaMTX's internal RTSP listener)");
+    if (!/^rtmps?:\/\//.test(mtx.publicRtmp)) throw new Error("PROOF_MEDIAMTX_RTSP needs PROOF_PUBLIC_RTMP, the RTMP server OBS dials (rtmp://<public host>:<port>)");
+    if (mtx.publicWhip && !/^https?:\/\//.test(mtx.publicWhip)) throw new Error("PROOF_PUBLIC_WHIP must be an http(s) URL");
+    if (mtx.publicHls && !/^https?:\/\//.test(mtx.publicHls)) throw new Error("PROOF_PUBLIC_HLS must be an http(s) URL");
   }
   if (cfg.studio && chain === "solana" && !cfg.payerKeypair) {
     throw new Error("PROOF_STUDIO=on with PROOF_CHAIN=solana needs a dedicated PROOF_PAYER_KEYPAIR (it pays FrameRoot rent; never the feed key)");

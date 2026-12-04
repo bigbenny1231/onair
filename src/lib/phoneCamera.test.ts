@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cameraSupported, phoneHold, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopStream, swapPhoneStream, whipConfigured } from "./phoneCamera";
+import { cameraSupported, phoneHold, preferH264, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopStream, swapPhoneStream, whipConfigured } from "./phoneCamera";
 
 const fakeStream = (tracks: { stop: () => void; kind: string }[] = []) => ({ getTracks: () => tracks }) as unknown as MediaStream;
 
@@ -143,5 +143,36 @@ describe("phone hold", () => {
 
   it("releasing twice is harmless", () => {
     expect(() => { releasePhone(); releasePhone(); }).not.toThrow();
+  });
+});
+
+describe("H.264 for the phone's WHIP publish (MediaMTX does not transcode; Safari's native HLS needs H.264)", () => {
+  const caps = [
+    { mimeType: "video/VP8" },
+    { mimeType: "video/rtx", sdpFmtpLine: "apt=96" },
+    { mimeType: "video/H264", sdpFmtpLine: "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42e01f" },
+    { mimeType: "video/VP9", sdpFmtpLine: "profile-id=0" },
+    { mimeType: "video/H264", sdpFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f" },
+    { mimeType: "video/H264", sdpFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c1f" },
+    { mimeType: "video/red" },
+    { mimeType: "video/ulpfec" },
+  ];
+  it("offers H.264 only, constrained baseline with packetization-mode=1 first, keeping the repair codecs", () => {
+    const out = preferH264(caps);
+    expect(out.map((c) => c.mimeType)).toEqual(["video/H264", "video/H264", "video/H264", "video/rtx", "video/red", "video/ulpfec"]);
+    expect(out[0]!.sdpFmtpLine).toContain("packetization-mode=1;profile-level-id=42e01f");
+    expect(preferH264([{ mimeType: "video/VP8" }])).toEqual([{ mimeType: "video/VP8" }]);
+  });
+  it("sets the codec preferences on the video transceiver before the offer", async () => {
+    const set = vi.fn();
+    const audioSet = vi.fn();
+    class PC extends FakePC {
+      getTransceivers() { return [{ sender: { track: { kind: "audio" } }, setCodecPreferences: audioSet }, { sender: { track: { kind: "video" } }, setCodecPreferences: set }]; }
+    }
+    const fetch = async () => ({ status: 201, headers: { get: () => null }, text: async (): Promise<string> => "v=0 answer" });
+    await publishWhip("https://box.test/whip/x/whip", fakeStream(), "publisher:k", { RTCPeerConnection: PC as never, fetch: fetch as never, iceTimeoutMs: 10, videoCodecs: caps });
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(set.mock.calls[0]![0].every((c: { mimeType: string }) => /H264|rtx|red|ulpfec/.test(c.mimeType))).toBe(true);
+    expect(audioSet).not.toHaveBeenCalled();
   });
 });

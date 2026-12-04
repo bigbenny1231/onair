@@ -12,7 +12,7 @@ import { FfmpegFrameSource } from "./sources/ffmpeg.js";
 import { IngressClient, IngressInput } from "livekit-server-sdk";
 import { LiveKitFrameSource, lkClients } from "./sources/livekit.js";
 import { PayerBudget } from "./budget.js";
-import { livekitIngress, rtmpIngress, StudioSessions, type StudioIngress } from "./studio.js";
+import { livekitIngress, mediamtxApi, mediamtxIngress, rtmpIngress, StudioSessions, type StudioIngress } from "./studio.js";
 import type { FrameSource } from "./sources/types.js";
 import { CallStore, LocalDiskBlobStore } from "./store.js";
 import { ProofWorker, type StreamSpec } from "./worker.js";
@@ -38,7 +38,10 @@ export function sourceFactory(cfg: Config) {
     if (spec.source.kind === "url") {
       // A local file stands in for a stream: stamp frames on stream time from now unless told otherwise.
       const isFile = /^(\/|file:)/.test(spec.source.url);
+      // MediaMTX's RTSP inside the compose network: interleaved TCP (no UDP port pairs through Docker), and a dead connection times out in 10 s.
+      const rtsp = /^rtsp:\/\//i.test(spec.source.url) ? { inputArgs: ["-rtsp_transport", "tcp", "-timeout", "10000000"] } : {};
       return ffmpeg(spec.source.url, segmentsDir, {
+        ...rtsp,
         realtime: spec.source.realtime,
         timestamps: spec.source.timestamps ?? (isFile ? "stream" : "wallclock"),
         ...(spec.source.listen ? { listen: true } : {}),
@@ -114,7 +117,6 @@ async function main() {
     clipSeconds: cfg.clipSeconds,
     ffmpegPath: cfg.ffmpegPath,
   });
-  await worker.recover();
   const repost = cfg.repostIntervalMs > 0 ? setInterval(() => void worker.retryFailed(), cfg.repostIntervalMs) : null;
   repost?.unref();
 
@@ -122,7 +124,10 @@ async function main() {
   let studio: StudioSessions | undefined;
   if (cfg.studio) {
     let ingress: StudioIngress;
-    if (cfg.studio.ingest === "livekit") {
+    if (cfg.studio.ingest === "mediamtx") {
+      const m = cfg.studio.mediamtx!;
+      ingress = mediamtxIngress({ ...m, api: m.apiUrl ? mediamtxApi(m.apiUrl) : undefined });
+    } else if (cfg.studio.ingest === "livekit") {
       const lk = cfg.livekit!;
       const ic = new IngressClient(lk.url, lk.apiKey, lk.apiSecret);
       ingress = livekitIngress({
@@ -136,7 +141,7 @@ async function main() {
     const feedKeys = cfg.chain === "solana" ? (await Promise.all(cfg.feedKeypairs.map(loadKeypairFile))).map((k) => k.address as string) : [];
     studio = new StudioSessions({
       worker, ingress, feedKeys, feedDeriver, coreProgram: address(cfg.studio.coreProgramId),
-      audience: cfg.studio.audience, replayFile: cfg.studio.replayFile, limits: cfg.studio.limits,
+      audience: cfg.studio.audience, replayFile: cfg.studio.replayFile, limits: cfg.studio.limits, sessionFile: cfg.studio.sessionFile,
       budget: cfg.chain === "solana" ? new PayerBudget({ ...cfg.studio.budget, alert: (m) => logger.log("warn", m) }) : undefined,
       // the payer's address is where a creator without a bond prepays its frame fees; with no separate payer the first feed key pays
       ...(cfg.chain === "solana" ? { minBondLamports: cfg.studio.budget.minBondLamports, coverPlayBonds: cfg.studio.budget.bondMultiple === 0, callFeeLamports: cfg.studio.budget.lamportsPerCall, payerAddress: cfg.payerKeypair ? (await loadKeypairFile(cfg.payerKeypair)).address as string : feedKeys[0] } : {}),
@@ -156,7 +161,17 @@ async function main() {
       if (s.kind === "url") checkSourceUrl(s.url ?? "", cfg.allowFileInputs);
     },
   });
+  // Sessions saved before a restart come back first (a file read, no chain calls), so the creator's open calls get frames again (D).
+  if (studio) {
+    const restored = await studio.restore().catch((e) => { logger.log("warn", "studio sessions not restored", { error: e instanceof Error ? e.message : String(e) }); return 0; });
+    if (restored) logger.log("info", "studio sessions restored", { sessions: restored });
+  }
+  // Listen first, then recover (C): reposting closed calls can take minutes against a slow RPC, and the Studio (end live, open calls) must
+  // answer meanwhile. closeCall() is idempotent per call, so a request racing the recovery is safe.
   server.listen(cfg.port, cfg.host, () => logger.log("info", "proof worker listening", { port: cfg.port, chain: chain.kind, store: store.kind }));
+  void worker.recover()
+    .then(() => logger.log("info", "proof worker recovery done"))
+    .catch((e) => logger.log("error", "proof worker recovery failed", { error: e instanceof Error ? e.message : String(e) }));
 
   const stop = async () => {
     logger.log("info", "proof worker stopping");
