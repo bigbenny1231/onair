@@ -253,8 +253,8 @@ jobs:
             label=${spec%%:*}; rest=${spec#*:}; flag=${rest%%|*}; val=${rest#*|}
             code=$(post "$label" "$flag" "$val")
             echo "--- $label: $code $(cat "$RUNNER_TEMP/b-$label")"
-            # MediaMTX 1.12.3 answers a WHIP publish its auth hook refused with 401 when no credentials were sent and with 400 (body
-            # "authentication failed: server replied with code 401") when wrong ones were; either way it must be the hook's refusal, with no session
+            # MediaMTX 1.12.3 answers a WHIP publish its auth hook refused with 400 and the body "authentication failed: server replied with
+            # code 401" (seen for wrong and for missing credentials), not WHIP's 401; it must be the hook's refusal, with no session
             case "$code" in 401|400) ;; *) cat "$RUNNER_TEMP/h-$label"; echo "FAIL: WHIP POST with $label: $code"; exit 1;; esac
             grep -qi '^location:' "$RUNNER_TEMP/h-$label" && { echo "FAIL: a refused WHIP POST got a session"; exit 1; }
             [ "$code" = 401 ] || grep -q 'authentication failed: server replied with code 401' "$RUNNER_TEMP/b-$label" || { echo "FAIL: $label refused for another reason"; exit 1; }
