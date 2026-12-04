@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pickSource, probeIndexer } from "./source";
+import { pickSource, probeIndexer, retryDelay, retryUntilUp } from "./source";
 
 const reply = (status: number) => (async () => new Response(null, { status })) as unknown as typeof fetch;
 
@@ -42,11 +42,25 @@ describe("pickSource", () => {
   it("is solana when the indexer is up", () => {
     expect(pickSource(true, url, true)).toBe("solana");
   });
-  it("is mock when the indexer is down", () => {
+  it("is mock when the indexer is down (a build that may fall back)", () => {
     expect(pickSource(true, url, false)).toBe("mock");
+  });
+  it("a devnet build stays solana when the indexer is down: no silent demo data", () => {
+    expect(pickSource(true, url, false, true)).toBe("solana");
   });
   it("is solana with no indexer url (nothing to probe)", () => {
     expect(pickSource(true, undefined, undefined)).toBe("solana");
     expect(pickSource(true, "", undefined)).toBe("solana");
+  });
+});
+
+describe("retryUntilUp", () => {
+  it("keeps asking with a growing wait until the server answers, then says up", async () => {
+    const waits: number[] = []; const states: string[] = [];
+    let n = 0;
+    await retryUntilUp(async () => ++n >= 4, (st) => states.push(st), async (ms) => { waits.push(ms); });
+    expect(waits).toEqual([2000, 4000, 8000, 16000]);
+    expect(states).toEqual(["up"]);
+    expect(retryDelay(10)).toBe(30_000);
   });
 });

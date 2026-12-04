@@ -5,7 +5,7 @@ import { Icon } from "@/components/icons";
 import { Logo } from "../brand/Logo";
 import { Kbd } from "../ui";
 import { Ticker } from "../ui/Ticker";
-import { api, demoFallback, money, onChain, useWallet } from "@/data";
+import { api, demoFallback, money, onChain, useServerStatus, useWallet } from "@/data";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { plainError } from "@/lib/rpcErrors";
@@ -53,6 +53,12 @@ function Balance() {
 
 /** Shown above the header only when the solana build could not reach its indexer and runs on demo data. */
 export function DemoNotice() {
+  const server = useServerStatus();
+  if (server === "retrying") return (
+    <div role="status" className="border-b border-line-1 bg-white/[.04] px-4 py-2 text-center text-[13px] leading-snug text-fg-2 md:px-8">
+      Can't reach the Onair server, retrying. Streams and numbers fill in once it answers.
+    </div>
+  );
   if (!demoFallback) return null;
   return (
     <div role="status" className="border-b border-line-1 bg-white/[.04] px-4 py-2 text-center text-[13px] leading-snug text-fg-2 md:px-8">
@@ -140,8 +146,8 @@ export function Footer() {
   return (
     <footer className="mx-auto mt-24 max-w-[1440px] border-t border-line-1 px-4 pb-32 pt-10 md:px-8 md:pb-14">
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
-        <div><Logo /><p className="mt-3 max-w-[380px] text-[13px] leading-relaxed text-fg-3">Watch live. Call the moment. Get paid when it's proven. Concept build; all names and numbers are fictional.</p></div>
-        <div className="flex flex-wrap gap-x-6 gap-y-2 text-[12.5px] text-fg-3"><span>Built on Solana</span><span>MagicBlock calls</span><span>Proof of Moment</span><span>Video: Mixkit</span><a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer" className="underline-offset-4 hover:text-fg-1 hover:underline">Charts by TradingView</a><Link to="/resolvers" className="underline-offset-4 hover:text-fg-1 hover:underline">Resolvers</Link><Link to="/kit" className="underline-offset-4 hover:text-fg-1 hover:underline">Design kit</Link><Link to="/how-it-works" className="underline-offset-4 hover:text-fg-1 hover:underline">How the rooms work</Link></div>
+        <div><Logo /><p className="mt-3 max-w-[380px] text-[13px] leading-relaxed text-fg-3">Watch live. Call the moment. Get paid when it's proven.{onChain ? "" : " Concept build; all names and numbers are fictional."}</p></div>
+        <div className="flex flex-wrap gap-x-6 gap-y-2 text-[12.5px] text-fg-3"><span>Built on Solana</span><span>MagicBlock calls</span><span>Proof of Moment</span>{!onChain && <span>Video: Mixkit</span>}<a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer" className="underline-offset-4 hover:text-fg-1 hover:underline">Charts by TradingView</a><Link to="/resolvers" className="underline-offset-4 hover:text-fg-1 hover:underline">Resolvers</Link>{!onChain && <Link to="/kit" className="underline-offset-4 hover:text-fg-1 hover:underline">Design kit</Link>}<Link to="/how-it-works" className="underline-offset-4 hover:text-fg-1 hover:underline">How the rooms work</Link></div>
       </div>
     </footer>
   );
