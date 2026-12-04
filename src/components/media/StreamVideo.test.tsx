@@ -14,6 +14,7 @@ describe("StreamVideo", () => {
     expect(live).not.toMatch(/\bloop\b/);
     expect(live).toContain('src="/media/p.jpg"');
     expect(live).not.toContain("index.m3u8"); // attached by the player once on screen, never as a plain src
+    expect(live).toContain('preload="auto"'); // harmless before a src is attached; lets Safari buffer once the player starts it
     const loop = renderToStaticMarkup(<StreamVideo src="/media/clip.mp4" poster="/media/p.jpg" />);
     expect(loop).toMatch(/\bloop\b/);
     expect(loadHls).not.toHaveBeenCalled();

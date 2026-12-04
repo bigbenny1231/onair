@@ -8,11 +8,14 @@ const ANDROID_CHROME = "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537
 const ADDR = "3aDoXVVpFcmS5ApSEPZNnai4Q3d6RuRKxSghs78Q8Pn7";
 const URL_ = `https://box.test/hls/${ADDR}/index.m3u8`;
 
-function fakeVideo(native: boolean) {
+/** `iosLike`: like iOS Safari, nothing loads until play() is called (preload is ignored), then metadata arrives. */
+function fakeVideo(native: boolean, iosLike = false) {
   const listeners = new Map<string, Set<() => void>>();
   const v = {
     src: "",
     loads: 0,
+    plays: 0,
+    play() { v.plays++; if (iosLike && v.src) queueMicrotask(() => v.fire("loadedmetadata")); return Promise.resolve(); },
     canPlayType: (t: string) => (native && t === "application/vnd.apple.mpegurl" ? "maybe" : ""),
     removeAttribute(n: string) { if (n === "src") v.src = ""; },
     load() { v.loads++; },
@@ -25,15 +28,17 @@ function fakeVideo(native: boolean) {
 }
 
 function fakeHls(supported = true) {
-  const instances: { url?: string; media?: unknown; handlers: Map<string, (e: string, d: { fatal?: boolean }) => void>; destroyed: boolean; config?: Record<string, unknown> }[] = [];
+  const instances: { url?: string; media?: unknown; handlers: Map<string, (e: string, d: { fatal?: boolean; type?: string }) => void>; destroyed: boolean; recovers: number; config?: Record<string, unknown> }[] = [];
   class Hls {
     static isSupported() { return supported; }
     static Events = { ERROR: "hlsError", MANIFEST_PARSED: "hlsManifestParsed" };
-    inst = { handlers: new Map(), destroyed: false } as (typeof instances)[number];
+    static ErrorTypes = { MEDIA_ERROR: "mediaError" };
+    inst = { handlers: new Map(), destroyed: false, recovers: 0 } as (typeof instances)[number];
     constructor(config?: Record<string, unknown>) { this.inst.config = config; instances.push(this.inst); }
     loadSource(url: string) { this.inst.url = url; }
     attachMedia(m: unknown) { this.inst.media = m; }
-    on(e: string, fn: (e: string, d: { fatal?: boolean }) => void) { this.inst.handlers.set(e, fn); }
+    on(e: string, fn: (e: string, d: { fatal?: boolean; type?: string }) => void) { this.inst.handlers.set(e, fn); }
+    recoverMediaError() { this.inst.recovers++; }
     destroy() { this.inst.destroyed = true; }
   }
   return { Hls: Hls as unknown as HlsCtorLike, instances };
@@ -43,7 +48,9 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 /** A manual clock for the retry timer. */
 function timers() {
   const q: { fn: () => void; ms: number }[] = [];
-  return { q, setTimeout: (fn: () => void, ms: number) => { q.push({ fn, ms }); return q.length; }, clearTimeout: vi.fn(), run: () => q.shift()?.fn() };
+  type T = { fn: () => void; ms: number };
+  const clearTimeout = vi.fn((t: unknown) => { const i = q.indexOf(t as T); if (i >= 0) q.splice(i, 1); });
+  return { q, setTimeout: (fn: () => void, ms: number) => { const t = { fn, ms }; q.push(t); return t; }, clearTimeout, run: () => q.shift()?.fn() };
 }
 
 describe("HLS URL of a creator stream", () => {
@@ -132,5 +139,74 @@ describe("playLive", () => {
     expect(v.src).toBe(URL_);
     p.stop();
     expect(v.src).toBe("");
+  });
+
+  it("iOS: starts playback itself right after load() (iOS never preloads), so metadata arrives and the stream goes live", async () => {
+    const states: LiveState[] = [];
+    const v = fakeVideo(true, true);
+    const p = playLive(v, URL_, (s) => states.push(s), { loadHls: async () => fakeHls().Hls, fetch: async () => ({ ok: true, status: 200 }), userAgent: IOS, ...timers() });
+    await tick(); await tick();
+    expect(v.plays).toBe(1);
+    expect(v.loads).toBe(1);
+    expect(states.at(-1)).toBe("live");
+    p.stop();
+  });
+
+  it("native: 'playing' also counts as live; a stall that lasts goes off air and retries, progress cancels the stall timer", async () => {
+    const t = timers();
+    const states: LiveState[] = [];
+    const v = fakeVideo(true);
+    const p = playLive(v, URL_, (s) => states.push(s), { loadHls: async () => fakeHls().Hls, fetch: async () => ({ ok: true, status: 200 }), userAgent: IOS, stallMs: 10_000, ...t });
+    await tick(); await tick();
+    v.fire("playing");
+    expect(states.at(-1)).toBe("live");
+    v.fire("waiting");
+    v.fire("stalled"); // one stall timer, not two
+    expect(t.q).toHaveLength(1);
+    expect(t.q[0]!.ms).toBe(10_000);
+    v.fire("timeupdate"); // it caught up
+    expect(t.q).toHaveLength(0);
+    v.fire("waiting");
+    t.run(); // ten seconds with no progress: the creator stopped
+    expect(states.at(-1)).toBe("off");
+    expect(v.src).toBe("");
+    expect(t.q).toHaveLength(1); // the retry
+    p.stop();
+    expect(t.q).toHaveLength(0);
+  });
+
+  it("never keeps two retries pending: a second fatal error before the retry fires replaces the timer (no double attempt)", async () => {
+    const t = timers();
+    const { Hls, instances } = fakeHls();
+    const p = playLive(fakeVideo(false), URL_, () => {}, { loadHls: async () => Hls, fetch: async () => ({ ok: true, status: 200 }), userAgent: ANDROID_CHROME, ...t });
+    await tick(); await tick();
+    const err = instances[0]!.handlers.get("hlsError")!;
+    err("hlsError", { fatal: true, type: "networkError" });
+    err("hlsError", { fatal: true, type: "networkError" }); // hls.js can report more than one before it is gone
+    expect(t.q).toHaveLength(1);
+    t.run();
+    await tick(); await tick();
+    expect(instances).toHaveLength(2);
+    p.stop();
+  });
+
+  it("hls.js: a fatal media error is recovered in place once; a second one tears down and retries", async () => {
+    const t = timers();
+    const { Hls, instances } = fakeHls();
+    const states: LiveState[] = [];
+    const p = playLive(fakeVideo(false), URL_, (s) => states.push(s), { loadHls: async () => Hls, fetch: async () => ({ ok: true, status: 200 }), userAgent: ANDROID_CHROME, ...t });
+    await tick(); await tick();
+    const err = instances[0]!.handlers.get("hlsError")!;
+    instances[0]!.handlers.get("hlsManifestParsed")!("hlsManifestParsed", {});
+    err("hlsError", { fatal: true, type: "mediaError" });
+    expect(instances[0]!.recovers).toBe(1);
+    expect(instances[0]!.destroyed).toBe(false);
+    expect(states.at(-1)).toBe("live");
+    err("hlsError", { fatal: true, type: "mediaError" });
+    expect(instances[0]!.recovers).toBe(1);
+    expect(instances[0]!.destroyed).toBe(true);
+    expect(states.at(-1)).toBe("off");
+    expect(t.q).toHaveLength(1);
+    p.stop();
   });
 });
