@@ -1,6 +1,6 @@
 /** Onair indexer: ingests the seven programs into Postgres and serves the REST + WebSocket API. */
 import { createApi } from "./api.ts";
-import { address } from "@solana/kit";
+import { address, createSolanaRpc } from "@solana/kit";
 import { OnairClient, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./chain/onair-client.ts";
 import { loadConfig, redactUrl } from "./config.ts";
 import { Db } from "./db.ts";
@@ -38,7 +38,11 @@ await ingestor.start();
 log("ingester running");
 // Show Coin holders, top holders, price samples and the 24 h change, read off the chain (src/coin-stats.ts).
 const coinStatsStop = new AbortController();
-const coinStats = new CoinStats({ db, chain: rpcCoinChain(client.rpc as never), log, everyMs: cfg.coinStatsMs, sampleEverySecs: cfg.coinSampleSecs });
+// The holder count lists a coin's token accounts, which the public devnet RPC refuses for the token programs: a private RPC
+// (INDEXER_COIN_STATS_RPC_URL) is used for these reads when one is set.
+const coinRpc = cfg.coinStatsRpcUrl ? createSolanaRpc(cfg.coinStatsRpcUrl) : client.rpc;
+if (cfg.coinStatsRpcUrl) log("coin stats rpc", { rpc: redactUrl(cfg.coinStatsRpcUrl) });
+const coinStats = new CoinStats({ db, chain: rpcCoinChain(coinRpc as never), log, everyMs: cfg.coinStatsMs, sampleEverySecs: cfg.coinSampleSecs });
 ingestor.on("event", (e) => coinStats.noteEvent(e));
 const coinStatsDone = cfg.coinStatsMs > 0 ? coinStats.run(coinStatsStop.signal) : Promise.resolve();
 

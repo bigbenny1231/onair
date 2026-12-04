@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { generateKeyPairSigner, type Instruction } from "@solana/kit";
 import { ChainError, OnairClient, SYSTEM_PROGRAM } from "../src/chain/onair-client.ts";
-import { claimsOver, CLOSE_GRACE_SECS, Keeper, pooled, POSITION_CLAIMED_OFFSET, RIDE_STATUS_OFFSET } from "../src/keeper/keeper.ts";
+import { claimsOver, CLOSE_GRACE_SECS, Keeper, pooled, POSITION_CLAIMED_OFFSET, RIDE_STATUS_OFFSET, runPokes } from "../src/keeper/keeper.ts";
 
 const ZERO = "11111111111111111111111111111111";
 const NOW = 2_000_000_000;
@@ -436,3 +436,26 @@ describe("final round: closeProof is incremental (no full scan of the proof prog
   });
 });
 const PROOF_CLAIM_GRACE_SECS_ = 30 * 24 * 3600;
+
+describe("perp mark pokes on a slow chain", () => {
+  const perp = (addr: string) => ({ address: addr, data: { settle_kind: 0, cut_ts: BigInt(NOW + 3600), last_mark_ts: BigInt(NOW - 60), pm_market: "PmMarket111111111111111111111111111111111111" } });
+  it("does not send a second poke for a perp while the first may still be confirming", async () => {
+    const { c, keeper } = await world();
+    c.lists.PerpMarket = [perp("PerpA111111111111111111111111111111111111111")];
+    (keeper as any).ixs.pokeMark = async (m: string) => ({ programAddress: ZERO, accounts: [], data: new Uint8Array(), name: `poke:${m}` });
+    expect(await keeper.pokeMarks(NOW)).toHaveLength(1);
+    expect(await keeper.pokeMarks(NOW)).toHaveLength(0); // the chain still shows the old sample; the poke was sent a moment ago
+    expect(c.sent).toHaveLength(1);
+    expect(c.sent[0]!.opts.priorityFee).toBeUndefined(); // pokes skip the keeper's priority fee (one every 5 s per perp)
+  });
+  it("starts passes on the clock while earlier ones wait for confirmation", async () => {
+    let started = 0;
+    const k = { now: async () => NOW, pokeMarks: async () => { started++; await new Promise((r) => setTimeout(r, 300)); return []; } } as unknown as Keeper;
+    const ac = new AbortController();
+    const run = runPokes(k, 50, ac.signal);
+    await new Promise((r) => setTimeout(r, 1050));
+    ac.abort();
+    await run;
+    expect(started).toBeGreaterThanOrEqual(4); // one every 250 ms; waiting for each pass (300 ms, then 250 ms) would have started 2
+  });
+});

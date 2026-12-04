@@ -227,12 +227,12 @@ export class Keeper {
     };
   }
 
-  private async act(action: string, target: string, build: () => Promise<Parameters<OnairClient["send"]>[0]>, computeUnits = 400_000): Promise<KeeperAction> {
+  private async act(action: string, target: string, build: () => Promise<Parameters<OnairClient["send"]>[0]>, computeUnits = 400_000, priority = true): Promise<KeeperAction> {
     try {
       const r = await this.client.send(await build(), {
         payer: this.signer,
         computeUnits,
-        priorityFee: this.opt.priorityMicroLamports || undefined,
+        priorityFee: (priority && this.opt.priorityMicroLamports) || undefined,
         rebroadcastMs: this.opt.rebroadcastMs || undefined,
         freshRetry: this.opt.rebroadcastMs > 0,
       });
@@ -1006,28 +1006,43 @@ export class Keeper {
    * weighs at most 5 s, and settle_cut needs the whole TWAP window covered). Nothing after cut_ts (PastCut).
    */
   async pokeMarks(now: number): Promise<KeeperAction[]> {
-    const out: KeeperAction[] = [];
+    const todo: Promise<KeeperAction>[] = [];
+    const wall = Date.now();
     for (const { address: market, data: m } of await this.client.accounts<PerpMarketAccount>("onair_perps", "PerpMarket")) {
       if (m.settle_kind !== 0) continue;
       if (m.cut_ts > 0n && now >= Number(m.cut_ts)) continue;
       if (now - Number(m.last_mark_ts) < POKE_EVERY_SECS) continue;
-      out.push(await this.act("poke_mark", market, async () => [await this.ixs.pokeMark(market, m.pm_market)], 200_000));
+      // A poke sent less than POKE_EVERY_SECS ago may still be confirming (several seconds on devnet), so the account still shows the old
+      // sample: it is not sent twice. Pokes do not wait for each other, so each perp gets a sample every 5 s, which a full-weight mark needs.
+      const sent = this.pokeSentAt.get(market);
+      if (sent !== undefined && wall - sent < POKE_EVERY_SECS * 1000 - 250) continue;
+      this.pokeSentAt.set(market, wall);
+      // No priority fee: a poke goes out every 5 s per perp, and at the keeper's priority fee that alone would cost about 3.5 SOL a day.
+      // A late poke only shortens one sample's weight; the next one follows 5 s later.
+      todo.push(this.act("poke_mark", market, async () => [await this.ixs.pokeMark(market, m.pm_market)], 200_000, false));
     }
-    return out;
+    return Promise.all(todo);
   }
+  /** Wall-clock ms of the last poke sent per perp (sent, not necessarily landed). */
+  private readonly pokeSentAt = new Map<string, number>();
 }
 
 /** Keeper loop for perp marks: one pokeMarks pass every `everyMs` (default 5 s), passes never overlap. */
-export async function runPokes(k: Keeper, everyMs: number, signal: AbortSignal, log: (m: string, x?: Record<string, unknown>) => void = () => undefined): Promise<void> {
+export async function runPokes(k: Keeper, everyMs: number, signal: AbortSignal, log: (m: string, x?: Record<string, unknown>) => void = () => undefined, maxInFlight = 4): Promise<void> {
+  // A pass waits for its pokes to confirm, which on devnet takes longer than the 5 s a sample may weigh: passes start on the clock and
+  // overlap (at most maxInFlight at once), so samples land about every 5 s instead of once per confirmation (a 15 s gap never warms the mark).
+  const inFlight = new Set<Promise<void>>();
   while (!signal.aborted) {
     const started = Date.now();
-    try {
-      await k.pokeMarks(await k.now());
-    } catch (e) {
-      log("poke pass failed", { error: String(e) });
+    if (inFlight.size < maxInFlight) {
+      const pass: Promise<void> = (async () => {
+        try { await k.pokeMarks(await k.now()); } catch (e) { log("poke pass failed", { error: String(e) }); }
+      })().finally(() => { inFlight.delete(pass); });
+      inFlight.add(pass);
     }
     await new Promise((r) => setTimeout(r, Math.max(250, everyMs - (Date.now() - started))));
   }
+  await Promise.all(inFlight);
 }
 
 /** Keeper loop: one pass every `everyMs`, passes never overlap. */

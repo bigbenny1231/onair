@@ -152,3 +152,13 @@ describe("keeper", () => {
     await expect(fresh.runOnce()).rejects.toThrow("down");
   }, 20_000);
 });
+
+describe("coin stats RPC", () => {
+  it("reads holders through INDEXER_COIN_STATS_RPC_URL when set (the public devnet RPC refuses token-program scans), else the main RPC", () => {
+    const env = { SOLANA_RPC_URL: "https://api.devnet.solana.com", DATABASE_URL: "postgres://x" };
+    expect(loadConfig(env).coinStatsRpcUrl).toBeUndefined();
+    expect(loadConfig({ ...env, INDEXER_COIN_STATS_RPC_URL: "" }).coinStatsRpcUrl).toBeUndefined();
+    expect(loadConfig({ ...env, INDEXER_COIN_STATS_RPC_URL: "not a url" }).coinStatsRpcUrl).toBeUndefined();
+    expect(loadConfig({ ...env, INDEXER_COIN_STATS_RPC_URL: " https://devnet.example/?k=1 " }).coinStatsRpcUrl).toBe("https://devnet.example/?k=1");
+  });
+});
