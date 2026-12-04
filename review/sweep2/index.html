@@ -1,0 +1,21 @@
+<!doctype html><meta charset="utf-8"><title>sweep2</title><pre id="o">running…</pre>
+<script>
+const B="https://5-161-243-156.sslip.io";
+const PUB="https://api.devnet.solana.com";
+const W={deployer:"7aEyu1PA6NpJyK2cxK3zT2tf2krn2VyEKWYddy6EVS1d",keeper:"85eD2wQyX5gJwrbukDS6MssHzhdxk4TkFvZeq5WkydNS",verdict:"7DsKWNv3yR5vsAsfezsSJ85pMk7arDFwHrPrxSzn2Fik",house:"AjQFFgm2ThUTJwcraEjeWe99fDVy2FFNPVSot2EgQAE1",houseFeed:"Ecd5kA9SMjRdZNwxGqCHeLzcDs4431tN2BRFQ9PwJG5N",settler:"7GFV7bw2BuAxngESsLJGY4waKofUZqA33WHfcoSH6ZLM",houseCreator:"7himS5ZNKo1ZmbrhBHGXyZbesfMEr9r1LtSL1DWAQxwo",screening:"DfqkxRhkfDcy2GTGbPLWJhb8jX5NJ6gHR9CHGfg8EJzW"};
+const R={};const o=document.getElementById("o");const show=()=>o.textContent=JSON.stringify(R,null,1);
+const get=async(p)=>{try{const r=await fetch(B+p);const t=await r.text();let j;try{j=JSON.parse(t)}catch{j=t.slice(0,600)}return {s:r.status,j}}catch(e){return {err:String(e)}}};
+const rpc=async(u,m,p)=>{const r=await fetch(u,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:m,params:p})});const j=await r.json();if(j.error)throw new Error(JSON.stringify(j.error));return j.result};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+(async()=>{
+R.at=new Date().toISOString();
+for(const p of ["/api/healthz","/live/status","/relay/status","/studio/ai-status","/rpc/status","/faucet/status"]){R[p]=await get(p);show();}
+for(const p of ["/api/v1/perps","/api/v1/markets","/api/v1/coins","/api/v1/streams","/api/v1/resolvers","/api/v1/disputes"]){const x=await get(p);R[p]=x.j&&typeof x.j==="object"?JSON.stringify(x.j).slice(0,2500):x;show();}
+R.bal={};for(const[k,a]of Object.entries(W)){try{R.bal[k]=(await rpc(B+"/rpc","getBalance",[a,{commitment:"confirmed"}])).value/1e9}catch(e){R.bal[k]=String(e)}show();}
+R.sigs={};const now=Date.now()/1000;
+for(const[k,a]of Object.entries(W)){try{let all=[],before;for(let pg=0;pg<4;pg++){const s=await rpc(PUB,"getSignaturesForAddress",[a,{limit:1000,before}]);all=all.concat(s);if(s.length<1000||now-s[s.length-1].blockTime>6*3600)break;before=s[s.length-1].signature;await sleep(400);}
+const c=h=>all.filter(x=>x.blockTime&&now-x.blockTime<h*3600).length;const errs=all.filter(x=>x.err&&now-x.blockTime<3600).length;
+let fees=[];for(const s of all.slice(0,6)){try{const t=await rpc(PUB,"getTransaction",[s.signature,{maxSupportedTransactionVersion:0,commitment:"confirmed"}]);if(t&&t.transaction.message.accountKeys&&t.transaction.message.accountKeys[0]===a||true)fees.push(t?.meta?.fee)}catch(e){fees.push(String(e).slice(0,60))}await sleep(300);}
+R.sigs[k]={h1:c(1),h6:c(6),errs1h:errs,oldestSeen:all.length?new Date(all[all.length-1].blockTime*1000).toISOString():null,n:all.length,fees,lastErr:(all.find(x=>x.err)||{}).err||null};}catch(e){R.sigs[k]=String(e)}show();await sleep(500);}
+R.done=true;show();})();
+</script>
