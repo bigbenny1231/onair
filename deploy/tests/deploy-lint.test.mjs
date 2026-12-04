@@ -450,3 +450,35 @@ test("MediaMTX: pinned image, small memory cap, config mounted, publish auth ask
   const box = read("deploy/indexer/compose.box.yml");
   assert.match(box, /proof-worker:\n(?:    #.*\n)*    depends_on:\n      mediamtx:/);
 });
+
+test("indexer-deploy: before any SSH, the deployed domain's coin metadata base must equal VITE_COIN_URI_BASE in .env.devnet (the snippet itself is run)", () => {
+  const wf = read(".github/workflows/indexer-deploy.yml");
+  const name = "- name: Check the coin metadata base against the deployed domain";
+  const at = wf.indexOf(name);
+  assert.ok(at > 0, "the check exists");
+  for (const ssh of ["ssh-keyscan -T", "ssh $SSH_OPTS", "deploy/indexer/ship.sh \"$HOST\""]) assert.ok(at < wf.indexOf(ssh), `the check runs before ${ssh}`);
+  // the same default domain as the ship step
+  assert.ok(wf.includes('export ONAIR_DOMAIN="${ONAIR_DOMAIN:-${HOST//./-}.sslip.io}"'));
+  const start = wf.indexOf("          set -euo pipefail\n", at);
+  const end = wf.indexOf("\n      - name:", start);
+  const snippet = wf.slice(start, end).split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+  const run = (env, cwd = ROOT) => {
+    try { return { ok: true, out: String(execFileSync("bash", ["-c", snippet], { cwd, env: { PATH: process.env.PATH, ...env }, stdio: "pipe" })) }; }
+    catch (e) { return { ok: false, out: String(e.stdout ?? "") + String(e.stderr ?? "") }; }
+  };
+  const base = /^VITE_COIN_URI_BASE=https:\/\/([^\s/]+)\/api\/v1\/coin-meta$/m.exec(read(".env.devnet"));
+  assert.ok(base, "VITE_COIN_URI_BASE is https://<box>/api/v1/coin-meta");
+  const domain = base[1];
+  // the committed .env.devnet and the default box agree (the sslip.io name of the host input's default)
+  const def = /host:\n        description: [^\n]*\n        default: (\S+)/.exec(wf)?.[1];
+  assert.equal(`${def.replaceAll(".", "-")}.sslip.io`, domain, "the default host input deploys the box .env.devnet names");
+  assert.equal(run({ HOST: def }).ok, true);
+  assert.equal(run({ HOST: "1.2.3.4", ONAIR_DOMAIN: domain }).ok, true, "an explicit INDEXER_DOMAIN wins over the host");
+  const other = run({ HOST: "1.2.3.4" });
+  assert.equal(other.ok, false, "another host with no domain: refused");
+  assert.match(other.out, /::error::VITE_COIN_URI_BASE in \.env\.devnet is 'https:\/\/[^']+', but this run deploys the box as 1-2-3-4\.sslip\.io/);
+  assert.equal(run({ HOST: def, ONAIR_DOMAIN: "onair.example.com" }).ok, false, "a domain .env.devnet does not name: refused");
+  const empty = mkdtempSync(join(tmpdir(), "envdevnet-"));
+  writeFileSync(join(empty, ".env.devnet"), "VITE_DATA=solana\n");
+  assert.match(run({ HOST: def }, empty).out, /is 'unset'/);
+});
