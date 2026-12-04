@@ -269,7 +269,7 @@ describe("Go live", () => {
     const server = `rtmp://203.0.113.5:1955/${STREAM_PLAY}?user=publisher&pass=k3yk3yk3yk3yk3yk3yk3yk3y`;
     const { port, studio } = setup({
       config: () => ({ body: { feedKeys: [WORKER_KEY], ingest: "mediamtx", whip: true } }),
-      start: () => ({ body: { streamKey: "k3yk3yk3yk3yk3yk3yk3yk3y", ingestUrl: server, obs: { server, streamKey: "" }, whipUrl: `https://box.test/whip/${STREAM_PLAY}/whip`, whipToken: "publisher:k3yk3yk3yk3yk3yk3yk3yk3y", hlsUrl: `https://box.test/hls/${STREAM_PLAY}/index.m3u8`, kind: "mediamtx", streamId: "studio-2" } }),
+      start: () => ({ body: { streamKey: "k3yk3yk3yk3yk3yk3yk3yk3y", ingestUrl: server, obs: { server, streamKey: "" }, whipUrl: `https://box.test/whip/src/${STREAM_PLAY}/whip`, whipToken: "publisher:k3yk3yk3yk3yk3yk3yk3yk3y", hlsUrl: `https://box.test/hls/${STREAM_PLAY}/index.m3u8`, kind: "mediamtx", streamId: "studio-2" } }),
     });
     await port.connect();
     studio.subscribe(() => {});
@@ -278,7 +278,7 @@ describe("Go live", () => {
     await studio.goLive();
     expect(studio.state()).toMatchObject({
       streamKey: "k3yk3yk3yk3yk3yk3yk3yk3y", ingestUrl: server,
-      ingest: { kind: "mediamtx", whip: true, whipUrl: `https://box.test/whip/${STREAM_PLAY}/whip`, whipToken: "publisher:k3yk3yk3yk3yk3yk3yk3yk3y", hlsUrl: `https://box.test/hls/${STREAM_PLAY}/index.m3u8`, obs: { server, streamKey: "" }, proof: "running" },
+      ingest: { kind: "mediamtx", whip: true, whipUrl: `https://box.test/whip/src/${STREAM_PLAY}/whip`, whipToken: "publisher:k3yk3yk3yk3yk3yk3yk3yk3y", hlsUrl: `https://box.test/hls/${STREAM_PLAY}/index.m3u8`, obs: { server, streamKey: "" }, proof: "running" },
     });
     await studio.endLive();
     expect(studio.state().ingest).toMatchObject({ kind: "mediamtx", proof: "off" });

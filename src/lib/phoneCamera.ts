@@ -46,9 +46,9 @@ export interface WhipDeps {
 
 /**
  * The codec list for the video transceiver: H.264 only (constrained baseline with packetization-mode=1 first, the profile every phone and
- * every HLS player decodes), plus the repair streams (rtx, red, fec). MediaMTX does not transcode, so what the phone sends is what HLS
- * viewers get: VP8/VP9 would not play in Safari's native HLS. A browser without H.264 keeps its own list (the publish still works; iOS
- * viewers may not see it).
+ * every HLS player decodes), plus the repair streams (rtx, red, fec). MediaMTX copies the video as it is (only the Opus audio is re-encoded to
+ * AAC), so the phone's codec is what HLS viewers get: VP8/VP9 would not play in Safari's native HLS. A browser without H.264 keeps its own list
+ * (the publish still works; iOS viewers may not see it).
  */
 export function preferH264<T extends CodecLike>(codecs: T[]): T[] {
   const h264 = codecs.filter((c) => /^video\/h264$/i.test(c.mimeType));
