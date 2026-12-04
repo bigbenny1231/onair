@@ -1,6 +1,6 @@
 /** The devnet top-up plan (src/devnet/top-up.ts): partial, highest priority first, never below the deployer's reserve. */
 import { describe, expect, it } from "vitest";
-import { DEFAULT_TARGETS, LAMPORTS, MIN_TRANSFER, parseTargets, planTopUp, targetsFromBootstrap, TX_FEE, type Target } from "../src/devnet/top-up.ts";
+import { DEFAULT_TARGETS, LAMPORTS, MIN_TRANSFER, mergeTargets, parseTargets, planTopUp, targetsFromBootstrap, TX_FEE, type Target } from "../src/devnet/top-up.ts";
 
 const A = (c: string) => c.repeat(32).slice(0, 32).replace(/0|O|I|l/g, "1");
 const KEEPER = A("K"), SETTLER = A("S"), SCREEN = A("C"), VERDICT = A("V"), FAUCET = A("F");
@@ -40,6 +40,20 @@ describe("planTopUp", () => {
   it("a deployer already below its reserve sends nothing", () => {
     const plan = planTopUp(targets, new Map(), S(2), S(3));
     expect(plan.every((p) => p.status === "skipped" && p.amount === 0n)).toBe(true);
+  });
+
+  it("two roles on one wallet are topped up once, to the higher target, at the first role's place", () => {
+    // the screening key doubles as the verdict key and the settler as the faucet (a larger target further down the list)
+    const shared = [t("keeper", KEEPER, 10), t("settler", SETTLER, 1), t("screening", SCREEN, 0.5), t("verdict", SCREEN, 0.5), t("faucet", SETTLER, 6)];
+    const plan = planTopUp(shared, new Map([[KEEPER, S(10)], [SETTLER, S(0.5)], [SCREEN, 0n]]), S(30), S(3));
+    expect(plan.map((p) => [p.label, p.address, p.lamports, p.amount, p.status])).toEqual([
+      ["keeper", KEEPER, S(10), 0n, "full"],
+      ["settler+faucet", SETTLER, S(6), S(5.5), "ok"],
+      ["screening+verdict", SCREEN, S(0.5), S(0.5), "ok"],
+    ]);
+    // one send per wallet: the wallet never ends above its own (higher) target
+    expect(new Set(plan.map((p) => p.address)).size).toBe(plan.length);
+    expect(mergeTargets(targets)).toEqual(targets);
   });
 
   it("a re-run after a full top-up sends nothing", () => {

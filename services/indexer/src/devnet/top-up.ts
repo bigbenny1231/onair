@@ -67,12 +67,29 @@ export function targetsFromBootstrap(bootstrap: Record<string, unknown>, o: { ke
 }
 
 /**
+ * One entry per address: two roles that share a wallet (e.g. the same key as keeper and settler) are topped up once, to the higher of their
+ * targets, at the place of the first (the higher priority), under both labels ("keeper+settler"). Otherwise the order is kept.
+ */
+export function mergeTargets(targets: Target[]): Target[] {
+  const out: Target[] = [];
+  const at = new Map<string, number>();
+  for (const t of targets) {
+    const i = at.get(t.address);
+    if (i === undefined) { at.set(t.address, out.length); out.push({ ...t }); continue; }
+    const m = out[i]!;
+    out[i] = { label: `${m.label}+${t.label}`, address: m.address, lamports: t.lamports > m.lamports ? t.lamports : m.lamports };
+  }
+  return out;
+}
+
+/**
  * Decides what each wallet gets, in order: up to its target, never taking the deployer below `reserve` (one transfer fee is kept back per send).
+ * Targets that share an address are merged first (mergeTargets), so no wallet is planned twice from the same stale balance.
  * Pure: `balances` holds every wallet's current lamports and `deployer` the deployer's.
  */
 export function planTopUp(targets: Target[], balances: Map<string, bigint>, deployer: bigint, reserve: bigint): PlannedTransfer[] {
   let left = deployer;
-  return targets.map((t) => {
+  return mergeTargets(targets).map((t) => {
     const have = balances.get(t.address) ?? 0n;
     if (have >= t.lamports) return { ...t, have, amount: 0n, status: "full" as const };
     const want = t.lamports - have;
