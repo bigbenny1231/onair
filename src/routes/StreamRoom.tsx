@@ -22,7 +22,7 @@ import { hueFor } from "@/data/fixtures";
 import { CreatorMark, Identicon } from "@/components/marks";
 import { Coin } from "@/components/marks/bound";
 import { CoinEntry, CoinPanel, HolderFlair, HolderMoments, UnlockButton, useShowCoin } from "@/components/coins";
-import { mmss, useSecondsLeft } from "@/components/coins/model";
+import { canAct, mmss, useSecondsLeft, voteLevel } from "@/components/coins/model";
 
 /**
  * Broadcast build-in: when you enter a room the frame "acquires signal" — veil lifts behind a scan line,
@@ -216,7 +216,7 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
     <div className="surface flex h-[520px] flex-col overflow-hidden rounded-[22px] lg:h-[calc(100vh-260px)] lg:min-h-[480px]">
       <Tabs className="px-4" value={tab} onChange={setTab} options={[{ v: "chat", l: "Chat" }, ...(coin ? [{ v: "coin" as const, l: <><Coin sym={coin} size={16} />${coin}</> }] : []), { v: "challenges" as const, l: "Challenges" }]} />
       {tab === "chat" && <>
-        {v && <PinnedVote sym={v.c.sym} unlocked={v.held > 0 && v.lvl.idx >= v.c.perks.findIndex((p) => p.icon === "vote")} streamId={streamId} onOpen={() => setTab("coin")} />}
+        {v && <PinnedVote sym={v.c.sym} unlocked={canAct({ level: voteLevel(v.c) }, v.held, v.lvl.idx)} streamId={streamId} onOpen={() => setTab("coin")} />}
         <div ref={ref} className="thin-scroll flex-1 space-y-2 overflow-y-auto px-4 py-3">
           <div className="flex items-start gap-2 rounded-[12px] bg-white/[.03] p-2.5 text-[12.5px] text-fg-3"><Icon name="proof" size={14} className="mt-0.5 shrink-0 text-yes" /><span>{proofNote(streams.find((x) => x.id === streamId)!)} <Link to="/how-it-works" className="underline underline-offset-4 hover:text-fg-1">How the rooms work</Link></span></div>
           <AnimatePresence initial={false}>

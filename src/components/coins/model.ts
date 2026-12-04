@@ -48,8 +48,10 @@ export const mmss = (s: number) => s >= 3600 ? `${Math.floor(s / 3600)}h ${Strin
  * `endsAt` is the vote's real end (unix ms, Solana mode); otherwise `endsIn` says what the data layer knows.
  */
 export interface HolderMoment { id: string; voteId: string; level: number; icon: PerkTier["icon"]; kicker: string; title: string; options: [string, string]; split: number; endsAt?: number; endsIn: string; perk?: string }
+/** The perk level the creator set for holder votes, or -1 when they set none (any holder votes). */
+export const voteLevel = (c: Pick<Coin, "perks">) => c.perks.findIndex((p) => p.icon === "vote");
 export function momentsFor(c: Coin, _streamId?: string): HolderMoment[] {
-  const level = c.perks.findIndex((p) => p.icon === "vote");
+  const level = voteLevel(c);
   // Only votes that are open (a vote the chain says ended is not a live moment); a coin with none shows none.
   return c.votes.filter((v) => v.chain?.open !== false).map((v) => ({
     id: `${c.sym}-vote-${v.id}`, voteId: v.id, level, icon: "vote" as const, kicker: "Holder vote", title: v.q, options: v.options, split: v.split,
@@ -57,7 +59,7 @@ export function momentsFor(c: Coin, _streamId?: string): HolderMoment[] {
   }));
 }
 /** Whether a holder can act on a moment: holds the coin, at the level the creator set for it (if any). */
-export const canAct = (m: HolderMoment, held: number, idx: number) => held > 0 && idx >= m.level;
+export const canAct = (m: Pick<HolderMoment, "level">, held: number, idx: number) => held > 0 && idx >= m.level;
 
 /* ---------- figures that may have no real source yet (Solana mode marks them in Coin.known) ---------- */
 export const knows = (c: Coin, k: keyof NonNullable<Coin["known"]>) => !c.known || c.known[k] !== false;
