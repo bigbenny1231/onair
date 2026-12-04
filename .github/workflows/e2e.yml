@@ -206,6 +206,8 @@ jobs:
           # The containers reach the validator on the runner's own address (remote-setup.sh turns ufw on: let them in first).
           command -v ufw >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ufw >/dev/null; }
           sudo ufw allow 8899:8900/tcp >/dev/null
+          # remote-setup.sh checks its SSH settings with sshd -t, which needs sshd's runtime directory (a box always runs sshd; this runner may not)
+          sudo mkdir -p /run/sshd
           B="$RUNNER_TEMP/bootstrap.json"
           # What ship.sh sends: the code (git archive of this commit), the keys and the settings; bootstrap.json is the local chain's.
           sudo rm -rf /opt/onair/app.new && sudo mkdir -p /opt/onair/app.new
