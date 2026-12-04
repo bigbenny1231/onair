@@ -7,7 +7,7 @@ import { HoldButton } from "@/components/ui/HoldButton";
 import { Lamp } from "@/components/brand/Logo";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
-import { cameraSupported, phoneHold, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, swapPhoneStream, whipConfigured, type Facing } from "@/lib/phoneCamera";
+import { cameraSupported, keepScreenOn, letScreenSleep, phoneHold, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopPhoneSession, swapPhoneStream, whipConfigured, type Facing, type PhoneSession } from "@/lib/phoneCamera";
 import { Field, StepRows } from "./shared";
 
 /** Go live: encoder details (OBS or Streamlabs), the game feed, the phone camera, and the on-air switch. */
@@ -26,6 +26,8 @@ export function GoLive() {
   const [camError, setCamError] = useState<string | null>(null);
   const [camBusy, setCamBusy] = useState(false);
   const [phoneLive, setPhoneLive] = useState(() => !!phoneHold().session);
+  const [phoneDropped, setPhoneDropped] = useState(false);
+  const [sending, setSending] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const sample = st.source !== "chain";
@@ -68,6 +70,49 @@ export function GoLive() {
     setPhone(null);
     setCamOn(true);
   };
+  // Leaving Studio with the camera on but not sending: stop it, so the camera light does not stay on. A live publish keeps it (End stops it).
+  useEffect(() => () => { if (!phoneHold().session) swapPhoneStream(null); }, []);
+
+  /** The phone's publish dropped (connection failed): end that session, keep the camera, offer Reconnect. */
+  const onPhoneDrop = () => {
+    stopPhoneSession();
+    letScreenSleep();
+    setPhoneLive(false);
+    setPhoneDropped(true);
+    toast({ title: "Your phone stopped sending video", body: "Check your connection, then tap Reconnect", tone: "no" });
+  };
+
+  /** Publishes the held camera to the session's WHIP address. True only once the stream server took it. */
+  const publishPhone = async (): Promise<boolean> => {
+    const cur = api.studio.state();
+    const url = cur.ingest?.whipUrl;
+    const camera = phoneHold().stream;
+    if (!url || !camera) return false;
+    setSending(true);
+    setCamError(null);
+    let session: PhoneSession | null = null;
+    let dropped = false;
+    const onFail = () => {
+      dropped = true;
+      if (session && phoneHold().session === session) onPhoneDrop(); // a stale session (already replaced or ended) is ignored
+    };
+    try {
+      // MediaMTX takes "publisher:<key>" as the bearer token; LiveKit takes the stream key itself
+      session = await publishWhip(url, camera, cur.ingest?.whipToken ?? cur.streamKey, { onFail });
+      if (dropped) { session.stop(); throw new Error("the connection failed"); }
+      setPhoneSession(session);
+      setPhoneLive(true);
+      setPhoneDropped(false);
+      keepScreenOn();
+      return true;
+    } catch (e) {
+      setCamError(`The phone couldn't start sending video: ${(e as Error).message}`);
+      return false;
+    } finally {
+      setSending(false);
+    }
+  };
+
   const toggleCam = () => {
     const next = !camOn;
     phoneHold().stream?.getVideoTracks().forEach((t) => { t.enabled = next; });
@@ -85,22 +130,12 @@ export function GoLive() {
       return;
     }
     // Read after the go-live: the WHIP address only exists once the worker has opened the session (before, the screen could not know it).
+    const sent = await publishPhone();
     const cur = api.studio.state();
-    const url = cur.ingest?.whipUrl;
-    const camera = phoneHold().stream;
-    if (url && camera) {
-      try {
-        // MediaMTX takes "publisher:<key>" as the bearer token; LiveKit takes the stream key itself
-        setPhoneSession(await publishWhip(url, camera, cur.ingest?.whipToken ?? cur.streamKey));
-        setPhoneLive(true);
-      } catch (e) {
-        setCamError(`The phone couldn't start sending video: ${(e as Error).message}`);
-      }
-    }
     // "Preview only" is the sample build's note; on chain the honest state is "waiting for your encoder" (see the On air section).
     setPreviewOnly(sample && !whipConfigured(cur));
     setBusy("done");
-    toast({ title: "Stream key ready", body: url && camera ? "Your phone is sending video" : "Start your encoder to go on air", tone: "tally" });
+    toast({ title: "Stream key ready", body: sent ? "Your phone is sending video" : "Start your encoder to go on air", tone: "tally" });
     setTimeout(() => setBusy("idle"), 1200);
   };
 
@@ -113,7 +148,9 @@ export function GoLive() {
       toast({ title: (e as Error).message, tone: "no" });
     }
     releasePhone();
+    letScreenSleep();
     setPhoneLive(false);
+    setPhoneDropped(false);
     setPreviewOnly(false);
     setPhone(null);
     setCamOn(true);
@@ -151,6 +188,8 @@ export function GoLive() {
         {!noPhoneVideo && <div className="surface rounded-[24px] p-5 md:p-6">
           <Micro>Go live from this phone</Micro>
           <p className="mt-2 text-[13px] leading-relaxed text-fg-3">Use your phone's camera as the feed. Start the camera, then go live.</p>
+          {/* Phone video carries Opus audio, which Safari before iOS 17 can't play in HLS. */}
+          <p className="mt-1 text-[12px] text-fg-3">iPhone viewers need iOS 17 or later to watch phone video.</p>
           {!cameraSupported() ? (
             <p className="mt-4 text-[13px] text-fg-3">This browser can't open the camera. Use OBS above.</p>
           ) : (
@@ -162,6 +201,12 @@ export function GoLive() {
                     <Button variant="secondary" onClick={() => startCamera(facing === "environment" ? "user" : "environment")} disabled={camBusy || phoneLive} className="min-h-10"><Icon name="scan" size={15} />{facing === "environment" ? "Use front camera" : "Use back camera"}</Button>
                     {!phoneLive && <Button variant="ghost" onClick={stopCamera} className="min-h-10"><Icon name="close" size={15} />Stop camera</Button>}
                   </>}
+            </div>
+          )}
+          {/* Went live first, or the publish dropped: send the held camera to this session (same publish as going live). */}
+          {st.streamKey && ing?.whipUrl && phone && !phoneLive && (
+            <div className="mt-3">
+              <Button onClick={() => void publishPhone()} disabled={sending} className="min-h-10"><Icon name="live" size={15} />{sending ? "Connecting…" : phoneDropped ? "Reconnect" : "Send phone video"}</Button>
             </div>
           )}
           {phone && phoneLive && <p className="mt-2 text-[12px] text-fg-3">Flip the camera after you end the stream.</p>}

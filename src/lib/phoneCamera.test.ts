@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cameraSupported, phoneHold, preferH264, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopStream, swapPhoneStream, whipConfigured } from "./phoneCamera";
+import { cameraSupported, keepScreenOn, letScreenSleep, phoneHold, preferH264, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopPhoneSession, stopStream, swapPhoneStream, whipConfigured } from "./phoneCamera";
 
 const fakeStream = (tracks: { stop: () => void; kind: string }[] = []) => ({ getTracks: () => tracks }) as unknown as MediaStream;
 
@@ -208,6 +208,18 @@ describe("phone hold", () => {
     expect(phoneHold().stream).toBe(b);
   });
 
+  it("stopPhoneSession ends a dropped publish but keeps the camera for Reconnect", () => {
+    const stop = vi.fn();
+    const tracks = { stop: vi.fn(), kind: "video" };
+    swapPhoneStream(fakeStream([tracks]));
+    setPhoneSession({ stop });
+    stopPhoneSession();
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(tracks.stop).not.toHaveBeenCalled();
+    expect(phoneHold().session).toBeNull();
+    expect(phoneHold().stream).not.toBeNull();
+  });
+
   it("releasing twice is harmless", () => {
     expect(() => { releasePhone(); releasePhone(); }).not.toThrow();
   });
@@ -241,5 +253,47 @@ describe("H.264 for the phone's WHIP publish (MediaMTX does not transcode; Safar
     expect(set).toHaveBeenCalledTimes(1);
     expect(set.mock.calls[0]![0].every((c: { mimeType: string }) => /H264|rtx|red|ulpfec/.test(c.mimeType))).toBe(true);
     expect(audioSet).not.toHaveBeenCalled();
+  });
+});
+
+describe("screen wake lock while the phone sends", () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  function fakes() {
+    const sentinels: { released: boolean; release: () => void }[] = [];
+    const nav = { wakeLock: { request: vi.fn(async () => { const s = { released: false, release() { s.released = true; } }; sentinels.push(s); return s; }) } };
+    const listeners = new Set<() => void>();
+    const doc = { visibilityState: "visible", addEventListener: (_t: string, fn: () => void) => listeners.add(fn), removeEventListener: (_t: string, fn: () => void) => listeners.delete(fn), fire() { for (const fn of [...listeners]) fn(); }, listeners };
+    return { nav, doc, sentinels };
+  }
+
+  it("holds the lock, asks again when the page comes back (the browser drops it when hidden), and releases it on letScreenSleep", async () => {
+    const { nav, doc, sentinels } = fakes();
+    keepScreenOn({ nav, doc });
+    keepScreenOn({ nav, doc }); // idempotent
+    await tick();
+    expect(nav.wakeLock.request).toHaveBeenCalledTimes(1);
+    expect(nav.wakeLock.request).toHaveBeenCalledWith("screen");
+    doc.fire(); // visible, lock still held: nothing to do
+    await tick();
+    expect(nav.wakeLock.request).toHaveBeenCalledTimes(1);
+    sentinels[0]!.released = true; // page hidden: the browser released it
+    doc.visibilityState = "hidden"; doc.fire(); await tick();
+    expect(nav.wakeLock.request).toHaveBeenCalledTimes(1);
+    doc.visibilityState = "visible"; doc.fire(); await tick();
+    expect(nav.wakeLock.request).toHaveBeenCalledTimes(2);
+    letScreenSleep();
+    await tick();
+    expect(sentinels[1]!.released).toBe(true);
+    expect(doc.listeners.size).toBe(0);
+    letScreenSleep(); // harmless twice
+  });
+
+  it("ignores a browser without wake lock or one that refuses", async () => {
+    const { doc } = fakes();
+    expect(() => keepScreenOn({ nav: {}, doc })).not.toThrow();
+    letScreenSleep();
+    keepScreenOn({ nav: { wakeLock: { request: async () => { throw new Error("NotAllowedError"); } } }, doc });
+    await tick();
+    letScreenSleep();
   });
 });

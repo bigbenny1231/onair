@@ -205,10 +205,59 @@ export function setPhoneSession(session: PhoneSession | null): void {
   held.session = session;
 }
 
-/** Ends the publish session and stops the camera. Called only by End (and Stop camera). */
-export function releasePhone(): void {
+/** Ends the publish session only, keeping the camera (a dropped publish, before Reconnect). */
+export function stopPhoneSession(): void {
   const session = held.session;
   held.session = null;
   session?.stop();
+}
+
+/** Ends the publish session and stops the camera. Called only by End (and Stop camera). */
+export function releasePhone(): void {
+  stopPhoneSession();
   swapPhoneStream(null);
+}
+
+/**
+ * Screen wake lock while the phone is sending video (a phone that locks stops its camera). Held here with the session, so leaving the Go live
+ * tab keeps it. The browser drops the lock whenever the page is hidden; it is asked for again when the page is visible. Errors (no support,
+ * low battery, not allowed) are ignored: it is a convenience.
+ */
+interface WakeSentinelLike { released?: boolean; release(): Promise<void> | void }
+export interface WakeDeps {
+  nav?: { wakeLock?: { request(type: "screen"): Promise<WakeSentinelLike> } };
+  doc?: { visibilityState?: string; addEventListener(t: string, fn: () => void): void; removeEventListener(t: string, fn: () => void): void };
+}
+const wake: { want: boolean; pending: boolean; sentinel: WakeSentinelLike | null; onVis: (() => void) | null; doc: WakeDeps["doc"] | undefined } = { want: false, pending: false, sentinel: null, onVis: null, doc: undefined };
+
+const dropSentinel = (s: WakeSentinelLike | null) => { if (s) void Promise.resolve().then(() => s.release()).catch(() => {}); };
+
+export function keepScreenOn(deps: WakeDeps = {}): void {
+  if (wake.want) return;
+  wake.want = true;
+  const nav = deps.nav ?? (globalThis.navigator as WakeDeps["nav"]);
+  const doc = deps.doc ?? (globalThis as { document?: WakeDeps["doc"] }).document;
+  const ask = async () => {
+    if (!wake.want || wake.pending || !nav?.wakeLock?.request || (wake.sentinel && !wake.sentinel.released)) return;
+    wake.pending = true;
+    try {
+      const s = await nav.wakeLock.request("screen");
+      if (wake.want) wake.sentinel = s; else dropSentinel(s);
+    } catch { /* not supported or not allowed now */ }
+    wake.pending = false;
+  };
+  wake.onVis = () => { if (doc?.visibilityState === "visible") void ask(); };
+  wake.doc = doc;
+  doc?.addEventListener?.("visibilitychange", wake.onVis);
+  void ask();
+}
+
+export function letScreenSleep(): void {
+  if (!wake.want) return;
+  wake.want = false;
+  if (wake.onVis) wake.doc?.removeEventListener?.("visibilitychange", wake.onVis);
+  wake.onVis = null;
+  wake.doc = undefined;
+  dropSentinel(wake.sentinel);
+  wake.sentinel = null;
 }
