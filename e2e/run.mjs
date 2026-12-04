@@ -390,17 +390,24 @@ await flow("creator", [
     await hold(B.page, /Hold to go live/, { timeout: 20_000 });
     const said = await waitText(B.page, /Your phone is sending video|Start your encoder to go on air|The phone couldn't start sending video[^\n]*/, { timeout: 90_000, errRe: /proof worker is not reachable[^\n]*/ });
     if (!/sending video/.test(said) || /couldn't/.test(said)) throw new Error(`the phone did not send: ${said}`);
-    const cat = await api("/v1/catalog");
     S.streamId = `me-${HANDLE}`;
-    S.streamAddr = cat.streams.find((x) => x.id === S.streamId)?.play;
-    if (!S.streamAddr) throw new Error(`no stream for @${HANDLE} in the indexer catalog`);
+    // Studio publishes the stream's me- slug as soon as the indexer has the Stream account (it resends every 4 s until then), so it lands
+    // in the catalog a few seconds after the phone starts sending, not at once.
+    const t0 = Date.now();
+    S.streamAddr = await until(`stream ${S.streamId} in the indexer catalog`, async () => {
+      const cat = await api("/v1/catalog");
+      const hit = cat.streams.find((x) => x.id === S.streamId)?.play;
+      if (hit) return hit;
+      throw new Error(`catalog streams: ${cat.streams.map((x) => x.id).join(", ")}`);
+    }, { timeout: 90_000, every: 2000 });
+    S.streamLag = Math.round((Date.now() - t0) / 1000);
     const acct = await rpc("getAccountInfo", [S.streamAddr, { encoding: "base64" }]);
     if (!acct.value) throw new Error(`stream ${S.streamAddr} is not on chain`);
     // the viewers' path carries the phone video republished with AAC audio (MediaMTX's FFmpeg): the playlist's CODECS name mp4a
     const m3u8 = await until("MediaMTX's HLS playlist with H.264 and AAC (CODECS avc1 + mp4a)", async () => { const r = await fetch(`${SERVICES}/hls/${S.streamAddr}/index.m3u8`); if (!r.ok) return false; const t = await r.text(); const codecs = (t.match(/CODECS="([^"]+)"/) ?? [])[1] ?? ""; return /avc1/.test(codecs) && /mp4a/.test(codecs) && t; }, { timeout: 90_000, every: 2000 });
     S.codecs = (m3u8.match(/CODECS="([^"]+)"/) ?? [])[1];
     await waitText(B.page, /Video is arriving/, { timeout: 60_000 }).catch(() => {});
-    return `stream ${S.streamAddr} on chain; HLS playlist up, CODECS ${S.codecs}`;
+    return `stream ${S.streamAddr} on chain, in the catalog ${S.streamLag} s after the phone started sending; HLS playlist up, CODECS ${S.codecs}`;
   }],
   ["a viewer sees the HLS video playing", () => C.page, async () => {
     await go(C.page, `/live/${S.streamId}`);
