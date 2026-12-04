@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>probe2</title><pre id="o">running…</pre>
+<script>
+const acct="AsDaC9fSRNEL59Bp3Bf4kPsr96hr68xX5Xzd5ZLkX2ge";
+const u="https://5-161-243-156.sslip.io/rpc";
+(async()=>{let last="",t0=Date.now(),out="",n=0;
+for(let i=0;i<45;i++){try{const r=await fetch(u,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"getAccountInfo",params:[acct,{encoding:"base64",commitment:"confirmed"}]})});const j=await r.json();const d=j.result?.value?.data?.[0]||JSON.stringify(j.error);if(d!==last){n++;out+=`${((Date.now()-t0)/1000).toFixed(1)}s change #${n} slot ${j.result?.context?.slot}\n`;last=d;}}catch(e){out+=`err ${e}\n`;}
+document.getElementById("o").textContent=out+`\n(t=${((Date.now()-t0)/1000).toFixed(0)}s)`;await new Promise(r=>setTimeout(r,1000));}
+document.getElementById("o").textContent=out+"\nDONE";})();
+</script>
