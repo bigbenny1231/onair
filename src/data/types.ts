@@ -64,7 +64,14 @@ export interface LiveCall {
 }
 
 export interface SegmentMarket {
+  /** `volume`: the liquidity in the pool, SOL-equivalent (the indexer's LiquidityDeposited sum; Play shows it x100 as points). Not traded volume. */
   id: string; streamId: string; question: string; yes: number; volume: number; closesIn: string; kind: "Segment" | "Stream" | "Season";
+  /** When trading stops (unix ms, the chain's end_ts); unset when no source says. */
+  endsAt?: number;
+  /** Trading is over: past its end, resolved, voided or collected. Buys and sells are refused by the program from then on. */
+  ended?: boolean;
+  /** Resolved: the side that won. */
+  outcome?: Side;
   /** Voided (a VOID verdict, or no verdict 2 days after the end): each YES or NO share refunds 0.5 until refundEndsAt (ms). */
   voided?: boolean; refundEndsAt?: number;
 }
@@ -86,6 +93,12 @@ export interface Perp {
   markEverySecs?: number | null;
   /** When the last mark landed (unix ms, PerpMarket.last_mark_ts); unset = unknown. */
   lastMarkAt?: number | null;
+  /** PerpMarket.cut_ts (unix ms): the perp is cut and settles after it; unset = unknown. */
+  cutAt?: number | null;
+  /** When opens stop (unix ms): cut_ts less PerpMarket.close_only_secs; only closes go through from then. Unset = unknown (use cutAt). */
+  closeOnlyAt?: number | null;
+  /** The perp has settled (PerpMarket.settled_at, or the indexer's settle_kind). */
+  settled?: boolean;
 }
 export interface PerpQuote { notional: number; openFee: number; knockOut: number; maxGain: number; maxGainAt: number; borrowPerHour: number; maxLev: number; lev: number }
 

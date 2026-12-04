@@ -11,6 +11,7 @@
  */
 import type { ChatMsg, Unsub } from "../services/contracts";
 import type { BotballTick, ChessTick, CoachCard, Mode, ShowTick, Side } from "../types";
+import { cardLabel, readableTactics } from "../coachText";
 
 export type Channel = "botball" | "engine-room" | "hilo";
 export const CHANNEL_OF: Record<string, Channel> = { botball: "botball", "engine-room": "engine-room", hilo: "hilo" };
@@ -60,10 +61,10 @@ const sq = (s: string) => (8 - Number(s[1])) * 8 + (s.charCodeAt(0) - 97);
 /** Half-moves played in the game so far, from the FEN side to move and full-move number. */
 const pliesOf = (fen: string) => { const p = fen.split(" "); return (Math.max(1, Number(p[5] ?? 1)) - 1) * 2 + (p[1] === "b" ? 1 : 0); };
 
-export const CARD_LABELS: Record<string, string> = { press: "Press", overload_left: "Overload left", overload_right: "Overload right", park_the_bus: "Park the bus", counter: "Counter", long_ball: "Long ball" };
 const COACHES = ["Coach Ember", "Coach Tide"];
+/** The relay's coach picks as cards: the tactic by name, and the coach's reason with any tactic id in it by name too (never "park_the_bus"). */
 export function coachCards(picks: { team: number; card: string; reason: string }[]): CoachCard[] {
-  return picks.map((p) => ({ team: p.team === 0 ? "red" : "blue", coach: COACHES[p.team] ?? "Coach", card: CARD_LABELS[p.card] ?? p.card, reason: p.reason }));
+  return picks.map((p) => ({ team: p.team === 0 ? "red" : "blue", coach: COACHES[p.team] ?? "Coach", card: cardLabel(String(p.card ?? "")), reason: readableTactics(String(p.reason ?? "")) }));
 }
 
 interface Fact { name: string; value: number; unit: string }

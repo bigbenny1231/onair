@@ -28,7 +28,7 @@ export interface CallView {
 export interface RideView { address: string; stream: string; id: number; status: number; surviveSide: number; questionHash: string; index: bigint; totalShares: bigint; balance: bigint; rungCall?: string; rungs: number; riders: number }
 export interface CallPositionView { yes: bigint; no: bigint; claimed: boolean; payout: bigint; disputeClaimed?: boolean }
 export interface RiderView { shares: bigint; stake: bigint; entryIndex: bigint; cashedOut: boolean; payout: bigint; disputeClaimed?: boolean }
-export interface PerpView { address: string; mode: Mode; lastMark: bigint; lastMarkTs: number; borrowBpsHour: number; maxLeverage: number; gainCapK: number; settled: boolean; /** PerpMarket.kind 1: a moment market (gain capped at 2x) */ moment?: boolean }
+export interface PerpView { address: string; mode: Mode; lastMark: bigint; lastMarkTs: number; borrowBpsHour: number; maxLeverage: number; gainCapK: number; settled: boolean; /** PerpMarket.kind 1: a moment market (gain capped at 2x) */ moment?: boolean; /** PerpMarket.cut_ts (unix s) and close_only_secs: opens stop at cut_ts - close_only_secs, everything at the cut */ cutTs?: number; closeOnlySecs?: number }
 export interface PerpPositionView { address: string; market: string; side: "LONG" | "SHORT"; leverage: number; collateral: bigint; notional: bigint; entry: bigint; koYes: bigint; reserve: bigint; openFee: bigint; openedAt: number }
 /** A Show Coin's DBC curve as its config and pool hold it (Q64.64 sqrt prices, base and quote in base units). */
 export interface CoinCurveView {
@@ -127,6 +127,11 @@ export interface ChainPort {
   perpPosition(address: string): Promise<PerpPositionView | undefined>;
   market(link: string): Promise<MarketView | undefined>;
   tokenBalance(owner: string, mint: string): Promise<bigint>;
+  /**
+   * The owner's YES and NO outcome tokens of each market (by MarketLink address; the pm-AMM market's yes_mint / no_mint), base units, in one
+   * multi-account read. A market whose mints could not be read is left out (unknown), so a hiccup never reads as "sold everything".
+   */
+  marketShares?(owner: string, links: string[]): Promise<Record<string, { yes: bigint; no: bigint }>>;
   /** A Show Coin's DBC pool: the quote it holds (what the curve has raised), undefined when the coin or pool is not on chain. */
   /** `dbc`: the pool's curve, fee and current price, present only when its fee is the flat base fee (the quote math is exact for that) */
   /** `curve`: the pool's config curve and current sqrt price whatever its fee mode (price, supply sold and the graduation point come from it). */

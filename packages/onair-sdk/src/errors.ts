@@ -37,6 +37,11 @@ export const ERROR_COPY: Readonly<Record<string, string>> = {
   MarkLagging: "The perp's mark is still catching up with a big move in the pool. Try again in a few seconds.",
   // A fresh perp market: its average mark does not cover its window yet (the program's own words say "poke again later").
   MarkWarmingUp: "This market's price is still settling. Try again in a minute.",
+  // The trading window: a perp turns close-only shortly before its cut and stops at the cut; a market stops trading at its end.
+  CloseOnly: "This perp is close-only now: its market is about to end, so you can close positions but not open new ones.",
+  PastCut: "Trading has stopped on this perp. It settles at the market's result.",
+  MarketExpired: "Trading on this market has ended. It pays out once the result is in.",
+  MarketAlreadyResolved: "This market has its result, so it can no longer be traded.",
   OpenInterestCap: "This side of the perp is full: open positions are capped at a share of the pool's depth. Try a smaller size, or wait for positions to close.",
   // Audit fix set: dispute lock, Studio timing, ride stake, rent reclaim, funded markets, fresh marks, vault marks.
   DisputerBusy: "You already have a dispute open. Wait until it is ruled on before opening another.",

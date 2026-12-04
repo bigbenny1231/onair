@@ -4,6 +4,7 @@ import { Icon } from "@/components/icons";
 import { Button, LiveBadge, Stat } from "@/components/ui";
 import { fmt, money, toUnit, useEarnings, useLiveCall, useOwn, useStudio } from "@/data";
 import { holdersLabel } from "@/components/coins/model";
+import { closesLabel, liquidityLabel } from "@/components/markets/marketLabels";
 import { useUI } from "@/state/ui";
 import { BondSummary, SetupChecklist, bondView, useStreamMarkets } from "./shared";
 
@@ -28,7 +29,7 @@ export function Overview() {
   ];
   const rows = [
     ...(call && st.live ? [{ key: "call", q: call.question, live: true, meta: `30-second call · ${money(toUnit(call.yesPool + call.noPool, mode), mode)} pooled` }] : []),
-    ...markets.map((m) => ({ key: m.id, q: m.question, live: false, meta: `${m.kind} · ${money(toUnit(m.volume, mode), mode)} traded · ${m.closesIn}` })),
+    ...markets.map((m) => ({ key: m.id, q: m.question, live: false, meta: `${m.kind} · ${liquidityLabel(m.volume, mode)} · ${closesLabel(m)}` })),
   ];
   return (
     <div className="space-y-6">
