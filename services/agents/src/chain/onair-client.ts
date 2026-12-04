@@ -52,6 +52,8 @@ export const ADDRESS_LOOKUP_TABLE_PROGRAM = address("AddressLookupTab1e111111111
 export const COMPUTE_BUDGET_PROGRAM = address("ComputeBudget111111111111111111111111111111");
 export const INSTRUCTIONS_SYSVAR = address("Sysvar1nstructions1111111111111111111111111");
 export const NATIVE_MINT = address("So11111111111111111111111111111111111111112");
+/** OnairClient.now(): the pause before its second clock read (the third waits twice this). */
+export const NOW_RETRY_MS = 300;
 
 /** Ids from declare_id! (Anchor.toml); override per deployment with ProgramIds. */
 export const DEFAULT_PROGRAM_IDS: Record<OnairProgram, string> = Object.fromEntries(
@@ -480,8 +482,10 @@ export class OnairClient {
 
   async now(): Promise<number> {
     // A skipped slot, a pruned block or a node without block-time answers with an RPC error: retry once on the next
-    // slot, then fall back to the local clock instead of failing the caller (keeper passes, settlers).
+    // slot, then fall back to the local clock instead of failing the caller (keeper passes, settlers). The tries are spaced
+    // (300 ms, then 600 ms): back to back they land on the same slot, and on a rate-limited RPC they only add to the 429s.
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, NOW_RETRY_MS * attempt));
       try {
         const slot = await this.rpc.getSlot({ commitment: this.commitment }).send();
         const t = await this.rpc.getBlockTime(slot).send();

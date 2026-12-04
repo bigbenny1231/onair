@@ -24,6 +24,8 @@ const keeper = new Keeper({
   closeEveryPasses: num(env.KEEPER_CLOSE_EVERY_PASSES, 15),
   slowEveryPasses: num(env.KEEPER_SLOW_EVERY, 1),
   withdrawBatch: num(env.KEEPER_WITHDRAW_BATCH, 5),
+  // Accounts of each kind read in full per closeouts pass (a rotating cursor over the rest). On a shared public RPC keep it small.
+  closeScan: num(env.KEEPER_CLOSE_SCAN, 200),
   // One poke per perp about this often (a trade needs a landed sample at least every 5 s over the last 15 s).
   pokeEverySecs: Math.max(1, num(env.KEEPER_POKE_MS, 3000) / 1000),
 });

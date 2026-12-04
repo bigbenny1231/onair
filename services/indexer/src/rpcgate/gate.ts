@@ -48,14 +48,15 @@ export interface GateLimits {
   /** open WebSockets per client address */ perIpSockets: number;
   /** subscriptions per WebSocket */ perSocketSubs: number;
   /** calls in one JSON-RPC batch */ maxBatch: number;
-  /** sendTransaction per second for the whole gate (Helius Free allows 1/s per key, shared with the house runner) */ sendRps: number;
+  /** sendTransaction per second to the private RPC for the whole gate (more go to the fallback, see forward) */ sendRps: number;
   /** sendTransaction burst */ sendBurst: number;
 }
 /**
- * Sized for Helius Free (10 requests/s and 1 sendTransaction/s per key, 1M credits a month): the house runner shares the key and uses
- * about 1 request/s while a channel is watched, so the app gets 6/s and one send every 2 s, with short bursts.
+ * Sized for Helius Free (about 10 requests/s per key, 1M credits a month), whose key the house runner and the indexer's coin stats share:
+ * the app gets 4 requests/s. Sends get 3/s with a burst of 15 (a busy room bets at once), and a send over that budget, or one the private
+ * RPC answers 429, goes to the fallback (the public RPC) instead of being refused: the app never retries a refused send.
  */
-export const DEFAULT_LIMITS: GateLimits = { perIpRps: 20, perIpBurst: 80, upstreamRps: 6, upstreamBurst: 20, perIpSockets: 6, perSocketSubs: 50, maxBatch: 10, sendRps: 0.5, sendBurst: 3 };
+export const DEFAULT_LIMITS: GateLimits = { perIpRps: 20, perIpBurst: 80, upstreamRps: 4, upstreamBurst: 20, perIpSockets: 6, perSocketSubs: 50, maxBatch: 10, sendRps: 3, sendBurst: 15 };
 
 const num = (v: string | undefined, d: number, min: number, max: number) => {
   const n = Number(v);
@@ -183,6 +184,53 @@ export class ReadCache {
     }
   }
   get size() { return this.done.size; }
+}
+
+/** The private RPC (or the gate's own budget) said no: HTTP 429, or no token in time. */
+export class Busy extends Error {}
+
+/** Waits at most `maxMs` for one token of a bucket. */
+export async function spend(b: Bucket, maxMs: number, sleep: (ms: number) => Promise<unknown> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<boolean> {
+  for (let waited = 0; !b.take(1); ) {
+    const w = b.waitMs(1);
+    if (waited + w > maxMs) return false;
+    await sleep(w); waited += w;
+  }
+  return true;
+}
+
+export interface ForwardStats { upstream: number; upstream429: number; upstreamFailed: number; fallback: number; fallbackFailed: number; sendFallback: number; refusedBusy: number }
+export interface Forwarder {
+  /** the whole gate's upstream budget, and the sends' own */ up: Bucket; sends: Bucket;
+  /** one call to the private RPC: Busy on HTTP 429, Error on any other failure */ primary: (c: RpcCall) => Promise<Answer>;
+  /** one call to the fallback (the public RPC), when one is set */ fallback?: (c: RpcCall) => Promise<Answer>;
+  stats: ForwardStats;
+  sleep?: (ms: number) => Promise<unknown>;
+}
+
+/**
+ * One call for the app: the private RPC within its shared budget (sends within their own as well). A read the private RPC cannot take
+ * (out of budget, 429, down) goes to the fallback once, when one is set. So does a send: the app's client never retries a refused send, so
+ * a send over the send budget, answered 429, or lost to a failing private RPC is handed to the public RPC rather than refused (one signed
+ * transaction sent twice lands at most once). With a fallback a send waits only briefly for the private RPC's send budget; without one it
+ * waits up to 3 s and is then answered busy.
+ */
+export async function forward(c: RpcCall, f: Forwarder): Promise<Answer> {
+  const isSend = c.method === "sendTransaction";
+  const sendWait = f.fallback ? 250 : 3000;
+  let why: unknown;
+  if ((!isSend || (await spend(f.sends, sendWait, f.sleep))) && (await spend(f.up, isSend ? sendWait : 1500, f.sleep))) {
+    f.stats.upstream++;
+    try { return await f.primary(c); }
+    catch (e) { if (e instanceof Busy) f.stats.upstream429++; else f.stats.upstreamFailed++; why = e; }
+  } else why = new Busy();
+  if (f.fallback) {
+    f.stats.fallback++;
+    if (isSend) f.stats.sendFallback++;
+    try { return await f.fallback(c); } catch (e) { f.stats.fallbackFailed++; why = e; }
+  }
+  if (why instanceof Busy) f.stats.refusedBusy++;
+  throw why;
 }
 
 /** The client address Caddy passes (it overwrites X-Forwarded-For), an IPv6 address reduced to its /64 like Caddy's own key. */

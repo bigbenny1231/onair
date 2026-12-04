@@ -208,6 +208,8 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   echo "KEEPER_POKE_MS=${KEEPER_POKE_MS:-3000}"
   # The keeper's proof scans (disputes, verdicts, panels: getProgramAccounts, 10 credits each on a metered RPC) run every 6th pass (2 min); their deadlines are hours.
   echo "KEEPER_SLOW_EVERY=${KEEPER_SLOW_EVERY:-6}"
+  # A closeouts pass (every 15th keeper pass, 5 min) reads at most this many accounts of each kind, one call each: 200 was a burst on the shared public RPC.
+  echo "KEEPER_CLOSE_SCAN=${KEEPER_CLOSE_SCAN:-40}"
   echo "SETTLER_INTERVAL_MS=${SETTLER_INTERVAL_MS:-5000}"
   echo "OPEN_TIMEOUT_MS=${OPEN_TIMEOUT_MS:-38000}"
   # The house runner's own RPC (its open_call is the one step with a deadline): a private devnet endpoint when HOUSE_RPC_URL is set
