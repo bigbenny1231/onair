@@ -153,10 +153,11 @@ async function phone(b, tag) {
     permissions: ["camera", "microphone"],
   });
   await ctx.addInitScript(([seed]) => {
-    try { localStorage.setItem("onair.onboarded", "1"); localStorage.setItem("onair.play.burner.v1.devnet", seed); sessionStorage.setItem("onair.sting", "1"); } catch { /* storage blocked */ }
+    try { localStorage.setItem("onair.debug", "1"); localStorage.setItem("onair.onboarded", "1"); localStorage.setItem("onair.play.burner.v1.devnet", seed); sessionStorage.setItem("onair.sting", "1"); } catch { /* storage blocked */ }
   }, [b.seedHex]);
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.log(`  [${tag} pageerror] ${e.message.slice(0, 200)}`));
+  page.on("console", (m) => { if (m.text().startsWith("[coins]")) console.log(`  [${tag}] ${m.text().slice(0, 300)}`); });
   page.on("console", (m) => { if (m.type() === "error") console.log(`  [${tag} console] ${m.text().slice(0, 200)}`); });
   page.on("response", (r) => { if (r.status() >= 400) console.log(`  [${tag} http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 160)}`); });
   return { ctx, page, ...b };
@@ -323,10 +324,11 @@ await flow("creator", [
     return `creator ${c.id} bond ${c.bond}${handleOk ? `, handle @${HANDLE} in the indexer` : ` (indexer handle "${c.handle}")`}`;
   }],
   ["the creator's name and handle reach the indexer", () => B.page, async () => {
-    const c = await until(`@${HANDLE} on the creator in the indexer`, async () => { const x = (await api("/v1/creators")).find((y) => y.authority === B.address); return x && String(x.handle ?? "").replace(/^@/, "") === HANDLE && x; }, { timeout: 45_000, every: 3000 })
+    // within about 60 s of the bond (the Studio resends a row the indexer answered 404 to until the account is indexed)
+    const c = await until(`"E2E Creator" @${HANDLE} on the creator in the indexer`, async () => { const x = (await api("/v1/creators")).find((y) => y.authority === B.address); return x && x.name === "E2E Creator" && String(x.handle ?? "").replace(/^@/, "") === HANDLE && x; }, { timeout: 60_000, every: 3000 })
       .catch(async (e) => { const x = (await api("/v1/creators")).find((y) => y.authority === B.address); throw new Error(`${e.message}; the indexer has name "${x?.name}", handle "${x?.handle}" for the creator`); });
     return `indexer: ${c.name} @${HANDLE}`;
-  }, { soft: true }],
+  }],
   ["launch a Show Coin (passes the AI check)", () => B.page, async () => {
     await go(B.page, "/studio/coin");
     const ticker = B.page.locator("input").first();
@@ -364,6 +366,7 @@ await flow("creator", [
     await B.page.getByText("Bonding curve").first().scrollIntoViewIfNeeded();
     const chart = await B.page.locator("section:has-text('Bonding curve') svg, section:has-text('Bonding curve') canvas").count();
     if (!chart) throw new Error("no curve chart drawn");
+    if (!t.includes("E2E Creator")) throw new Error("the coin page does not name the creator \"E2E Creator\"");
     S.holdersBefore = Number(ic.holders);
     return `price ${price} pts/1K (indexer ${ic.price}), ${change} since launch (indexer ${ic.change24h}%), ${holders} holders = indexer, curve drawn`;
   }],
@@ -379,7 +382,7 @@ await flow("creator", [
     await go(A.page, `/coins/${SYM}`);
     await until(`${after.holders} holders on the coin page`, async () => { const x = await bodyText(A.page); const h = (x.match(/HOLDERS\s*\n?\s*([0-9][^\n]*)/i) ?? [])[1]; return h && Number(h.replace(/[^0-9.]/g, "")) === Number(after.holders); }, { timeout: 60_000, every: 2000 });
     return `visitor holds ${bal} $${SYM} (chain); holders ${before} -> ${after.holders} (indexer and page)`;
-  }, { soft: true }],
+  }],
   ["go live from the fake phone camera over WHIP", () => B.page, async () => {
     await go(B.page, "/studio/live");
     await B.page.getByRole("button", { name: /Start camera/ }).first().click({ timeout: 30_000 });
@@ -469,11 +472,18 @@ await flow("markets", [
       pending(`the order button is disabled: ${(t.match(/This side[^\n]*|Too close[^\n]*|No leverage here/) ?? ["(no reason shown)"])[0]}`);
     }
     const t0 = Date.now();
-    await hold(C.page, /Hold to (long|short)/);
-    await waitText(C.page, /(Long|Short) [A-Z0-9-]+ \d+× opened/, { timeout: 60_000, errRe: /OpenInterestCap[^\n]*|Couldn't[^\n]*|insufficient[^\n]*/i });
+    // a fresh perp market refuses opens until its average mark covers its window ("still settling"): try again until it does (a real on-chain open)
+    let tries = 0, opened = "";
+    while (!opened) {
+      tries++;
+      await hold(C.page, /Hold to (long|short)/);
+      opened = await waitText(C.page, /(Long|Short) [A-Z0-9-]+ \d+× opened/, { timeout: 60_000, errRe: /still settling[^\n]*|does not cover its window[^\n]*|OpenInterestCap[^\n]*|Couldn't[^\n]*|insufficient[^\n]*/i })
+        .catch((e) => { if (/still settling|does not cover its window/.test(e.message) && tries < 12) return ""; throw e; });
+      if (!opened) { console.log(`  perp: the market's price is still settling (try ${tries}); again in 20 s`); await sleep(20_000); }
+    }
     const pos = await until("a perp position for the viewer (indexer)", async () => (await wallet(C.address))?.positions?.find((p) => p.kind === "perp"), { timeout: 60_000 });
     await until("a successful onair_perps transaction (chain)", () => landedTx(C.address, PROGRAMS.onair_perps, t0), { timeout: 30_000 });
-    return `perp position ${pos.id} (${pos.side ?? ""}) from ${pts} pts`;
+    return `perp position ${pos.id} (${pos.side ?? ""}) opened on try ${tries}`;
   }],
 ]);
 
