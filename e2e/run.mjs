@@ -233,9 +233,11 @@ await flow("visitor", [
   }],
   ["Portfolio shows the position", () => A.page, async () => {
     await go(A.page, "/portfolio");
-    const want = S.settled?.status === "won" ? /Won|won/ : S.settled?.status === "lost" ? /Lost|lost/ : /Refund|Closed|closed/;
-    const found = await until("the call on the Portfolio page", async () => { const t = await bodyText(A.page); return (/Call #\d+|Botball/.test(t) && want.test(t)) && t; }, { timeout: 45_000, every: 1500 });
-    return `the page lists the ${S.settled?.status} call (${(found.match(/Call #\d+/) ?? ["Botball"])[0]})`;
+    const lbl = S.settled?.label ?? "Call #";
+    // a settled call row: its label, and "+N pts" / "Stake back" (won), "−N pts" (lost) or the stake (refunded)
+    const mark = S.settled?.status === "won" ? /\+[0-9.,]+ pts|Stake back/ : S.settled?.status === "lost" ? /−[0-9.,]+ pts/ : /[0-9.,]+ pts/;
+    await until(`"${lbl}" on the Portfolio page`, async () => { const t = await bodyText(A.page); return t.includes(lbl) && mark.test(t); }, { timeout: 45_000, every: 1500 });
+    return `the page lists ${lbl} (${S.settled?.status})`;
   }],
 ]);
 
@@ -281,37 +283,42 @@ await flow("creator", [
     return `$${SYM} mint ${coin.mint} on chain${screening?.status ? `, screening ${screening.status}` : ""}`;
   }],
   ["coin page shows price, curve, holders and change", () => B.page, async () => {
+    // the indexer's coin-stats loop reads holders, price and the change off the chain (src/coin-stats.ts)
+    const ic = await until(`chain-read holders and change for $${SYM} (indexer)`, async () => {
+      const c = (await api("/v1/coins")).find((x) => x.sym === SYM);
+      return c && typeof c.holders === "number" && c.holdersSource === "chain" && c.change24h !== null && c.change24h !== undefined && c.changeBasis && c;
+    }, { timeout: 90_000, every: 3000 });
+    if (ic.changeBasis !== "since_launch") throw new Error(`a fresh coin's change should be measured since launch, the indexer says "${ic.changeBasis}"`);
     await go(B.page, `/coins/${SYM}`);
     await B.page.getByRole("heading", { name: `$${SYM}` }).first().waitFor({ timeout: 30_000 });
-    const t = await until("a price on the coin page", async () => { const x = await bodyText(B.page); return /PRICE \/ 1K\s*\n?\s*[0-9]/i.test(x) && x; }, { timeout: 45_000, every: 1500 });
+    const t = await until("price, since-launch change and holders on the coin page", async () => {
+      const x = await bodyText(B.page);
+      return /PRICE \/ 1K\s*\n?\s*[0-9]/i.test(x) && /SINCE LAUNCH\s*\n?\s*[+\-−]?[0-9]/i.test(x) && /HOLDERS\s*\n?\s*[0-9]/i.test(x) && x;
+    }, { timeout: 60_000, every: 1500 });
     const price = (t.match(/PRICE \/ 1K\s*\n?\s*([0-9][0-9.,]*)/i) ?? [])[1];
     if (!(Number(String(price).replace(/,/g, "")) > 0)) throw new Error(`price ${price} is not positive`);
+    const change = (t.match(/SINCE LAUNCH\s*\n?\s*([^\n]+)/i) ?? [])[1]?.trim();
+    const holders = (t.match(/HOLDERS\s*\n?\s*([0-9][^\n]*)/i) ?? [])[1]?.trim();
+    if (Number(String(holders).replace(/[^0-9.]/g, "")) !== Number(ic.holders)) throw new Error(`the page shows ${holders} holders, the indexer (chain) ${ic.holders}`);
     await B.page.getByText("Bonding curve").first().scrollIntoViewIfNeeded();
     const chart = await B.page.locator("section:has-text('Bonding curve') svg, section:has-text('Bonding curve') canvas").count();
     if (!chart) throw new Error("no curve chart drawn");
-    const holders = (t.match(/HOLDERS\s*\n?\s*([^\n]+)/i) ?? [])[1]?.trim();
-    const change = (t.match(/24H\s*\n?\s*([^\n]+)/i) ?? [])[1]?.trim();
-    const since = /since launch/i.test(t);
-    const missing = [!holders || holders === "—" ? "holders" : "", !change || change === "—" ? "24h change" : "", !since ? "since-launch figure" : ""].filter(Boolean);
-    // TODO(e2e): holders, 24h change and a since-launch figure are being reworked on another branch; assert them once that lands.
-    if (missing.length) pending(`price ${price} pts/1K and the curve are shown; ${missing.join(", ")} not shown yet (another builder is changing coin holders / 24h change)`);
-    return `price ${price} pts/1K, curve drawn, holders ${holders}, 24h ${change}`;
+    S.holdersBefore = Number(ic.holders);
+    return `price ${price} pts/1K (indexer ${ic.price}), ${change} since launch (indexer ${ic.change24h}%), ${holders} holders = indexer, curve drawn`;
   }],
   ["buy the coin from a second burner; holders change", () => A.page, async () => {
-    const before = (await api("/v1/coins")).find((x) => x.sym === SYM);
+    const before = S.holdersBefore ?? Number((await api("/v1/coins")).find((x) => x.sym === SYM)?.holders ?? 0);
     await go(A.page, `/coins/${SYM}`);
+    // a small custom amount, well inside what the visitor has left after its call
+    await A.page.getByRole("button", { name: /^Custom/ }).first().click({ timeout: 45_000 });
+    await A.page.getByLabel("Amount in points").first().fill("100");
     await hold(A.page, /Hold to buy/, { timeout: 45_000 });
     await waitText(A.page, new RegExp(`Bought [^\\n]*\\$${SYM}|You're a \\$${SYM}`), { timeout: 90_000, errRe: /Couldn't buy[^\n]*|Not enough points/ });
     const bal = await until(`$${SYM} in the visitor's token account (chain)`, async () => { const b = await tokenBalance(A.address, S.coin.mint); return b > 0 && b; }, { timeout: 60_000 });
-    let holders = "";
-    try {
-      const after = await until("the holder count to change (indexer)", async () => { const c = (await api("/v1/coins")).find((x) => x.sym === SYM); return c && Number(c.holders) > Number(before?.holders ?? 0) && c; }, { timeout: 60_000, every: 3000 });
-      holders = `holders ${before?.holders ?? 0} -> ${after.holders}`;
-    } catch {
-      // TODO(e2e): coin holders come from another builder's in-flight change; assert the count once it lands.
-      pending(`bought ${bal} $${SYM} (chain); the holder count did not change in the indexer (${before?.holders ?? "?"}): coin holders are being reworked on another branch`);
-    }
-    return `visitor holds ${bal} $${SYM} (chain), ${holders}`;
+    const after = await until("the holder count to go up (indexer, read off the chain)", async () => { const c = (await api("/v1/coins")).find((x) => x.sym === SYM); return c && Number(c.holders) > before && c; }, { timeout: 120_000, every: 3000 });
+    await go(A.page, `/coins/${SYM}`);
+    await until(`${after.holders} holders on the coin page`, async () => { const x = await bodyText(A.page); const h = (x.match(/HOLDERS\s*\n?\s*([0-9][^\n]*)/i) ?? [])[1]; return h && Number(h.replace(/[^0-9.]/g, "")) === Number(after.holders); }, { timeout: 60_000, every: 2000 });
+    return `visitor holds ${bal} $${SYM} (chain); holders ${before} -> ${after.holders} (indexer and page)`;
   }],
   ["go live from the fake phone camera over WHIP", () => B.page, async () => {
     await go(B.page, "/studio/live");

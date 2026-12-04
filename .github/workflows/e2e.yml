@@ -44,8 +44,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.18.0
-      - name: Cache the SBF toolchain and the program build
-        uses: actions/cache@v4
+      - name: Restore the SBF toolchain and the program build
+        uses: actions/cache/restore@v4
         with:
           path: |
             ${{ runner.temp }}/cbs
@@ -126,6 +126,17 @@ jobs:
           tail -30 "$RUNNER_TEMP/build-programs.log"
           [ "$(cat "$RUNNER_TEMP/build-programs.rc" 2>/dev/null)" = 0 ] || { echo "::error::the program build failed (log above)"; exit 1; }
           ls -l target/deploy/*.so
+      - name: Save the SBF toolchain and the program build
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/cbs
+            ~/.cache/solana
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: e2e-sbf-4.6.0-v1.58-${{ hashFiles('Cargo.lock', 'programs/**', 'crates/**') }}
+        continue-on-error: true
       - name: Start a local validator with devnet's programs and feature set, reachable from the containers
         run: |
           set -euo pipefail
@@ -134,16 +145,24 @@ jobs:
           args=""
           for p in $PROGRAMS; do args="$args --upgradeable-program $(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json) $RUNNER_TEMP/so/$p.so $admin"; done
           # shellcheck disable=SC2086
-          nohup "$S/solana-test-validator" --reset --quiet --ledger "$RUNNER_TEMP/ledger" --bind-address 0.0.0.0 --rpc-port 8899 --mint "$admin" \
+          nohup "$S/solana-test-validator" --reset --ledger "$RUNNER_TEMP/ledger" --rpc-port 8899 --mint "$admin" \
             --url "$RPC" --clone-feature-set --bpf-program "$DBC" "$RUNNER_TEMP/so/dynamic_bonding_curve.so" $PARTNERS $args > "$RUNNER_TEMP/validator.log" 2>&1 &
           for i in $(seq 1 90); do
             h=$(curl -s -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getBlockHeight"}' http://127.0.0.1:8899 | jq -r '.result // 0' 2>/dev/null || echo 0)
             [ "${h:-0}" -gt 2 ] && { echo "validator up at block $h"; break; }
             sleep 2
           done
-          [ "${h:-0}" -gt 2 ] || { tail -50 "$RUNNER_TEMP/validator.log"; echo "::error::local validator did not start"; exit 1; }
+          [ "${h:-0}" -gt 2 ] || { tail -50 "$RUNNER_TEMP/validator.log"; tail -50 "$RUNNER_TEMP/ledger/validator.log" 2>/dev/null; echo "::error::local validator did not start"; exit 1; }
           HOSTIP=$(hostname -I | awk '{print $1}')
           echo "HOSTIP=$HOSTIP" >> "$GITHUB_ENV"
+          # The validator's RPC (8899) and websocket (8900) listen on loopback: forward them on the runner's own address for the containers.
+          if ! curl -sf -o /dev/null -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' "http://$HOSTIP:8899"; then
+            nohup node -e '
+              const net = require("net"); const host = process.argv[1];
+              for (const port of [8899, 8900]) net.createServer((c) => { const u = net.connect(port, "127.0.0.1"); c.pipe(u).pipe(c); c.on("error", () => u.destroy()); u.on("error", () => c.destroy()); }).listen(port, host);
+            ' "$HOSTIP" > "$RUNNER_TEMP/forward.log" 2>&1 &
+            sleep 1
+          fi
           curl -sf -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' "http://$HOSTIP:8899" && echo " (reachable on $HOSTIP)"
       - name: Upgrade our programs on it with devnet-deploy's own script (the branch's SBPF v3 builds)
         run: |
@@ -200,18 +219,19 @@ jobs:
             HOUSE_IDLE_PAUSE_MS=0 FEEDER_ENABLED=false \
             KEEPER_INTERVAL_MS=3000 KEEPER_POKE_MS=5000 KEEPER_SLOW_EVERY=1 SETTLER_INTERVAL_MS=2000 \
             bash /opt/onair/app.new/deploy/indexer/remote-setup.sh | tee "$RUNNER_TEMP/remote-setup.log"
-      - name: Test-only settings on the box (AI gateway dry run, MediaMTX announces loopback, the RPC gate stays on the local validator)
+      - name: Test-only settings on the box (AI gateway dry run, MediaMTX announces this machine, the RPC gate stays on the local validator)
         working-directory: /opt/onair/app/deploy
         run: |
           set -euo pipefail
           # GATEWAY_DRY_RUN=true: the gateway's own deterministic stub provider (services/ai-gateway/src/providers/stub.ts). The gateway refuses a dry
-          # run while an API key is set, so the placeholder key is removed. MEDIAMTX_PUBLIC_HOST=127.0.0.1: the browser runs on this machine.
-          sudo sed -i -e 's/^ANTHROPIC_API_KEY=.*/ANTHROPIC_API_KEY=/' -e 's/^MEDIAMTX_PUBLIC_HOST=.*/MEDIAMTX_PUBLIC_HOST=127.0.0.1/' \
+          # run while an API key is set, so the placeholder key is removed. MEDIAMTX_PUBLIC_HOST: the browser runs on this machine (its own address, then loopback).
+          sudo sed -i -e 's/^ANTHROPIC_API_KEY=.*/ANTHROPIC_API_KEY=/' -e "s/^MEDIAMTX_PUBLIC_HOST=.*/MEDIAMTX_PUBLIC_HOST=$HOSTIP,127.0.0.1/" \
             -e "s#^RPCGATE_FALLBACK=.*#RPCGATE_FALLBACK=http://$HOSTIP:8899#" .env
+          # The indexer reads coin holders and prices every 5 s (default 60 s) so a buy shows within the test's wait.
           # The three test browsers share one address at the RPC gate: give it room (its defaults are sized for the box's metered RPC).
-          printf 'GATEWAY_DRY_RUN=true\nRPCGATE_PER_IP_RPS=100\nRPCGATE_UPSTREAM_RPS=200\nRPCGATE_SEND_RPS=5\n' | sudo tee -a .env >/dev/null
+          printf 'GATEWAY_DRY_RUN=true\nRPCGATE_PER_IP_RPS=100\nRPCGATE_UPSTREAM_RPS=200\nRPCGATE_SEND_RPS=5\nINDEXER_COIN_STATS_MS=5000\nINDEXER_COIN_SAMPLE_SECS=30\n' | sudo tee -a .env >/dev/null
           dc() { sudo $DC "$@"; }
-          dc up -d --force-recreate --no-deps ai-gateway mediamtx rpcgate
+          dc up -d --force-recreate --no-deps ai-gateway mediamtx rpcgate indexer
           for i in $(seq 1 30); do [ "$(sudo docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q ai-gateway)")" = healthy ] && break; sleep 3; done
           # the house runner reads the gateway's fingerprint at start, and the agents talk to it: restart both on the dry-run gateway
           dc up -d --force-recreate --no-deps house-runner agents
