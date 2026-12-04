@@ -308,7 +308,12 @@ export function createSolanaServices(d: SolanaDeps): Services {
       if ((claimTries.get(call) ?? 0) >= 3 && dueWins.has(call) && !said.has(call)) { said.add(call); d.notify?.({ title: "A payout is waiting", body: "Open Portfolio and tap Claim to collect it.", tone: "tally" }); }
     } finally { claiming.delete(call); }
   }
-  port.onOwner(() => { void quiet(refreshWallet()); });
+  port.onOwner(() => {
+    void quiet(refreshWallet());
+    // A wallet that connects after the coin views loaded (a reload reconnects late): read what it holds of each coin now, not at the next list poll.
+    held.clear();
+    void ready.then(() => { const md = mode.get(); for (const e of catalog.coins) if (e[md]) void quiet(refreshHeld(e.sym, md)); });
+  });
   // Slow and only while the page is visible: the public RPC is shared by every phone, and account subscriptions push the changes that matter.
   const walletPoll = setInterval(() => { if (port.owner() && !(typeof document !== "undefined" && document.hidden)) void quiet(refreshWallet()); }, pollMs * 6);
   void walletPoll;
@@ -568,7 +573,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
   const markOf = (sym: string) => marks.get(sym) ?? 50;
 
   // ---------------------------------------------------------------- coins
-  const held = new Map<string, number>();
+  const held = new Map<string, bigint>();
   const coinMint = (sym: string, md: Mode) => addrOf(catalog.coins, "sym", sym, md);
   /**
    * Every figure read off a coin's pool is kept per symbol AND mode (`${sym}:${mode}`): Play and Real are different pools, so a figure read in one
@@ -667,12 +672,20 @@ export function createSolanaServices(d: SolanaDeps): Services {
   }
   // A mode switch: every coin view re-renders and reads the new mode's figures (unknown until that pool is read, never the other mode's).
   mode.subscribe(() => bumpCatalog());
+  /**
+   * The wallet's tokens of a coin, read off its token account. Kept in base units and divided by the coin's decimals when shown (the pool's
+   * config states them, and may be read after the balance). A change re-renders every coin view: the coin page, its sell box and the
+   * list's "You" column read it from here (before, a balance read on reload reached no view, so a holder read "Not a holder yet").
+   */
+  const heldOf = (sym: string, md: Mode) => { const b = held.get(`${sym}:${md}`); return b === undefined ? 0 : Number(b) / 10 ** coinDecimals(sym, md); };
   async function refreshHeld(sym: string, md: Mode) {
     const owner = port.owner(); const mint = coinMint(sym, md);
     if (!owner || !mint) return 0;
-    const n = Number(await port.tokenBalance(owner, mint)) / 10 ** coinDecimals(sym, md);
-    held.set(`${sym}:${md}`, n);
-    return n;
+    const base = await port.tokenBalance(owner, mint);
+    if (port.owner() !== owner) return heldOf(sym, md); // the wallet changed while reading
+    const k = `${sym}:${md}`;
+    if (held.get(k) !== base) { held.set(k, base); if (mode.get() === md) bumpCatalog(); }
+    return heldOf(sym, md);
   }
 
   // ---- holder votes and creator funds (P6-02 / P6-03): read from onair_coins, text from the question stores
@@ -1314,7 +1327,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       // Estimates on the pool's supply (the pool follows this curve); the swap itself carries a slippage floor from a program-side simulation.
       quote: (sym, s) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && s > 0) noteQuote({ kind: "coinBuy", mint, amount: toBase(md, toUnit(s, md)), mode: md }); return coinQuote(sym, s); },
       sellQuote: (sym, t) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && t > 0) noteQuote({ kind: "coinSell", mint, amount: BigInt(Math.floor(t * 10 ** coinDecimals(sym, md))), mode: md }); return coinSellQuote(sym, t); },
-      held: (sym, md) => held.get(`${sym}:${md}`) ?? 0,
+      held: (sym, md) => heldOf(sym, md),
       async castVote({ sym, voteId, option, mode: md }) {
         await ready;
         const mint = coinMint(sym, md);

@@ -2,9 +2,10 @@
  * Live devnet findings (round 3): a market's lifecycle on screen, market positions after a reload, a perp's trading window and a coin
  * holder's balance on the coin page. Each runs the Solana services on a fake port and indexer.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { services as mock } from "../mock";
 import type { Mode } from "../types";
+import { catalogVersion } from "../dynamic";
 import { Indexer, type Catalog } from "./indexer";
 import type { ChainPort, MarketView } from "./port";
 import { createSolanaServices } from "./services";
@@ -102,3 +103,17 @@ describe("a perp's trading window", () => {
   });
 });
 
+describe("a coin holder on the coin page", () => {
+  it("the wallet's token balance reaches the coin views (and tells them to re-render) once read", async () => {
+    vi.useRealTimers();
+    // 6.44M tokens at the default 6 decimals
+    const { api, connect } = build({ coinBase: () => 6_440_000_000_000n });
+    await settle();
+    expect(api.coins.held("ZED", "play")).toBe(0); // no wallet yet
+    const v0 = catalogVersion();
+    connect();
+    await settle();
+    expect(api.coins.held("ZED", "play")).toBe(6_440_000);
+    expect(catalogVersion()).toBeGreaterThan(v0);
+  });
+});
