@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><title>probe3</title><pre id="o">running…</pre>
+<script>
+const PUB="https://api.devnet.solana.com";
+const A={keeper:"85eD2wQyX5gJwrbukDS6MssHzhdxk4TkFvZeq5WkydNS",perp:"AsDaC9fSRNEL59Bp3Bf4kPsr96hr68xX5Xzd5ZLkX2ge"};
+const rpc=async(m,p)=>{const r=await fetch(PUB,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:m,params:p})});const j=await r.json();if(j.error)throw new Error(JSON.stringify(j.error));return j.result};
+(async()=>{const out=[];const now=Date.now()/1000;
+for(const[k,a]of Object.entries(A)){try{const s=await rpc("getSignaturesForAddress",[a,{limit:300}]);
+const by={};for(const x of s){if(!x.blockTime||now-x.blockTime>600)continue;const m=new Date(x.blockTime*1000).toISOString().slice(11,16);by[m]=by[m]||{ok:0,err:0,errs:{}};if(x.err){by[m].err++;const e=JSON.stringify(x.err);by[m].errs[e]=(by[m].errs[e]||0)+1}else by[m].ok++;}
+out.push(k+" "+JSON.stringify(by,null,0));
+const ts=s.filter(x=>!x.err&&now-x.blockTime<180).map(x=>x.blockTime).sort();const gaps=ts.slice(1).map((t,i)=>t-ts[i]);out.push(k+" last3min ok gaps: "+gaps.join(","));
+const e1=s.find(x=>x.err);if(e1){const t=await rpc("getTransaction",[e1.signature,{maxSupportedTransactionVersion:0}]);out.push(k+" lastErr logs: "+JSON.stringify((t&&t.meta&&t.meta.logMessages||[]).slice(-6)));}
+}catch(e){out.push(k+" "+e)}await new Promise(r=>setTimeout(r,800));}
+out.push("DONE");document.getElementById("o").textContent=out.join("\n\n");})();
+</script>
