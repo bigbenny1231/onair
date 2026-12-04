@@ -466,16 +466,25 @@ jobs:
           NODE_TLS_REJECT_UNAUTHORIZED=0 HLS_BASE="https://localhost/hls/$ADDR" HLS_WAIT_S=20 node $MEDIA/hls-check.mjs > /dev/null 2>&1 || { echo "FAIL: no HLS before the worker stop"; exit 1; }
           $DC stop proof-worker
           [ "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/proof/healthz)" = 502 ] || { echo "FAIL: the proof worker still answers"; exit 1; }
+          # Progress is the index of the newest segment (EXT-X-MEDIA-SEQUENCE + the segments listed), not EXT-X-MEDIA-SEQUENCE alone: that is
+          # the first segment of the sliding window, which stays 0 until the muxer holds hlsSegmentCount (7) segments of 2 s, about 16 s after
+          # it starts, longer than this whole loop when the worker stops quickly. The stream itself never stalled when it read 0 0 0 0.
+          newest() {
+            local m
+            m=$(curl -sk "https://localhost/hls/$ADDR/index.m3u8" | grep -v '^#' | grep . | sed -n 1p)
+            curl -sk "https://localhost/hls/$ADDR/$m" | awk -F: '/^#EXT-X-MEDIA-SEQUENCE:/ {s = $2} /^#EXTINF/ {n++} END {print s + n}'
+          }
           seqs=""
           for i in 1 2 3 4; do
             NODE_TLS_REJECT_UNAUTHORIZED=0 HLS_BASE="https://localhost/hls/$ADDR" HLS_WAIT_S=1 ORIGIN="$CORS" EXPECT_CACHE="public, max-age=1" EXPECT_ACAO="$CORS" \
               node $MEDIA/hls-check.mjs > "$RUNNER_TEMP/hls-$i.txt" 2>&1 || { cat "$RUNNER_TEMP/hls-$i.txt"; echo "FAIL: HLS stopped playing with the proof worker down"; exit 1; }
             curl -sk -D - -o /dev/null "https://localhost/hls/$ADDR/index.m3u8" | grep -i '^www-authenticate' && { echo "FAIL: a viewer would be asked to log in"; exit 1; }
-            seqs="$seqs $(grep -o 'EXT-X-MEDIA-SEQUENCE:[0-9]*' "$RUNNER_TEMP/hls-$i.txt" | head -1 | cut -d: -f2)"
+            seqs="$seqs $(newest)"
             sleep 3
           done
-          echo "media sequence while the worker was down:$seqs"
-          set -- $seqs; [ "$4" -gt "$1" ] || { echo "FAIL: the playlist did not advance"; exit 1; }
+          echo "newest segment while the worker was down:$seqs"
+          # 4 reads about 4 s apart: at 2 s a segment, the newest segment moves by several
+          set -- $seqs; [ "$1" -ge 1 ] && [ "$4" -ge $(( $1 + 2 )) ] || { echo "FAIL: the playlist did not advance"; exit 1; }
           $DC start proof-worker
           for _ in $(seq 1 60); do curl -skf -o /dev/null https://localhost/proof/healthz && break; sleep 1; done
           sleep 3
