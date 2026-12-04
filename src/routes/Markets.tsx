@@ -14,6 +14,7 @@ import { NotFound } from "@/components/layout/NotFound";
 import type { Perp } from "@/data/types";
 import { PerpCard } from "@/components/markets/PerpCard";
 import { RefundButton, refundNote } from "@/components/markets/RefundButton";
+import { closesLabel, marketEnded } from "@/components/markets/marketLabels";
 import { markAvgLabel, markFeedLabel } from "@/components/markets/markLabels";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
@@ -22,7 +23,7 @@ import { tokens } from "@/design/tokens";
 export default function Markets() {
   const [tab, setTab] = useState<"perps" | "all">("perps");
   const mode = useUI((s) => s.mode);
-  // Mock: the sample lists. On chain: only what the indexer catalogs, with live marks, odds and volume.
+  // Mock: the sample lists. On chain: only what the indexer catalogs, with live marks, odds and liquidity.
   const perpList = useApiList(`perps:${mode}`, () => api.perps.list(), perps);
   const marketList = useApiList(`markets:${mode}`, () => api.markets.list(), segmentMarkets);
   const empty = (what: "perps" | "markets") => { const l = what === "perps" ? perpList : marketList; return <div data-empty={what} className="grid place-items-center px-5 py-12 text-center text-[13.5px] text-fg-3">{l.loading ? "Loading…" : l.error ? "Couldn't load, retrying…" : what === "perps" ? "No perps open yet." : "No markets open yet."}</div>; };
@@ -35,14 +36,14 @@ export default function Markets() {
         perpList.items.length ? <div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{perpList.items.map((p) => <PerpCard key={p.sym} p={p} />)}</div> : <div className="surface mt-8 rounded-[22px]">{empty("perps")}</div>
       ) : (
         <div className="surface mt-8 overflow-hidden rounded-[22px]">
-          <div className="hidden grid-cols-[1fr_140px_120px_200px] gap-4 border-b border-line-1 px-5 py-3 text-micro uppercase text-fg-3 md:grid"><span>Market</span><span>Chance</span><span>Volume</span><span /></div>
+          <div className="hidden grid-cols-[1fr_140px_120px_200px] gap-4 border-b border-line-1 px-5 py-3 text-micro uppercase text-fg-3 md:grid"><span>Market</span><span>Chance</span><span>Liquidity</span><span /></div>
           {!rows.length && empty("markets")}
           {rows.map(({ m, s }) => { return (
             <div key={m.id} data-market={m.id} className="grid gap-3 border-b border-line-1 px-5 py-4 last:border-0 md:grid-cols-[1fr_140px_120px_200px] md:items-center md:gap-4">
-              <Link to={`/live/${s.id}`} className="flex min-w-0 items-center gap-3"><span className="relative h-10 w-16 shrink-0 overflow-hidden rounded-[8px]"><img src={s.poster} alt="" className="h-full w-full object-cover" /></span><span className="min-w-0"><span className="line-clamp-2 block text-[14.5px] font-semibold leading-snug">{m.question}</span><span className="block truncate text-[12px] text-fg-3">{s.title} · {m.kind} · {m.voided ? refundNote(m) : `closes in ${m.closesIn}`}</span></span></Link>
+              <Link to={`/live/${s.id}`} className="flex min-w-0 items-center gap-3"><span className="relative h-10 w-16 shrink-0 overflow-hidden rounded-[8px]"><img src={s.poster} alt="" className="h-full w-full object-cover" /></span><span className="min-w-0"><span className="line-clamp-2 block text-[14.5px] font-semibold leading-snug">{m.question}</span><span className="block truncate text-[12px] text-fg-3">{s.title} · {m.kind} · {m.voided ? refundNote(m) : closesLabel(m)}</span></span></Link>
               <div className="flex items-center gap-2"><Bar value={m.yes} color="#23e5a1" className="w-16" /><span className="num text-[13px]">{m.voided ? "Void" : `${m.yes}%`}</span></div>
-              <span className="num hidden text-[13px] text-fg-2 md:block">{compact(m.volume)}</span>
-              {m.voided ? <RefundButton m={m} onDone={marketList.reload} /> : <div className="grid grid-cols-2 gap-2"><Link to={`/live/${s.id}`} className="num grid h-9 place-items-center rounded-[10px] bg-yes-soft text-[13px] font-semibold text-yes">Yes {m.yes}¢</Link><Link to={`/live/${s.id}`} className="num grid h-9 place-items-center rounded-[10px] bg-no-soft text-[13px] font-semibold text-no">No {100 - m.yes}¢</Link></div>}
+              <span className="num hidden text-[13px] text-fg-2 md:block">{money(toUnit(m.volume, mode), mode)}</span>
+              {m.voided ? <RefundButton m={m} onDone={marketList.reload} /> : marketEnded(m) ? <div data-trade-note className="grid h-9 place-items-center rounded-[10px] bg-white/[.04] px-2 text-center text-[12px] font-semibold text-fg-3">{m.outcome ? `${m.outcome} won` : "Trading ended · result pending"}</div> : <div className="grid grid-cols-2 gap-2"><Link to={`/live/${s.id}`} className="num grid h-9 place-items-center rounded-[10px] bg-yes-soft text-[13px] font-semibold text-yes">Yes {m.yes}¢</Link><Link to={`/live/${s.id}`} className="num grid h-9 place-items-center rounded-[10px] bg-no-soft text-[13px] font-semibold text-no">No {100 - m.yes}¢</Link></div>}
             </div>); })}
         </div>
       )}

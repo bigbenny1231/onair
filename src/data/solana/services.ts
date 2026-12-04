@@ -481,7 +481,11 @@ export function createSolanaServices(d: SolanaDeps): Services {
     // is stored and a quote says 0 shares rather than a fill on made-up 1 SOL reserves. A state read earlier in this mode stays.
     if (mv) marketState.set(m.id, { link, mode: md, yesR, noR, yes, l0: mv.lZero ? fixedToSol(md, mv.lZero) : undefined, secsLeft });
     else if (marketState.get(m.id)?.mode !== md) marketState.delete(m.id);
-    return { ...m, yes: Math.round(yes), volume: ix ? ix.volume : 0, ...(voided ? { voided: true, refundEndsAt: (Math.max(mv!.endTs, mv!.voidAt) + VOID_REFUND_SECS) * 1000 } : {}) };
+    // Trading stops at end_ts, and for good once the market is resolved, voided or collected (the program refuses a swap then: the dry run fails).
+    const outcome = mv && (mv.resolved || mv.status !== MARKET_STATUS.OPEN) ? sideOf(mv.outcome) : undefined;
+    const ended = mv ? mv.status !== MARKET_STATUS.OPEN || mv.resolved || (mv.endTs > 0 && secsLeft <= 0) : !!ix?.resolved || ix?.closesIn === "closed";
+    const life = { ...(mv && mv.endTs > 0 ? { endsAt: mv.endTs * 1000 } : {}), ...(ended ? { ended: true } : {}), ...(outcome && !voided ? { outcome } : {}) };
+    return { ...m, ...life, yes: Math.round(yes), volume: ix ? ix.volume : 0, ...(voided ? { voided: true, refundEndsAt: (Math.max(mv!.endTs, mv!.voidAt) + VOID_REFUND_SECS) * 1000 } : {}) };
   }
 
   // ---------------------------------------------------------------- perps

@@ -64,7 +64,14 @@ export interface LiveCall {
 }
 
 export interface SegmentMarket {
+  /** `volume`: the liquidity in the pool, SOL-equivalent (the indexer's LiquidityDeposited sum; Play shows it x100 as points). Not traded volume. */
   id: string; streamId: string; question: string; yes: number; volume: number; closesIn: string; kind: "Segment" | "Stream" | "Season";
+  /** When trading stops (unix ms, the chain's end_ts); unset when no source says. */
+  endsAt?: number;
+  /** Trading is over: past its end, resolved, voided or collected. Buys and sells are refused by the program from then on. */
+  ended?: boolean;
+  /** Resolved: the side that won. */
+  outcome?: Side;
   /** Voided (a VOID verdict, or no verdict 2 days after the end): each YES or NO share refunds 0.5 until refundEndsAt (ms). */
   voided?: boolean; refundEndsAt?: number;
 }

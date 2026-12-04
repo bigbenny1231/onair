@@ -9,6 +9,7 @@ import { StreamVideo } from "@/components/media/StreamVideo";
 import { StreamTile } from "@/components/stream/StreamTile";
 import { CallCard } from "@/components/stream/CallCard";
 import { PerpCard } from "@/components/markets/PerpCard";
+import { closesLabel, liquidityLabel } from "@/components/markets/marketLabels";
 import { Button, Glow, LiveBadge, Segmented, Sparkline } from "@/components/ui";
 import { Ticker } from "@/components/ui/Ticker";
 import { CountdownRing, OnAirBug, SplitBar } from "@/components/broadcast";
@@ -183,7 +184,7 @@ function ClosingSoon() {
 
 /* ================= 02 TRENDING ================= */
 function Trending() {
-  // Demo: the fixtures. On chain: what the indexer catalogs, with live marks and volume (an empty state when there is none).
+  // Demo: the fixtures. On chain: what the indexer catalogs, with live marks and liquidity (an empty state when there is none).
   const mode = useUI((s) => s.mode);
   const perpL = useApiList(`perps:${mode}`, () => api.perps.list(), perps).items;
   const marketL = useApiList(`markets:${mode}`, () => api.markets.list(), segmentMarkets).items;
@@ -195,15 +196,15 @@ function Trending() {
       <div className="mt-8 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
         {lead ? <LeadMarket p={lead} /> : <div className="surface grid min-h-[340px] place-items-center rounded-[24px] px-6 text-center text-[13.5px] text-fg-3">No odds perps on chain in this mode yet.</div>}
         <div className="surface overflow-hidden rounded-[24px]">
-          <div className="flex items-center justify-between border-b border-line-1 px-5 py-3.5 text-micro uppercase text-fg-3"><span>Market</span><span className="hidden sm:block">Chance · 24h volume</span></div>
+          <div className="flex items-center justify-between border-b border-line-1 px-5 py-3.5 text-micro uppercase text-fg-3"><span>Market</span><span className="hidden sm:block">Chance · liquidity</span></div>
           {!rows.length && <div className="px-5 py-10 text-center text-[13.5px] text-fg-3">No markets on chain in this mode yet.</div>}
           <ol>{rows.map((m, i) => { const s = streams.find((x) => x.id === m.streamId); return (
             <li key={m.id}>
               <Link to={s ? `/live/${s.id}` : "/markets"} className="group grid grid-cols-[22px_44px_minmax(0,1fr)_auto] items-center gap-3 border-b border-line-1 px-5 py-3.5 transition-colors last:border-0 hover:bg-white/[.03] focus-visible:bg-white/[.04] focus-visible:outline-none">
                 <span className="num text-[13px] text-fg-4">{i + 1}</span>
                 <span className="relative h-11 w-11 overflow-hidden rounded-[10px] ring-1 ring-white/10">{s && <img src={s.poster} alt="" loading="lazy" className="h-full w-full object-cover" />}</span>
-                <span className="min-w-0"><span className="line-clamp-2 block text-[14.5px] font-semibold leading-snug tracking-[-0.01em] group-hover:text-white">{m.question}</span><span className="mt-0.5 flex items-center gap-1.5 text-[12px] text-fg-3"><span className="rounded-[5px] bg-white/[.06] px-1.5 py-px text-[10.5px] font-semibold text-fg-2">{m.kind}</span>closes {m.closesIn}</span></span>
-                <span className="text-right"><span className="num block text-[19px] font-semibold tracking-[-0.03em]"><Ticker value={m.yes} format={(v) => `${v}%`} /></span><span className="num block text-[11.5px] text-fg-3">{compact(m.volume)} pts</span></span>
+                <span className="min-w-0"><span className="line-clamp-2 block text-[14.5px] font-semibold leading-snug tracking-[-0.01em] group-hover:text-white">{m.question}</span><span className="mt-0.5 flex items-center gap-1.5 text-[12px] text-fg-3"><span className="rounded-[5px] bg-white/[.06] px-1.5 py-px text-[10.5px] font-semibold text-fg-2">{m.kind}</span>{closesLabel(m)}</span></span>
+                <span className="text-right"><span className="num block text-[19px] font-semibold tracking-[-0.03em]"><Ticker value={m.yes} format={(v) => `${v}%`} /></span><span className="num block text-[11.5px] text-fg-3">{liquidityLabel(m.volume, mode)}</span></span>
               </Link>
             </li>); })}</ol>
         </div>

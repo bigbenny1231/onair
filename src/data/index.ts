@@ -9,6 +9,7 @@ import type { Services, StudioState } from "./services/contracts";
 import { chatLines, chatNames } from "./fixtures";
 import type { CoachCard, Creator, EarningsBreakdown, HouseTick, LiveCall, Mode, OwnCreator, Ride, Stream, VaultLogEntry } from "./types";
 import { earningsBreakdown } from "./math";
+import { compact, fmt, money } from "./format";
 import type { ChatMsg } from "./services/contracts";
 import { BEACON_MS, LOCK_MS, OPEN_MS, VERDICT_MS, WATCH_MS } from "./timing";
 export { toUnit, fromUnit, maxLeverage, payoutMultiplier, previewPayout, callPayoutPreview, GRADUATION_M, FEE, FEE_SPLIT } from "./math";
@@ -272,11 +273,8 @@ export function useVaultLog(vault?: string, max = 20) {
   return log;
 }
 
-/** formatting */
-export const fmt = (n: number, d = 0) => n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
-export const compact = (n: number) => (Math.abs(n) >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : Math.abs(n) >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : Math.abs(n) >= 1e4 ? `${(n / 1e3).toFixed(1)}K` : fmt(n));
-/** amount in the mode's unit → label */
-export const money = (v: number, mode: Mode, d?: number) => (!Number.isFinite(v) ? "—" : mode === "play" ? `${fmt(Math.round(v))} pts` : `${fmt(v, d ?? (Math.abs(v) < 10 ? 3 : 2))} SOL`);
+/** formatting (pure, in ./format so view helpers can be tested without the data layer) */
+export { fmt, compact, money };
 export const pct = (v: number, d = 0) => `${v.toFixed(d)}%`;
 /** Parimutuel multiplier for a side at today's pools. The 2% fee comes from the losing pool, so it never drops below 1. */
 export const multiplier = (c: LiveCall, side: "YES" | "NO") => api.calls.multiplier(c, side);
