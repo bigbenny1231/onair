@@ -357,6 +357,8 @@ export interface WalletState {
   wrappedSol?: number;
   /** Solana mode: false when a real wallet (not the devnet Play burner) is connected, so the free points button is not offered; unset = not connected yet. */
   freePoints?: boolean;
+  /** Solana mode, devnet / localnet: the connected wallet is the test wallet whose key is saved in this browser (the burner). */
+  testWallet?: boolean;
   /** Solana mode, Play burner: the fee SOL it holds (devnet SOL). Below ~0.01 a send is refused, and the call sheet offers "Get fee SOL". */
   feeSol?: number;
 }
@@ -372,6 +374,8 @@ export interface WalletService {
   freePoints?(): Promise<FreePointsResult>;
   /** Solana mode: send the app wallet balance in `mode` back to the owner's own wallet (Real: as SOL) and end any session key. */
   withdraw?(input: { mode: Mode }): Promise<{ tx: string; amount: number }>;
+  /** Solana mode, devnet / localnet: disconnect the test wallet and delete its key from this browser (its test SOL and points stay on that key). */
+  forgetTestWallet?(): Promise<void>;
   /** Solana mode: claim settled wins and overturned-verdict dispute payouts into the app wallet (one approval each when no session key is live). */
   claimDue?(): Promise<{ claimed: number }>;
 }

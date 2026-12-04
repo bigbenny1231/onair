@@ -11,7 +11,7 @@ import type { SolanaConfig } from "./config";
 import type { CallView, ChainPort, FundStatus, CoinFundView, CoinVoteView, TxResult, WithdrawRequestView } from "./port";
 import { plainError, withBackoff } from "@/lib/rpcErrors";
 import { slippageBps } from "../settings";
-import type { WalletManager } from "./wallet";
+import { forgetPlayBurner, type WalletManager } from "./wallet";
 import { clearHint, ensureSalt, loadHint, loadSalt, loadSecret, saveHint, seedFromSignature, sessionMessage } from "./sessionStore";
 
 const DEFAULT = "11111111111111111111111111111111";
@@ -378,6 +378,12 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     },
     // A connected Play burner asks for its daily points again (the free refill button); connect() runs this only on the first connect.
     walletKind: () => wallet.kind,
+    async forgetBurner() {
+      if (wallet.kind !== "burner") return false;
+      await wallet.disconnect();
+      forgetPlayBurner(cfg.cluster);
+      return true;
+    },
     /** A Play burner that was started before a browser wallet registered: drop it and connect the wallet. false when there is nothing to swap. */
     async swapBurnerForWallet(prefer) {
       if (wallet.kind !== "burner" || !wallet.hasStandardWallet()) return false;

@@ -165,7 +165,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
     // Best effort: a 429 on one read must not drop the rest, nor fail the connect that just minted the points. A read that fails keeps the last value.
     const ok = <T,>(p: Promise<T> | undefined): Promise<T | undefined> => (p ?? Promise.resolve(undefined)).then((v) => v, () => undefined);
     const [bal, eligible, ix, board, app, wsol, fee] = await Promise.all([ok(port.balances(owner)), ok(port.eligible(owner)), ok(indexer.wallet(owner)), ok(indexer.leaderboard(md, 30, 500)), ok(port.appBalances(owner)), ok(port.wrappedSol?.(owner)), ok(port.walletKind?.() === "burner" ? port.lamports?.(owner) : undefined)]);
-    const patch: Partial<WalletState> = { address: shortAddr(owner), freePoints: port.walletKind?.() !== "standard" };
+    const patch: Partial<WalletState> = { address: shortAddr(owner), freePoints: port.walletKind?.() !== "standard", testWallet: port.walletKind?.() === "burner" };
     if (bal) patch.balance = { play: ui("play", bal.play), real: ui("real", bal.real) };
     if (eligible !== undefined) patch.eligible = eligible;
     if (wsol !== undefined) patch.wrappedSol = ui("real", wsol);
@@ -1507,6 +1507,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const r = (await port.refillPlay?.().catch((e: unknown) => ({ sol: "failed", points: "failed", error: plainError(e) }) as FundStatus)) ?? { sol: "skipped", points: "skipped" } as FundStatus;
         await quiet(refreshWallet());
         return r;
+      },
+      async forgetTestWallet() {
+        if (!(await port.forgetBurner?.())) return;
+        setWallet({ address: "", testWallet: false, balance: { play: 0, real: 0 }, appWallet: undefined, feeSol: undefined, positions: [], eligible: false, pnl30: { play: 0, real: 0 }, claimable: undefined, rank: undefined, freePoints: undefined });
       },
       async withdraw({ mode: md }) {
         await ensureOwner();
