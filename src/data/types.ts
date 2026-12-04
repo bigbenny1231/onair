@@ -80,6 +80,12 @@ export interface Perp {
   /** On chain (wave 1h): open notional cap per side at a 50% price, and the notional each side can still open at the mark (mode units). */
   oiCap?: number;
   room?: { long: number; short: number };
+  /** The window (s) the mark averages the pm-AMM price over (PerpMarket.twap_window_secs); unset when no source says. */
+  twapSecs?: number | null;
+  /** How often a new mark lands (s): the median gap between recent mark samples (the mock ticks every second); unset = unknown. */
+  markEverySecs?: number | null;
+  /** When the last mark landed (unix ms, PerpMarket.last_mark_ts); unset = unknown. */
+  lastMarkAt?: number | null;
 }
 export interface PerpQuote { notional: number; openFee: number; knockOut: number; maxGain: number; maxGainAt: number; borrowPerHour: number; maxLev: number; lev: number }
 
@@ -100,6 +106,8 @@ export interface Coin {
   pitchAt?: number;
   supply: number; maxSupply: number; // in millions of tokens; maxSupply is the graduation point
   holders: number; change24h: number;
+  /** What change24h measures (Solana mode): the last 24 h, or since launch for a coin younger than a day. Unset = 24 h. */
+  changeBasis?: "24h" | "since_launch";
   perks: PerkTier[]; votes: Vote[];
   fund?: {
     title: string; raised: number; goal: number; backers: number;

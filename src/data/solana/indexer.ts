@@ -34,7 +34,20 @@ export interface IxWallet { address: string; balance: Record<Mode, number>; posi
 export type IxMarket = SegmentMarket & { resolved: boolean };
 /** Perp keyed by PerpMarket address; `mark` and series values in cents (YES scale), change24h a fraction. */
 export type IxPerp = Perp & { id: string; settled: boolean };
-export type IxCoin = Coin & { mint: string };
+/**
+ * `GET /v1/coins` row. `holders` null = unknown (0 is a real count); `holdersSource` says where a known count comes from (the
+ * chain's token accounts, or admin-published meta). `change24h` is a percent, null = unknown; `changeBasis` says what it measures.
+ */
+export type IxCoin = Omit<Coin, "holders" | "change24h"> & {
+  mint: string; holders: number | null; holdersSource?: "chain" | "meta"; holdersAt?: number;
+  change24h: number | null; changeBasis?: "24h" | "since_launch"; changeSince?: number; price?: number; priceAt?: number;
+};
+/** Whether a coin row's holder count is a real number (an older indexer sent 0 for "unknown"). */
+export const holdersKnown = (r: Pick<IxCoin, "holders" | "holdersSource"> | undefined): r is Pick<IxCoin, "holders" | "holdersSource"> & { holders: number } =>
+  !!r && typeof r.holders === "number" && Number.isFinite(r.holders) && (!!r.holdersSource || r.holders > 0);
+/** Whether a coin row's change is a real number (an older indexer sent 0 for "unknown"). */
+export const changeKnown = (r: Pick<IxCoin, "change24h" | "changeBasis"> | undefined): r is Pick<IxCoin, "change24h" | "changeBasis"> & { change24h: number } =>
+  !!r && typeof r.change24h === "number" && Number.isFinite(r.change24h) && (!!r.changeBasis || r.change24h !== 0);
 /** A row of `GET /v1/streams`: `voidGateUntil` (unix s) is set while the void-rate gate closes the channel, else null. */
 export interface IxStream { id: string; markets?: number; voidGateUntil?: number | null; authority?: string; isHouse?: boolean; nextCall?: number; live?: boolean; [k: string]: unknown }
 /** Vault keyed by address; navChange30d and drawdown are fractions; `kind` is the vault kind. */

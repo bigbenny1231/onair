@@ -16,7 +16,7 @@ import { spring } from "@/design/tokens";
 import { haptic } from "@/hooks";
 import { Coin } from "@/components/marks/bound";
 import { Ticker } from "@/components/ui/Ticker";
-import { canAct, changeLabel, changeTone, costIn, holdersLabel, levelOf, mmss, momentsFor, oneLiner, useSecondsLeft, useShowCoin, type HolderMoment } from "./model";
+import { canAct, changeShort, changeTone, costIn, holdersLabel, levelOf, mmss, momentsFor, oneLiner, useSecondsLeft, useShowCoin, type HolderMoment } from "./model";
 
 export { oneLiner, useShowCoin, levelOf } from "./model";
 
@@ -223,7 +223,7 @@ export function CoinEntry({ sym, streamId, className }: { sym: string; streamId?
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2"><span className="num text-[15.5px] font-semibold">${sym}</span><span className="rounded-full px-1.5 py-px text-[9.5px] font-bold uppercase tracking-[.1em]" style={{ color: c.hue, background: tint(c.hue, 14) }}>Show Coin</span>
               <span className="num ml-auto whitespace-nowrap text-[12.5px] font-semibold text-fg-1">{coinPxLabel2(sym, mode)}{!api.coins.graduated?.(sym) && <span className="font-normal text-fg-3">/1K</span>}</span></div>
-            <div className="mt-0.5 flex items-start gap-2"><span className="min-w-0 flex-1 text-[13px] leading-snug text-fg-2">{c.pitch}</span><span className={cn("num shrink-0 text-[12px] font-semibold", changeTone(c))}>{changeLabel(c)}</span></div>
+            <div className="mt-0.5 flex items-start gap-2"><span className="min-w-0 flex-1 text-[13px] leading-snug text-fg-2">{c.pitch}</span><span className={cn("num shrink-0 text-[12px] font-semibold", changeTone(c))}>{changeShort(c)}</span></div>
           </div>
         </div>
         <div className="mt-3 flex items-center gap-2.5 border-t pt-3" style={{ borderColor: tint(c.hue, 14) }}>
@@ -248,7 +248,7 @@ export function CoinEntry({ sym, streamId, className }: { sym: string; streamId?
         </div>
         <div className="shrink-0 text-right">
           <div className="num text-[15px] font-semibold"><Ticker value={coinPx(sym, mode)} format={coinPxFmt(mode)} flash /> <span className="text-[11.5px] font-medium text-fg-3">{mode === "play" ? "pts" : "SOL"}/1K</span></div>
-          <div className="num text-[12px] text-fg-3"><span className={cn("font-semibold", changeTone(c))}>{changeLabel(c)}</span> · {holdersLabel(c, compact)} holders</div>
+          <div className="num text-[12px] text-fg-3"><span className={cn("font-semibold", changeTone(c))}>{changeShort(c)}</span> · {holdersLabel(c, compact)} holders</div>
         </div>
         <span className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-[12px] px-4 text-[13.5px] font-semibold text-ink-0 shadow-[0_10px_28px_-12px_var(--h)] transition-[filter] group-hover:brightness-110" style={{ background: c.hue, ["--h" as string]: c.hue }}>{lvl.idx >= 0 ? "Level up" : `Get $${sym}`}<Icon name="arrowRight" size={14} /></span>
       </div>
@@ -355,7 +355,7 @@ export function ShowCoinCard({ sym, rank, className }: { sym: string; rank?: str
           <div className="truncate text-[13px] text-fg-3">{cr.name}</div>
         </div>
         <div className="flex flex-col items-end gap-1">
-          <span className={cn("num rounded-full px-2 py-0.5 text-[12px] font-semibold", changeTone(c, true))}>{changeLabel(c)}</span>
+          <span className={cn("num rounded-full px-2 py-0.5 text-[12px] font-semibold", changeTone(c, true))}>{changeShort(c)}</span>
           {rank && <span className="text-[10.5px] font-semibold uppercase tracking-[.1em] text-fg-4">{rank}</span>}
         </div>
       </div>

@@ -18,7 +18,7 @@ import { Identicon } from "@/components/marks";
 import { Coin as CoinBadge } from "@/components/marks/bound";
 import { HolderMoments, LevelPill, RisksDisclosure, ShowCoinCard, ShowCoinSteps, ShowCoinTip, TierLadder, tint, useShowCoin } from "@/components/coins";
 import { CoinTrade } from "@/components/coins/sheet";
-import { changeLabel, changeTone, costIn, holdersLabel, knows } from "@/components/coins/model";
+import { changeLabel, changePeriod, changeTone, costIn, holdersLabel, knows } from "@/components/coins/model";
 
 export default function Coins() {
   const [by, setBy] = useState<"rising" | "held">("rising");
@@ -116,7 +116,7 @@ function CoinView({ c }: { c: Coin }) {
             <div className="mt-1.5 text-[12px] text-fg-3">{lvl.next ? <>{compact(lvl.toNext)} more to <b className="font-semibold text-fg-2">{lvl.next.tier}</b>: {lvl.next.name.toLowerCase()}</> : (c.perks.length ? "Top level reached" : "No holder levels set yet")}</div>
             <div className="num mt-4 grid grid-cols-3 gap-2 border-t border-line-1 pt-3 text-[11px] text-fg-4">
               <div><div className="uppercase tracking-[.1em]">Price / 1K</div><div className="mt-0.5 text-[14px] font-semibold text-fg-1"><Ticker value={coinPx(c.sym, mode)} format={coinPxFmt(mode)} flash /> <span className="text-[10.5px] text-fg-3">{mode === "play" ? "pts" : "SOL"}</span></div></div>
-              <div><div className="uppercase tracking-[.1em]">24h</div><div className={cn("mt-0.5 text-[14px] font-semibold", changeTone(c))}>{changeLabel(c)}</div></div>
+              <div><div className="uppercase tracking-[.1em]">{changePeriod(c)}</div><div className={cn("mt-0.5 text-[14px] font-semibold", changeTone(c))}>{changeLabel(c)}</div></div>
               <div><div className="uppercase tracking-[.1em]">Holders</div><div className="mt-0.5 text-[14px] font-semibold text-fg-1">{holdersLabel(c, compact)}</div></div>
             </div>
           </div>
