@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>probe5</title><pre id="o">running…</pre>
+<script>
+const PUB="https://api.devnet.solana.com";
+const rpc=async(m,p)=>{const r=await fetch(PUB,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:m,params:p})});const j=await r.json();if(j.error)throw new Error(JSON.stringify(j.error));return j.result};
+(async()=>{const out=[];try{
+const s=await rpc("getSignaturesForAddress",["AsDaC9fSRNEL59Bp3Bf4kPsr96hr68xX5Xzd5ZLkX2ge",{limit:5}]);
+const t=await rpc("getTransaction",[s[0].signature,{maxSupportedTransactionVersion:0,encoding:"json"}]);
+out.push(JSON.stringify({slot:t.slot,blockTime:t.blockTime,cu:t.meta.computeUnitsConsumed,fee:t.meta.fee,logs:t.meta.logMessages},null,1));
+const k=await rpc("getBalance",["85eD2wQyX5gJwrbukDS6MssHzhdxk4TkFvZeq5WkydNS"]);out.push("keeper lamports "+k.value);
+}catch(e){out.push(String(e))}out.push("DONE");document.getElementById("o").textContent=out.join("\n");})();
+</script>
