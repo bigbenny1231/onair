@@ -19,6 +19,7 @@
 #   ONAIR_PROGRAM_IDS   JSON {program: id} of the seven programs
 #   HOUSE_STREAMS       botball:<addr>,engine-room:<addr>,hilo:<addr> (devnet/bootstrap.json), needed for the house runner
 #   HOUSE_AUTHORITY     the house authority's address (devnet/bootstrap.json)
+#   HOUSE_MARKET_RULES  <link>:<ruleId>,... the seeded house market and the rule the house runner decides its verdict by (devnet/bootstrap.json; optional)
 #   HOUSE_CHAIN         solana (default) or logging (the rehearsal: throwaway keys, nothing sent to a cluster)
 #   ONAIR_CORE_PROGRAM_ID, ONAIR_CALLS_PROGRAM_ID, ONAIR_PROOF_PROGRAM_ID  for the proof worker (devnet/pubkeys.json)
 #   FEEDER_ENABLED      true or false (default false): the agents' feeder (AI verdicts signed by the verdict key, vault snapshots)
@@ -145,7 +146,7 @@ HAVE_AI=0
 
 log "settings"
 # Every value below lands in deploy/.env unquoted: refuse a newline, a single quote, a backtick or a $ (compose would read it as more than one value).
-for v in ONAIR_DOMAIN ACME_EMAIL SOLANA_RPC_URL SOLANA_WS_URL HOUSE_RPC_URL INDEXER_CORS_ORIGIN ONAIR_PROGRAM_IDS HOUSE_STREAMS HOUSE_AUTHORITY HOUSE_CHAIN ONAIR_CORE_PROGRAM_ID ONAIR_CALLS_PROGRAM_ID ONAIR_PROOF_PROGRAM_ID FAUCET_WATCH; do
+for v in ONAIR_DOMAIN ACME_EMAIL SOLANA_RPC_URL SOLANA_WS_URL HOUSE_RPC_URL INDEXER_CORS_ORIGIN ONAIR_PROGRAM_IDS HOUSE_STREAMS HOUSE_AUTHORITY HOUSE_MARKET_RULES HOUSE_CHAIN ONAIR_CORE_PROGRAM_ID ONAIR_CALLS_PROGRAM_ID ONAIR_PROOF_PROGRAM_ID FAUCET_WATCH; do
   val=${!v:-}
   case "$val" in *$'\n'*|*'$'*|*\'*|*'`'*) echo "$v has a character deploy/.env cannot hold" >&2; exit 1;; esac
 done
@@ -199,6 +200,8 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   echo "HOUSE_FEED_KEY_FILE=/keys/house-feed.hex"
   echo "HOUSE_AUTHORITY=${HOUSE_AUTHORITY:-}"
   echo "HOUSE_STREAMS=${HOUSE_STREAMS:-}"
+  # The house market(s) whose verdict the house runner writes from its own Botball state, each with its named rule (empty = none).
+  echo "HOUSE_MARKET_RULES=${HOUSE_MARKET_RULES:-}"
   # Every service on this box shares one address on the RPC (the public devnet RPC rate limits per address): crank less often.
   # The keeper's pass lists program accounts (getProgramAccounts, the most rate-limited call on the public RPC), so it runs every 20 s,
   # the settler every 5 s, leaving the house runner's open_call room. A private RPC (DEVNET_RPC_URL) lifts this; the house runner also gets
@@ -208,6 +211,8 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   echo "KEEPER_POKE_MS=${KEEPER_POKE_MS:-3000}"
   # The keeper's proof scans (disputes, verdicts, panels: getProgramAccounts, 10 credits each on a metered RPC) run every 6th pass (2 min); their deadlines are hours.
   echo "KEEPER_SLOW_EVERY=${KEEPER_SLOW_EVERY:-6}"
+  # A closeouts pass (every 15th keeper pass, 5 min) reads at most this many accounts of each kind, one call each: 200 was a burst on the shared public RPC.
+  echo "KEEPER_CLOSE_SCAN=${KEEPER_CLOSE_SCAN:-40}"
   echo "SETTLER_INTERVAL_MS=${SETTLER_INTERVAL_MS:-5000}"
   echo "OPEN_TIMEOUT_MS=${OPEN_TIMEOUT_MS:-38000}"
   # The house runner's own RPC (its open_call is the one step with a deadline): a private devnet endpoint when HOUSE_RPC_URL is set

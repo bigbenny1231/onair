@@ -2,7 +2,7 @@
  * HTTP and WebSocket front of the app's devnet RPC gate (gate.ts). Behind Caddy at /rpc (POST JSON-RPC, and a WebSocket upgrade on the
  * same path for subscriptions) and /rpc/status (counters, no addresses). The client address comes from X-Forwarded-For, set by Caddy.
  *   RPCGATE_UPSTREAM     the private devnet RPC (https, key in its query or path). Never logged or answered; only its host is.
- *   RPCGATE_FALLBACK     optional second RPC (the public devnet endpoint) for reads when the private one is out of budget or down
+ *   RPCGATE_FALLBACK     optional second RPC (the public devnet endpoint) for reads and sends the private one cannot take (budget, 429, down)
  *   RPCGATE_CORS_ORIGIN  the web app's origin
  *   RPCGATE_* limits     see gate.ts limitsFromEnv
  *   PORT                 default 8797
@@ -11,7 +11,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 import {
-  AddressBuckets, Bucket, checkWsMessage, clientKey, limitsFromEnv, parseBody, ReadCache, reply, safeHost, weight, wsUrlOf,
+  AddressBuckets, Bucket, Busy, checkWsMessage, clientKey, forward, limitsFromEnv, parseBody, ReadCache, reply, safeHost, weight, wsUrlOf,
   type Answer, type RpcCall,
 } from "./gate.ts";
 
@@ -30,21 +30,10 @@ const up = new Bucket(limits.upstreamRps, limits.upstreamBurst);
 const sends = new Bucket(limits.sendRps, limits.sendBurst);
 const cache = new ReadCache();
 const sockets = new Map<string, number>();
-const stats = { requests: 0, calls: 0, upstream: 0, upstream429: 0, upstreamFailed: 0, fallback: 0, fallbackFailed: 0, refusedIp: 0, refusedBusy: 0, refusedMethod: 0, sockets: 0, socketsRefused: 0 };
+const stats = { requests: 0, calls: 0, upstream: 0, upstream429: 0, upstreamFailed: 0, fallback: 0, fallbackFailed: 0, sendFallback: 0, refusedIp: 0, refusedBusy: 0, refusedMethod: 0, sockets: 0, socketsRefused: 0 };
 let devnetChecked = false;
 
-class Busy extends Error {}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/** Waits at most `maxMs` for one token of a bucket. */
-async function spend(b: Bucket, maxMs: number): Promise<boolean> {
-  for (let waited = 0; !b.take(1); ) {
-    const w = b.waitMs(1);
-    if (waited + w > maxMs) return false;
-    await sleep(w); waited += w;
-  }
-  return true;
-}
 
 /** One JSON-RPC call to one RPC URL. Busy on HTTP 429; Error on any other failure. Error texts never carry the URL. */
 async function post(url: string, c: RpcCall): Promise<Answer> {
@@ -59,26 +48,8 @@ async function post(url: string, c: RpcCall): Promise<Answer> {
   return j.error !== undefined ? { error: j.error } : { result: j.result };
 }
 
-/**
- * One call for the app: the private RPC within its shared budget (sends within their own, tighter budget). A read the private RPC
- * cannot take (out of budget, 429, down) goes to the fallback once, when one is set. Sends never go elsewhere: a send is answered
- * busy and the app's client retries it.
- */
-async function fetchUpstream(c: RpcCall): Promise<Answer> {
-  const isSend = c.method === "sendTransaction";
-  let why: unknown;
-  if ((!isSend || (await spend(sends, 3000))) && (await spend(up, isSend ? 3000 : 1500))) {
-    stats.upstream++;
-    try { return await post(upstream, c); }
-    catch (e) { if (e instanceof Busy) stats.upstream429++; else stats.upstreamFailed++; why = e; }
-  } else why = new Busy();
-  if (fallback && !isSend) {
-    stats.fallback++;
-    try { return await post(fallback, c); } catch (e) { stats.fallbackFailed++; why = e; }
-  }
-  if (why instanceof Busy) stats.refusedBusy++;
-  throw why;
-}
+/** One call for the app (gate.ts forward): the private RPC within its budgets, else the fallback (a send only if the private RPC never took it). */
+const fetchUpstream = (c: RpcCall): Promise<Answer> => forward(c, { up, sends, primary: (x) => post(upstream, x), fallback: fallback ? (x) => post(fallback, x) : undefined, stats });
 
 function cors(res: ServerResponse) {
   if (origin) { res.setHeader("access-control-allow-origin", origin); res.setHeader("vary", "origin"); }

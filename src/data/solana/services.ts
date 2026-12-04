@@ -206,6 +206,51 @@ export function createSolanaServices(d: SolanaDeps): Services {
       void quiet(scanClaims(owner, served, addrOfKey));
     }
     setWallet(patch);
+    // The indexer has no market (pm-AMM) positions: they are rebuilt from the wallet's YES / NO outcome tokens, so Sell and Portfolio work after a reload.
+    void quiet(restoreMarketPositions(owner, md));
+  }
+  /** Market positions this session bought, sold or refunded, and when: a balance read that started before such a trade must not undo it. */
+  const marketTouched = new Map<string, number>();
+  /** The exact outcome tokens (base units) behind a market position, when known: a sale sends exactly these (no float round trip). */
+  const marketSharesBase = new Map<string, bigint>();
+  async function restoreMarketPositions(owner: string, md: Mode) {
+    if (!port.marketShares) return;
+    await ready;
+    const entries = catalog.markets.filter((e) => e[md]).map((e) => ({ id: e.id, link: e[md]! }));
+    if (!entries.length) return;
+    const started = now();
+    const held = await port.marketShares(owner, entries.map((e) => e.link));
+    if (port.owner() !== owner || mode.get() !== md) return; // the wallet or the mode changed while reading
+    const ix = entries.some((e) => !marketInfo.has(e.id)) ? await indexer.markets().catch(() => undefined) : undefined;
+    let positions = wallet.positions; let changed = false;
+    for (const { id, link } of entries) {
+      const h = held[link];
+      if (!h) continue; // unread: keep what is on screen
+      for (const side of ["YES", "NO"] as const) {
+        const base = side === "YES" ? h.yes : h.no;
+        const pid = `${link}:${side}`;
+        const touched = marketTouched.get(pid);
+        if (touched !== undefined && touched >= started - 5_000) continue;
+        const cur = positions.find((p) => p.id === pid);
+        if (base <= 0n || cur?.status === "pending") continue;
+        const shares = sol(md, base);
+        marketSharesBase.set(pid, base);
+        if (cur?.status === "open") {
+          if (cur.shares !== shares) { positions = positions.map((p) => (p.id === pid ? { ...p, shares } : p)); changed = true; }
+          continue;
+        }
+        // Held on chain, not on screen (a reload, another tab): what it cost is not known here, so it is valued at the market's price now.
+        const row = ix?.find((x) => x.id === link);
+        const info = marketInfo.get(id) ?? (row ? { question: (row.question ?? "").trim() || "Untitled market", streamId: (row.streamId ? streamIdOf(row.streamId) : undefined) ?? fxMarkets.find((f) => f.id === id)?.streamId } : undefined);
+        const st = marketState.get(id);
+        const yes = st && st.mode === md ? st.yes : 50;
+        const px = side === "YES" ? yes : 100 - yes;
+        const position: Position = { id: pid, kind: "market", label: info?.question ?? id, side, size: round(toUnit((shares * px) / 100, md), md), entry: px, shares, marketId: id, streamId: info?.streamId, status: "open", mode: md, at: now() };
+        positions = [position, ...positions.filter((p) => p.id !== pid)];
+        changed = true;
+      }
+    }
+    if (changed) setWallet({ positions });
   }
   // ---- claims: settled wins pay into the app wallet on claim, and an overturned verdict owes wronged positions a share of the dispute pool.
   const doneClaims = new Set<string>();
@@ -263,7 +308,12 @@ export function createSolanaServices(d: SolanaDeps): Services {
       if ((claimTries.get(call) ?? 0) >= 3 && dueWins.has(call) && !said.has(call)) { said.add(call); d.notify?.({ title: "A payout is waiting", body: "Open Portfolio and tap Claim to collect it.", tone: "tally" }); }
     } finally { claiming.delete(call); }
   }
-  port.onOwner(() => { void quiet(refreshWallet()); });
+  port.onOwner(() => {
+    void quiet(refreshWallet());
+    // A wallet that connects after the coin views loaded (a reload reconnects late): read what it holds of each coin now, not at the next list poll.
+    held.clear();
+    void ready.then(() => { const md = mode.get(); for (const e of catalog.coins) if (e[md]) void quiet(refreshHeld(e.sym, md)); });
+  });
   // Slow and only while the page is visible: the public RPC is shared by every phone, and account subscriptions push the changes that matter.
   const walletPoll = setInterval(() => { if (port.owner() && !(typeof document !== "undefined" && document.hidden)) void quiet(refreshWallet()); }, pollMs * 6);
   void walletPoll;
@@ -481,7 +531,11 @@ export function createSolanaServices(d: SolanaDeps): Services {
     // is stored and a quote says 0 shares rather than a fill on made-up 1 SOL reserves. A state read earlier in this mode stays.
     if (mv) marketState.set(m.id, { link, mode: md, yesR, noR, yes, l0: mv.lZero ? fixedToSol(md, mv.lZero) : undefined, secsLeft });
     else if (marketState.get(m.id)?.mode !== md) marketState.delete(m.id);
-    return { ...m, yes: Math.round(yes), volume: ix ? ix.volume : 0, ...(voided ? { voided: true, refundEndsAt: (Math.max(mv!.endTs, mv!.voidAt) + VOID_REFUND_SECS) * 1000 } : {}) };
+    // Trading stops at end_ts, and for good once the market is resolved, voided or collected (the program refuses a swap then: the dry run fails).
+    const outcome = mv && (mv.resolved || mv.status !== MARKET_STATUS.OPEN) ? sideOf(mv.outcome) : undefined;
+    const ended = mv ? mv.status !== MARKET_STATUS.OPEN || mv.resolved || (mv.endTs > 0 && secsLeft <= 0) : !!ix?.resolved || ix?.closesIn === "closed";
+    const life = { ...(mv && mv.endTs > 0 ? { endsAt: mv.endTs * 1000 } : {}), ...(ended ? { ended: true } : {}), ...(outcome && !voided ? { outcome } : {}) };
+    return { ...m, ...life, yes: Math.round(yes), volume: ix ? ix.volume : 0, ...(voided ? { voided: true, refundEndsAt: (Math.max(mv!.endTs, mv!.voidAt) + VOID_REFUND_SECS) * 1000 } : {}) };
   }
 
   // ---------------------------------------------------------------- perps
@@ -500,12 +554,17 @@ export function createSolanaServices(d: SolanaDeps): Services {
   const borrow = new Map<string, number>();
   const momentPerp = new Map<string, boolean>();
   const perpTerms = (sym: string) => ({ moment: momentPerp.get(sym) ?? false, borrowPerHour: borrow.get(sym) ?? 0 });
+  /** When a perp stops taking opens and settles, as its PerpMarket says (per symbol and mode): cut_ts, cut_ts - close_only_secs (unix ms), settled. */
+  const perpWindow = new Map<string, { cutAt?: number; closeOnlyAt?: number; settled: boolean }>();
   async function readMark(sym: string) {
     await ready;
-    const a = perpAddr(sym, mode.get());
+    const md = mode.get();
+    const a = perpAddr(sym, md);
     if (!a) return marks.get(sym);
     const pv = await port.perp(a);
     if (!pv) return marks.get(sym);
+    const cut = pv.cutTs && pv.cutTs > 0 ? pv.cutTs * 1000 : undefined;
+    perpWindow.set(`${sym}:${md}`, { ...(cut ? { cutAt: cut, closeOnlyAt: cut - (pv.closeOnlySecs ?? 0) * 1000 } : {}), settled: pv.settled });
     const v = Number(pv.lastMark) / 10_000;
     marks.set(sym, v); borrow.set(sym, pv.borrowBpsHour / 10_000); if (pv.moment !== undefined) momentPerp.set(sym, pv.moment);
     markHub.get(sym)?.emit({ time: Math.floor(now() / 1000), value: +v.toFixed(2) });
@@ -514,7 +573,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
   const markOf = (sym: string) => marks.get(sym) ?? 50;
 
   // ---------------------------------------------------------------- coins
-  const held = new Map<string, number>();
+  const held = new Map<string, bigint>();
   const coinMint = (sym: string, md: Mode) => addrOf(catalog.coins, "sym", sym, md);
   /**
    * Every figure read off a coin's pool is kept per symbol AND mode (`${sym}:${mode}`): Play and Real are different pools, so a figure read in one
@@ -613,12 +672,20 @@ export function createSolanaServices(d: SolanaDeps): Services {
   }
   // A mode switch: every coin view re-renders and reads the new mode's figures (unknown until that pool is read, never the other mode's).
   mode.subscribe(() => bumpCatalog());
+  /**
+   * The wallet's tokens of a coin, read off its token account. Kept in base units and divided by the coin's decimals when shown (the pool's
+   * config states them, and may be read after the balance). A change re-renders every coin view: the coin page, its sell box and the
+   * list's "You" column read it from here (before, a balance read on reload reached no view, so a holder read "Not a holder yet").
+   */
+  const heldOf = (sym: string, md: Mode) => { const b = held.get(`${sym}:${md}`); return b === undefined ? 0 : Number(b) / 10 ** coinDecimals(sym, md); };
   async function refreshHeld(sym: string, md: Mode) {
     const owner = port.owner(); const mint = coinMint(sym, md);
     if (!owner || !mint) return 0;
-    const n = Number(await port.tokenBalance(owner, mint)) / 10 ** coinDecimals(sym, md);
-    held.set(`${sym}:${md}`, n);
-    return n;
+    const base = await port.tokenBalance(owner, mint);
+    if (port.owner() !== owner) return heldOf(sym, md); // the wallet changed while reading
+    const k = `${sym}:${md}`;
+    if (held.get(k) !== base) { held.set(k, base); if (mode.get() === md) bumpCatalog(); }
+    return heldOf(sym, md);
   }
 
   // ---- holder votes and creator funds (P6-02 / P6-03): read from onair_coins, text from the question stores
@@ -1100,7 +1167,11 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const label = marketInfo.get(id)?.question ?? id;
         const position: Position = { id: `${link}:${side}`, kind: "market", label, side, size: amount, entry: shares ? (fromUnit(amount, md) / shares) * 100 : 0, shares, marketId: id, streamId: marketInfo.get(id)?.streamId, status: "open", mode: md, at: now(), tx: tx.signature };
         const prev = positionById(position.id);
-        addPosition(prev && prev.status === "open" ? { ...position, size: prev.size + amount, shares: (prev.shares ?? 0) + shares } : position);
+        const open = prev && prev.status === "open";
+        marketTouched.set(position.id, now());
+        const knownBase = marketSharesBase.get(position.id);
+        if (open && knownBase !== undefined) marketSharesBase.set(position.id, knownBase + tx.shares); else if (!open) marketSharesBase.set(position.id, tx.shares); else marketSharesBase.delete(position.id);
+        addPosition(open ? { ...position, size: prev.size + amount, shares: (prev.shares ?? 0) + shares } : position);
         afterTx();
         return receipt(tx, position);
       },
@@ -1112,7 +1183,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const tx = await port.marketRefund({ link, mode: md });
         const refunded = round(ui(md, tx.payout), md);
         const held = wallet.positions.filter((x) => x.kind === "market" && x.marketId === id && x.mode === md && x.status === "open");
-        held.forEach((p, i) => updatePosition(p.id, { status: "closed", payout: i === 0 ? refunded : 0 }));
+        held.forEach((p, i) => { marketTouched.set(p.id, now()); marketSharesBase.delete(p.id); updatePosition(p.id, { status: "closed", payout: i === 0 ? refunded : 0 }); });
         afterTx();
         return { refunded, tx: tx.signature };
       },
@@ -1120,8 +1191,9 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const p = positionById(id);
         if (!p || !p.marketId) throw new Error("Nothing to sell");
         const link = addrOf(catalog.markets, "id", p.marketId, p.mode)!;
-        const tx = await port.marketSell({ link, side: p.side as Side, shares: toBase(p.mode, toUnit(p.shares ?? 0, p.mode)), mode: p.mode });
+        const tx = await port.marketSell({ link, side: p.side as Side, shares: marketSharesBase.get(id) ?? toBase(p.mode, toUnit(p.shares ?? 0, p.mode)), mode: p.mode });
         const proceeds = round(ui(p.mode, tx.proceeds), p.mode);
+        marketTouched.set(id, now()); marketSharesBase.delete(id);
         updatePosition(id, { status: "closed", payout: proceeds }); afterTx();
         return { proceeds, ...(tx.unwrapped === false ? { note: UNWRAP_NOTE } : {}) };
       },
@@ -1145,11 +1217,17 @@ export function createSolanaServices(d: SolanaDeps): Services {
           const cap = row?.room ? { oiCap: u(row.oiCap ?? 0), room: { long: u(row.room.long), short: u(row.room.short) } } : {};
           if (!momentPerp.has(e.sym) && row) momentPerp.set(e.sym, row.moment);
           if (!borrow.has(e.sym) && row) borrow.set(e.sym, row.borrowPerHour);
+          // When opens stop and whether it settled: the PerpMarket read with the mark, else the indexer's row (null = no source says).
+          const win = perpWindow.get(`${e.sym}:${md}`);
+          const cutAt = win?.cutAt ?? row?.cutAt ?? null;
+          const closeOnlyAt = win?.closeOnlyAt ?? row?.closeOnlyAt ?? null;
+          const settled = !!(win?.settled || row?.settled);
           return {
             sym: e.sym, title: (row?.title ?? "").trim() || e.sym, streamId, mark, change24h: row ? +(row.change24h * 100).toFixed(1) : 0, oi: row ? row.oi : 0,
             ...perpTerms(e.sym), series, ...cap,
             // What the mark is and how often it lands, as the indexer read them off the PerpMarket and its MarkPoked samples (null = unknown).
             twapSecs: row?.twapSecs ?? null, markEverySecs: row?.markEverySecs ?? null, lastMarkAt: row?.lastMarkAt ?? null,
+            cutAt, closeOnlyAt, settled,
           };
         }));
         return rows.filter((p): p is Perp => !!p);
@@ -1249,7 +1327,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       // Estimates on the pool's supply (the pool follows this curve); the swap itself carries a slippage floor from a program-side simulation.
       quote: (sym, s) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && s > 0) noteQuote({ kind: "coinBuy", mint, amount: toBase(md, toUnit(s, md)), mode: md }); return coinQuote(sym, s); },
       sellQuote: (sym, t) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && t > 0) noteQuote({ kind: "coinSell", mint, amount: BigInt(Math.floor(t * 10 ** coinDecimals(sym, md))), mode: md }); return coinSellQuote(sym, t); },
-      held: (sym, md) => held.get(`${sym}:${md}`) ?? 0,
+      held: (sym, md) => heldOf(sym, md),
       async castVote({ sym, voteId, option, mode: md }) {
         await ready;
         const mint = coinMint(sym, md);

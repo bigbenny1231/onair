@@ -63,8 +63,9 @@ The proof worker's payer (frame-proof fees, `PROOF_PAYER_KEYPAIR`) is not funded
    `devnet/bootstrap.json`. Safe to run again after a failure: existing accounts are skipped and existing keys are
    reused. It does not seed demo data (PTS in the vaults, the house market, perp and coin, a demo creator) unless asked:
    the `seed_markets` input (`--seed-markets`, off by default) deposits Play points into the Oracle (2,000) and Tempo (1,500) vaults up to
-   their allowance caps (creator markets and perp opens draw on them), opens one house market on the botball stream ("Blue wins the set",
-   app id s8, 5 days, 1,000 PTS from the Oracle vault) with its BOTS-SWEEP perp, and stakes three throwaway Play resolvers with 10,000 PTS each
+   their allowance caps (creator markets and perp opens draw on them), opens one house market on the botball stream ("Blue leads the Botball
+   match when this market closes", app id s8, 5 days, 1,000 PTS from the Oracle vault; the house runner writes its verdict from Botball by
+   the rule recorded with it in `bootstrap.json`, `seeded.market.rule`) with its BOTS-SWEEP perp, and stakes three throwaway Play resolvers with 10,000 PTS each
    (`resolver-play-0..2`, in `ops-keys.enc`) so review and dispute panels can be drawn. About 1.5 SOL from the deployer on a first run (the
    33,500 points come from throwaway wallets' daily claims, about 0.03 SOL per 1,000), nothing on a re-run (every step checks the chain first).
    The market and perp are skipped, and the run says so, when pm-AMM or Metaplex token metadata is not deployed on devnet. The seeded resolvers

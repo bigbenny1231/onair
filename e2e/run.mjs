@@ -7,13 +7,17 @@
  *   A  the visitor: free points, a 100-pt YES call on Botball, its settlement, the Portfolio page; later buys the creator's Show Coin
  *   B  the creator: profile and handle, bond, Show Coin (AI screening in the gateway's dry run), goes live from the fake camera over WHIP,
  *      opens a call on the stream, ends the stream
- *   C  a viewer: watches the creator's HLS video, then trades the seeded perp
+ *   C  a viewer: watches the creator's HLS video, then trades the seeded perp (open, then close from the app) after checking that the keeper's
+ *      mark pokes land about every 3 s, and buys YES on the seeded house market with the room's one-tap button, reloads, and sells it
+ * A also checks the coin page's "You hold" after its buy and sells part of it. With E2E_MARKET_JSON (a short second house market the workflow opens
+ * with services/indexer/src/devnet/e2e-house-market.ts), the last flow waits for the house runner's verdict record, the FEED verdict on chain and
+ * the keeper's resolve after the 600 s dispute window (E2E_RESOLVE_BUDGET_MS caps that last wait; past it the step is pending and says so).
  * Every step is checked against the chain (RPC_URL) or the indexer (SERVICES/api), not only the page text, and leaves a screenshot in OUT_DIR.
  * A step that waits on work other builders have in flight is marked "pending" with the reason (it does not fail the run).
  * Writes OUT_DIR/summary.json and a table to $GITHUB_STEP_SUMMARY; exits 1 when any step failed.
  */
 import { chromium } from "playwright";
-import { createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -23,6 +27,11 @@ const RPC = process.env.RPC_URL ?? "http://127.0.0.1:8899";
 const OUT = process.env.OUT_DIR ?? "e2e-out";
 const BOOT = process.env.BOOTSTRAP_JSON ? JSON.parse(readFileSync(process.env.BOOTSTRAP_JSON, "utf8")) : {};
 const PROGRAMS = BOOT.programs ?? {};
+// Partner programs (the workflow's env): the app's market trades swap on pm-AMM directly, coin trades on Meteora DBC.
+const PM_AMM = process.env.PM_AMM ?? "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y";
+const DBC = process.env.DBC ?? "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN";
+/** The short second house market of this run (e2e-house-market.ts output), or { error } when the file cannot be read. */
+const HM = (() => { const f = process.env.E2E_MARKET_JSON; if (!f) return null; try { return JSON.parse(readFileSync(f, "utf8")); } catch (e) { return { error: `${f}: ${e.message}` }; } })();
 mkdirSync(OUT, { recursive: true });
 
 // ---------------------------------------------------------------- helpers
@@ -84,6 +93,38 @@ async function landedTx(addr, programId, sinceMs) {
   return null;
 }
 const bodyText = (page) => page.locator("body").innerText().catch(() => "");
+/** Raw account bytes (null when the account does not exist). */
+async function accountBytes(addr) {
+  const r = await rpc("getAccountInfo", [addr, { encoding: "base64", commitment: "confirmed" }]);
+  return r.value ? { owner: r.value.owner, data: Buffer.from(r.value.data[0], "base64") } : null;
+}
+const keyAt = (b, off) => base58(b.subarray(off, off + 32));
+const u128At = (b, off) => b.readBigUInt64LE(off) + (b.readBigUInt64LE(off + 8) << 64n);
+const anchorDisc = (name) => createHash("sha256").update(`account:${name}`).digest().subarray(0, 8);
+/** pm-AMM Market (generated/pmAmm/accounts/market.ts field order): yes_mint at 80, no_mint at 112, reserve_yes / reserve_no (u128) at 208 / 224. */
+async function pmMarketState(pm) {
+  const a = await accountBytes(pm);
+  if (!a || a.data.length < 240) throw new Error(`pm-AMM market ${pm} is not on chain`);
+  return { yesMint: keyAt(a.data, 80), noMint: keyAt(a.data, 112), reserveYes: u128At(a.data, 208), reserveNo: u128At(a.data, 224) };
+}
+/** onair_markets MarketLink (Borsh after the 8-byte discriminator): status at 86 (0 open, 1 resolved, 2 void, 3 collected), outcome at 87, end_ts at 248. */
+const LINK_STATUS = ["open", "resolved", "void", "collected"];
+async function marketLinkState(link) {
+  const a = await accountBytes(link);
+  return a && a.data.length >= 256 ? { status: a.data[86], outcome: a.data[87], endTs: Number(a.data.readBigInt64LE(248)) } : null;
+}
+/** The onair_proof Verdict whose subject is `subject` (memcmp on the discriminator and the subject at offset 8), decoded, or null. */
+async function verdictFor(subject) {
+  if (!PROGRAMS.onair_proof) throw new Error("the bootstrap output names no onair_proof program");
+  const r = await rpc("getProgramAccounts", [PROGRAMS.onair_proof, { encoding: "base64", commitment: "confirmed", filters: [{ memcmp: { offset: 0, bytes: base58(anchorDisc("Verdict")) } }, { memcmp: { offset: 8, bytes: subject } }] }]);
+  const list = Array.isArray(r) ? r : (r?.value ?? []);
+  if (!list.length) return null;
+  const d = Buffer.from(list[0].account.data[0], "base64");
+  // subject 8..40, grade 40, outcome 41, status 42, evidence_root 43..75, drand_round 75..83, settled_at 83..91, dispute_ends_at 91..99
+  return { address: list[0].pubkey, grade: d[40], outcome: d[41], status: d[42], evidenceRoot: d.subarray(43, 75).toString("hex"), settledAt: Number(d.readBigInt64LE(83)), disputeEndsAt: Number(d.readBigInt64LE(91)) };
+}
+/** "6,440,000" / "6.4M" / "12.5K" -> a number (NaN when it is not one). */
+const amountOf = (s) => { const m = String(s ?? "").trim().match(/^([0-9][0-9,]*(?:\.[0-9]+)?)\s*([KMB])?$/i); return m ? Number(m[1].replace(/,/g, "")) * ({ K: 1e3, M: 1e6, B: 1e9 }[m[2]?.toUpperCase()] ?? 1) : NaN; };
 /** Presses a hold-to-confirm button: Enter on the focused button confirms at once (HoldButton's keyboard path). */
 async function hold(page, name, { timeout = 30_000 } = {}) {
   const b = page.getByRole("button", { name }).first();
@@ -389,6 +430,36 @@ await flow("creator", [
     await until(`${after.holders} holders on the coin page`, async () => { const x = await bodyText(A.page); const h = (x.match(/HOLDERS\s*\n?\s*([0-9][^\n]*)/i) ?? [])[1]; return h && Number(h.replace(/[^0-9.]/g, "")) === Number(after.holders); }, { timeout: 60_000, every: 2000 });
     return `visitor holds ${bal} $${SYM} (chain); holders ${before} -> ${after.holders} (indexer and page)`;
   }],
+  // soft: the stream steps below do not depend on it
+  ["the coin page shows what the visitor holds; selling a quarter lands on chain", () => A.page, async () => {
+    if (!S.coin) pending("no coin was launched above");
+    const bal0 = await tokenBalance(A.address, S.coin.mint);
+    if (!(bal0 > 0)) throw new Error(`the visitor holds no $${SYM} on chain (${bal0}), so there is nothing to show or sell`);
+    await go(A.page, `/coins/${SYM}`);
+    await A.page.getByRole("heading", { name: `$${SYM}` }).first().waitFor({ timeout: 30_000 });
+    // the position card: "You hold" (or "Your level" when the coin has holder levels), then "<amount> $SYM"; "Not a holder yet" while it reads 0
+    const holdRe = new RegExp(`(?:YOU HOLD|YOUR LEVEL)[\\s\\S]{0,160}?\\s+([0-9][0-9.,]*\\s*[KMB]?)\\s*\\$${SYM}`, "i");
+    const shown = await until(`a non-zero "You hold" for $${SYM} on the coin page`, async () => {
+      const t = await bodyText(A.page);
+      const m = t.match(holdRe);
+      const v = m ? amountOf(m[1]) : NaN;
+      if (/Not a holder yet/i.test(t) || !(v > 0)) throw new Error(`the page reads ${m ? `"${m[1]}"` : "no held amount"}${/Not a holder yet/i.test(t) ? ' and "Not a holder yet"' : ""}`);
+      return m[1];
+    }, { timeout: 45_000, every: 1500 });
+    const held = amountOf(shown);
+    if (Math.abs(held - bal0) > Math.max(1, bal0 * 0.02)) throw new Error(`the page shows ${shown} $${SYM} held, the chain ${bal0}`);
+    // the trade box: Sell (the toggle shows once the wallet holds some), 25%, hold to sell
+    await clickTab(A.page, "Sell");
+    await A.page.getByRole("button", { name: "25%", exact: true }).first().click({ timeout: 15_000 });
+    const t0 = Date.now();
+    await hold(A.page, /Hold to sell/, { timeout: 30_000 });
+    const said = await waitText(A.page, new RegExp(`Sold [^\\n]*\\$${SYM}[^\\n]*`), { timeout: 90_000, errRe: /Couldn't sell[^\n]*|dry run failed[^\n]*|Simulation failed[^\n]*|payout moved[^\n]*|insufficient[^\n]*/i });
+    const bal1 = await until(`less $${SYM} in the visitor's token account (chain)`, async () => { const b = await tokenBalance(A.address, S.coin.mint); return b < bal0 && { b }; }, { timeout: 60_000 }).then((x) => x.b);
+    if (!(bal1 > 0)) throw new Error(`a 25% sell left ${bal1} $${SYM}: it sold everything`);
+    if (Math.abs(bal0 - bal1 - bal0 * 0.25) > bal0 * 0.02) throw new Error(`sold ${bal0 - bal1} of ${bal0} $${SYM}, not about a quarter`);
+    const sig = await until("a successful Meteora DBC swap from the visitor (chain)", () => landedTx(A.address, DBC, t0), { timeout: 30_000 });
+    return `page "You hold" ${shown} = chain ${bal0}; "${said}"; chain ${bal0} -> ${bal1} $${SYM}, tx ${sig}`;
+  }, { soft: true }],
   ["go live from the fake phone camera over WHIP", () => B.page, async () => {
     await go(B.page, "/studio/live");
     await B.page.getByRole("button", { name: /Start camera/ }).first().click({ timeout: 30_000 });
@@ -459,8 +530,9 @@ await flow("markets", [
     const perps = await until("the seeded perp in the indexer", async () => { const p = await api("/v1/perps"); return p.length && p; }, { timeout: 60_000 });
     const perp = perps.find((p) => p.sym === "BOTS-SWEEP") ?? perps[0];
     const markets = await api("/v1/markets");
-    const market = markets.find((m) => m.id === BOOT.seeded.market.slug || /Blue wins/i.test(m.question)) ?? markets[0];
-    if (!market) throw new Error("the seeded market is not in the indexer");
+    // /v1/markets ids are MarketLink addresses (this run also has a short e2e market that is not in the app's catalog: never markets[0])
+    const market = markets.find((m) => m.id === BOOT.seeded.market.link);
+    if (!market) throw new Error(`the seeded market ${BOOT.seeded.market.link} is not in the indexer (it has ${markets.map((m) => m.id).join(", ") || "none"})`);
     await go(C.page, "/markets");
     await until(`${perp.sym} on the Markets page`, async () => (await bodyText(C.page)).includes(perp.sym), { timeout: 45_000, every: 1500 });
     await clickTab(C.page, "All markets");
@@ -473,6 +545,23 @@ await flow("markets", [
     S.perp = perp;
     return `market "${market.question}" (${market.yes}%), perp ${perp.sym} mark ${perp.mark}¢ matches the page`;
   }],
+  // soft: the open below is still tried (and says how many tries it took)
+  ["the perp's mark is fresh: the keeper's pokes land about every 3 s", () => C.page, async () => {
+    if (!S.perp?.id) pending("no perp address from the step above");
+    const okSigs = async () => (await rpc("getSignaturesForAddress", [S.perp.id, { limit: 100, commitment: "confirmed" }])).filter((x) => !x.err).map((x) => x.signature);
+    const data = async () => (await accountBytes(S.perp.id))?.data.toString("base64");
+    const seen = new Set(await okSigs());
+    const d0 = await data();
+    const t0 = Date.now();
+    await sleep(12_000);
+    const fresh = (await okSigs()).filter((x) => !seen.has(x));
+    const d1 = await data();
+    const secs = (Date.now() - t0) / 1000;
+    if (d0 === d1) throw new Error(`the PerpMarket account ${S.perp.id} did not change in ${secs.toFixed(0)} s: no mark poke landed (the keeper pokes every KEEPER_POKE_MS = 3000 ms)`);
+    if (fresh.length < 3) throw new Error(`only ${fresh.length} successful transaction(s) touched the PerpMarket in ${secs.toFixed(0)} s; pokes every 3 s land about ${Math.floor(secs / 3)}`);
+    const ix = (await apiOr("/v1/perps", [])).find((p) => p.id === S.perp.id);
+    return `${fresh.length} successful pokes on the PerpMarket in ${secs.toFixed(0)} s (one per ${(secs / fresh.length).toFixed(1)} s), account changed; indexer: last mark ${ix?.lastMarkAt ? `${Math.round((Date.now() - ix.lastMarkAt) / 1000)} s ago` : "n/a"}, typical gap ${ix?.markEverySecs ?? "n/a"} s`;
+  }, { soft: true }],
   ["place a small perp trade (Play mode)", () => C.page, async () => {
     const pts = await until("the viewer's free points (chain)", async () => (await pointsOf(C.address)) > 0 || false, { timeout: 90_000, every: 3000 });
     // a small order that fits the side's room (1% of the seeded pool's depth): 1x leverage, 10 pts
@@ -494,9 +583,119 @@ await flow("markets", [
         .catch((e) => { if (/still settling|does not cover its window/.test(e.message) && tries < 12) return ""; throw e; });
       if (!opened) { console.log(`  perp: the market's price is still settling (try ${tries}); again in 20 s`); await sleep(20_000); }
     }
-    const pos = await until("a perp position for the viewer (indexer)", async () => (await wallet(C.address))?.positions?.find((p) => p.kind === "perp"), { timeout: 60_000 });
+    S.perpTries = tries;
+    const pos = await until("a perp position for the viewer (indexer)", async () => (await wallet(C.address))?.positions?.find((p) => p.kind === "perp" && p.status === "open"), { timeout: 60_000 });
     await until("a successful onair_perps transaction (chain)", () => landedTx(C.address, PROGRAMS.onair_perps, t0), { timeout: 30_000 });
+    S.perpPos = pos;
     return `perp position ${pos.id} (${pos.side ?? ""}) opened on try ${tries}`;
+  }],
+  ["the open did not wait on the mark window (at most 2 tries)", () => C.page, async () => {
+    if (S.perpTries === undefined) pending("no open was tried above");
+    if (S.perpTries > 2) throw new Error(`the open needed ${S.perpTries} tries, refused as "still settling" (the average mark did not cover its window) ${S.perpTries - 1} time(s): the keeper's 3 s pokes are not keeping the mark fresh`);
+    return `opened on try ${S.perpTries}`;
+  }, { soft: true }],
+  ["close the perp position from the app; it closes on chain and in the indexer", () => C.page, async () => {
+    if (!S.perpPos) pending("no perp position was opened above");
+    const pos = S.perpPos;
+    await go(C.page, `/markets/${S.perp.sym}`);
+    const sec = C.page.locator("section").filter({ has: C.page.getByRole("heading", { name: "Your perp positions" }) }).first();
+    const btn = sec.getByRole("button", { name: "Close", exact: true }).first();
+    await btn.waitFor({ state: "visible", timeout: 45_000 }).catch(async () => { throw new Error(`no Close button under "Your perp positions" (it reads "${(await sec.innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 200)}")`); });
+    await until('"Close" to be enabled (the position open, not confirming)', () => btn.isEnabled(), { timeout: 60_000, every: 1000 });
+    const t0 = Date.now();
+    await btn.click();
+    // the app's close has no error toast (a refusal shows only as a page error, logged above): the chain decides
+    const toast = await waitText(C.page, new RegExp(`Closed ${S.perp.sym}[^\\n]*`), { timeout: 60_000 }).catch(() => null);
+    await until(`the PerpPosition account ${pos.id} to be closed (chain)`, async () => (await accountBytes(pos.id)) === null, { timeout: 60_000, every: 2000 })
+      .catch((e) => { throw new Error(`${e.message}; the page ${toast ? `said "${toast}"` : `showed no "Closed ${S.perp.sym}" toast`}`); });
+    const sig = await until("a successful onair_perps transaction from the viewer (chain)", () => landedTx(C.address, PROGRAMS.onair_perps, t0), { timeout: 30_000 });
+    const closed = await until("the position closed in the indexer (PositionClosed)", async () => (await wallet(C.address))?.positions?.find((p) => p.kind === "perp" && p.id === pos.id && p.status === "closed"), { timeout: 60_000, every: 3000 });
+    const stillOpen = (await wallet(C.address))?.positions?.some((p) => p.kind === "perp" && p.id === pos.id && p.status === "open");
+    if (stillOpen) throw new Error(`the indexer still lists ${pos.id} as open next to its PositionClosed`);
+    return `${toast ?? "(no toast seen)"}; account closed, tx ${sig}; indexer: closed, payout ${closed.payout}, pnl ${closed.pnl}`;
+  }, { soft: true }],
+]);
+
+// ================================================================ market trade (the seeded house market, from the stream room)
+// <!-- sntry-bypass: Onair app code, not Sntry marketing copy; "Portfolio" is the name of an app route (/portfolio) under test -->
+/** Opens Botball's room and its Markets tab (phone layout); returns the row of the market whose question starts like `question`. */
+async function roomMarketRow(page, question) {
+  await go(page, "/live/botball");
+  await until("the Botball room", async () => /Botball/.test(await page.locator("h1").first().innerText().catch(() => "")), { timeout: 30_000, every: 1000 });
+  await clickTab(page, "Markets");
+  const row = page.locator("[data-market]").filter({ hasText: question.slice(0, 30), visible: true }).first();
+  await row.waitFor({ state: "visible", timeout: 45_000 }).catch(async () => {
+    const rows = await page.locator("[data-market]").evaluateAll((els) => els.map((e) => e.innerText.replace(/\s+/g, " ").slice(0, 100)));
+    throw new Error(`no market row "${question.slice(0, 30)}…" in the room's Markets tab (rows: ${JSON.stringify(rows)})`);
+  });
+  return row;
+}
+const MARKET_ERR = /dry run failed[^\n]*|Simulation failed[^\n]*|insufficient funds[^\n]*|Market not found[^\n]*|Nothing to sell[^\n]*/i;
+await flow("market trade", [
+  ["one-tap Yes in Botball's Markets tab buys YES: the tx lands and the price moves", () => C.page, async () => {
+    const sm = BOOT.seeded?.market;
+    if (!sm?.link || !sm.pmMarket) pending("no seeded house market on this chain (see the markets flow)");
+    const ix = (await apiOr("/v1/markets", [])).find((m) => m.id === sm.link);
+    if (ix?.status && ix.status !== "open") throw new Error(`the seeded market is ${ix.status} in the indexer, not open`);
+    const question = String(ix?.question || sm.question || "");
+    const pm0 = await pmMarketState(sm.pmMarket);
+    const yes0 = await tokenBalance(C.address, pm0.yesMint);
+    if (yes0 > 0) throw new Error(`the viewer already holds ${yes0} YES before the buy`);
+    S.mk = { link: sm.link, pm: sm.pmMarket, yesMint: pm0.yesMint, question };
+    const row = await roomMarketRow(C.page, question);
+    const yesBtn = row.getByRole("button", { name: /^Yes \d+¢$/ }).first();
+    await yesBtn.waitFor({ state: "visible", timeout: 30_000 });
+    await until('the row\'s "Yes" button to be enabled (the market open)', () => yesBtn.isEnabled(), { timeout: 30_000, every: 1000 })
+      .catch(async (e) => { throw new Error(`${e.message}; the row reads "${(await row.innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 160)}"`); });
+    const before = (await row.innerText()).replace(/\s+/g, " ");
+    const t0 = Date.now();
+    await yesBtn.click();
+    await until('"✓ Sell YES" on the row (the app counts the buy)', async () => {
+      if (/Sell YES/.test(await row.innerText().catch(() => ""))) return true;
+      const e = (await bodyText(C.page)).match(MARKET_ERR);
+      if (e) throw Object.assign(new Error(`the page said: ${e[0]}`), { fatal: true });
+      return false;
+    }, { timeout: 90_000, every: 1000 });
+    const yes1 = await until("YES tokens in the viewer's account (chain)", async () => { const b = await tokenBalance(C.address, pm0.yesMint); return b > 0 && b; }, { timeout: 60_000 });
+    const sig = await until("a successful pm-AMM swap from the viewer (chain)", () => landedTx(C.address, PM_AMM, t0), { timeout: 30_000 });
+    const pm1 = await pmMarketState(sm.pmMarket);
+    if (pm1.reserveYes === pm0.reserveYes && pm1.reserveNo === pm0.reserveNo) throw new Error(`the pm-AMM reserves did not move (YES ${pm0.reserveYes}, NO ${pm0.reserveNo}) although ${yes1} YES arrived`);
+    const after = (await row.innerText()).replace(/\s+/g, " ");
+    const chance = (t) => (t.match(/(\d+)% chance/) ?? [])[1];
+    S.mk.buySig = sig;
+    return `bought ${yes1} YES, tx ${sig}; pool YES ${pm0.reserveYes} -> ${pm1.reserveYes}, NO ${pm0.reserveNo} -> ${pm1.reserveNo}; page ${chance(before) ?? "?"}% -> ${chance(after) ?? "?"}% chance`;
+  }],
+  ["after a reload the position is still there (✓ Sell YES on the row, YES on Portfolio)", () => C.page, async () => {
+    if (!S.mk?.buySig) pending("no YES was bought above");
+    await C.page.reload({ waitUntil: "domcontentloaded" });
+    const row = await roomMarketRow(C.page, S.mk.question);
+    await until('"✓ Sell YES" on the row after the reload (rebuilt from the YES balance)', async () => /Sell YES/.test(await row.innerText().catch(() => "")), { timeout: 60_000, every: 1000 })
+      .catch(async (e) => { throw new Error(`${e.message}; the row reads "${(await row.innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 160)}"`); });
+    await go(C.page, "/portfolio");
+    await clickTab(C.page, "Positions").catch(() => {});
+    const line = await until("the market position on Portfolio (question · YES, shares)", async () => {
+      const t = await bodyText(C.page);
+      const l = t.split("\n").find((x) => x.includes(S.mk.question.slice(0, 24)) && /· YES/.test(x));
+      return l && /shares/.test(t) && l.trim();
+    }, { timeout: 45_000, every: 1500 });
+    return `row shows ✓ Sell YES; Portfolio lists "${line.slice(0, 100)}"`;
+  }],
+  ["sell YES from the row: the YES tokens are gone on chain", () => C.page, async () => {
+    if (!S.mk?.buySig) pending("no YES was bought above");
+    const row = await roomMarketRow(C.page, S.mk.question);
+    const sell = row.getByRole("button", { name: /Sell YES/ }).first();
+    await sell.waitFor({ state: "visible", timeout: 30_000 });
+    await until('"✓ Sell YES" to be enabled', () => sell.isEnabled(), { timeout: 30_000, every: 1000 });
+    const pm0 = await pmMarketState(S.mk.pm);
+    const t1 = Date.now();
+    await sell.click();
+    const said = await waitText(C.page, /Sold for [^\n]*/, { timeout: 90_000, errRe: MARKET_ERR }).catch((e) => { if (e.fatal) throw e; return null; });
+    await until("the viewer's YES balance back to 0 (chain)", async () => (await tokenBalance(C.address, S.mk.yesMint)) === 0, { timeout: 60_000 })
+      .catch(async (e) => { throw new Error(`${e.message}; still ${await tokenBalance(C.address, S.mk.yesMint)} YES; the page ${said ? `said "${said}"` : 'showed no "Sold for" toast'}`); });
+    const sig = await until("a successful pm-AMM swap from the viewer after the sell (chain)", async () => { const s = await landedTx(C.address, PM_AMM, t1); return s && s !== S.mk.buySig && s; }, { timeout: 30_000 });
+    const pm1 = await pmMarketState(S.mk.pm);
+    await until('the row back to "Yes N¢" (no Sell YES)', async () => !/Sell YES/.test(await row.innerText().catch(() => "Sell YES")), { timeout: 30_000, every: 1000 });
+    return `${said ?? "(no toast seen)"}; 0 YES left on chain, tx ${sig}; pool YES ${pm0.reserveYes} -> ${pm1.reserveYes}`;
   }],
 ]);
 
@@ -521,6 +720,78 @@ await flow("pages", [
     const h = await A.page.locator("h1, h2").first().innerText().catch(() => "");
     if (!/how the rooms work/i.test(h)) throw new Error(`the first heading reads "${h.slice(0, 80)}", not the explainer's`);
     return `loaded: "${h.slice(0, 80)}" (${t.length} chars)`;
+  }],
+]);
+
+// ================================================================ house market resolver (the short e2e house market; last, so its waits overlap the flows above)
+const OUTCOME_CODE = { YES: 1, NO: 2, VOID: 3 };
+await flow("house market", [
+  ["the house runner publishes its verdict record (/live/markets/<link>.json)", () => null, async () => {
+    if (!HM) {
+      if (process.env.E2E_MARKET_ERROR) throw new Error(`the workflow could not open the short e2e house market: ${process.env.E2E_MARKET_ERROR}`);
+      pending(process.env.SEEDED_MARKET ? "E2E_MARKET_JSON is not set (the workflow's short-market step did not run)" : "no seeded house market on this chain (pm-AMM or token metadata missing), so no short one either");
+    }
+    if (HM.error) throw new Error(`the short e2e house market's record is unreadable: ${HM.error}`);
+    const { link, endTs } = HM;
+    const wait = Math.max(90_000, endTs * 1000 - Date.now() + 240_000);
+    console.log(`  house market ${link} ends ${new Date(endTs * 1000).toISOString()} (${Math.round((endTs * 1000 - Date.now()) / 1000)} s from now); waiting up to ${Math.round(wait / 1000)} s for its record`);
+    const rec = await until(`the record /live/markets/${link}.json in state "landed"`, async () => {
+      const r = await fetch(`${SERVICES}/live/markets/${link}.json`, { signal: AbortSignal.timeout(10_000) });
+      if (r.status === 404) throw new Error("404: no observation yet");
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      if (["other", "expired", "closed"].includes(j.state)) throw Object.assign(new Error(`the runner gave up on the market: state "${j.state}"${j.lastError ? ` (last error: ${j.lastError})` : ""}`), { fatal: true });
+      if (j.state !== "landed") throw new Error(`state "${j.state}", ${j.attempts ?? 0} send(s)${j.lastError ? `, last error: ${j.lastError}` : ""}`);
+      return j;
+    }, { timeout: wait, every: 5000 }).catch(async (e) => {
+      const st = await fetch(`${SERVICES}/live/status`, { signal: AbortSignal.timeout(10_000) }).then((r) => r.json()).catch(() => null);
+      throw new Error(`${e.message}; the house runner's /status markets: ${JSON.stringify(st?.markets ?? "(none: is HOUSE_MARKET_RULES set in its container?)").slice(0, 400)}`);
+    });
+    if (rec.link !== link) throw new Error(`the record names link ${rec.link}`);
+    if (rec.rule?.id !== HM.rule?.id) throw new Error(`the record's rule is ${rec.rule?.id}, the market's ${HM.rule?.id}`);
+    if (Number(rec.endTs) !== Number(endTs)) throw new Error(`the record's endTs ${rec.endTs} is not the market's ${endTs}`);
+    if (!(rec.observedAt >= endTs * 1000)) throw new Error(`observed at ${new Date(rec.observedAt).toISOString()}, before the market's end`);
+    const root = createHash("sha256").update(String(rec.evidence), "utf8").digest("hex");
+    if (root !== rec.evidenceRoot) throw new Error(`sha256 of the record's evidence is ${root}, its evidenceRoot ${rec.evidenceRoot}`);
+    const ev = JSON.parse(rec.evidence);
+    if (ev.link !== link || ev.outcome !== rec.outcome || ev.rule !== rec.rule.id) throw new Error(`the evidence (${rec.evidence.slice(0, 200)}) does not match the record`);
+    const sc = rec.observation?.score ?? {};
+    const want = sc.blue > sc.red ? "YES" : sc.blue < sc.red ? "NO" : "VOID";
+    if (rec.outcome !== want) throw new Error(`Red ${sc.red} Blue ${sc.blue} decides ${want} under ${rec.rule.id}, the record says ${rec.outcome}`);
+    if (!rec.signature) throw new Error("the landed record carries no signature");
+    const tx = await rpc("getTransaction", [rec.signature, { encoding: "json", maxSupportedTransactionVersion: 0, commitment: "confirmed" }]);
+    if (!tx || tx.meta?.err) throw new Error(`the verdict transaction ${rec.signature} ${tx ? `failed: ${JSON.stringify(tx.meta.err)}` : "is not on chain"}`);
+    S.hm = { link, rec };
+    return `${rec.outcome} (Botball match ${rec.observation.matchNo}: Red ${sc.red}, Blue ${sc.blue}, checkpoint #${rec.observation.checkpoint?.windowId}) observed ${Math.round((rec.observedAt - endTs * 1000) / 1000)} s after the end; evidence root checks; tx ${rec.signature}`;
+  }],
+  ["a FEED verdict for the market link is on chain", () => null, async () => {
+    if (!S.hm) pending("no landed verdict record above");
+    const v = await until("a Verdict account whose subject is the link (onair_proof, chain)", () => verdictFor(S.hm.link), { timeout: 60_000, every: 3000 });
+    const code = OUTCOME_CODE[S.hm.rec.outcome];
+    if (v.grade !== 0) throw new Error(`verdict ${v.address} has grade ${v.grade}, not F (0)`);
+    if (v.outcome !== code) throw new Error(`verdict ${v.address} has outcome ${v.outcome}, the record ${S.hm.rec.outcome} (${code})`);
+    if (v.evidenceRoot !== S.hm.rec.evidenceRoot) throw new Error(`verdict ${v.address} has evidence root ${v.evidenceRoot}, the record ${S.hm.rec.evidenceRoot}`);
+    if (![1, 2].includes(v.status)) throw new Error(`verdict ${v.address} has status ${v.status}, not PROVISIONAL (1) or FINAL (2)`);
+    if (v.settledAt < HM.endTs) throw new Error(`verdict settled at ${v.settledAt}, before the market's end ${HM.endTs}`);
+    S.hm.verdict = v;
+    return `verdict ${v.address}: grade F, outcome ${S.hm.rec.outcome}, status ${v.status === 2 ? "FINAL" : "PROVISIONAL"}, dispute window ends ${new Date(v.disputeEndsAt * 1000).toISOString()}`;
+  }],
+  ["the keeper finalizes it after the 600 s dispute window and resolves the market", () => null, async () => {
+    if (!S.hm?.verdict) pending("no verdict on chain above");
+    const v = S.hm.verdict, code = OUTCOME_CODE[S.hm.rec.outcome];
+    const due = v.disputeEndsAt * 1000;
+    const wait = due - Date.now() + 180_000;
+    const budget = Number(process.env.E2E_RESOLVE_BUDGET_MS ?? 900_000);
+    if (wait > budget) pending(`the dispute window ends ${Math.round((due - Date.now()) / 1000)} s from now, past this run's ${Math.round(budget / 60_000)} min budget for this wait (E2E_RESOLVE_BUDGET_MS): the record and the verdict were asserted, the keeper's resolve was not waited for`);
+    const l = await until("the MarketLink to leave OPEN (keeper: finalize, then resolve_market)", async () => { const x = await marketLinkState(S.hm.link); return x && x.status !== 0 && x; }, { timeout: Math.max(90_000, wait), every: 5000 })
+      .catch(async (e) => { const v2 = await verdictFor(S.hm.link).catch(() => null); throw new Error(`${e.message}; the verdict's status is ${v2?.status} (2 = FINAL), the dispute window ended ${Math.round((Date.now() - due) / 1000)} s ago`); });
+    const okStatus = code === 3 ? [2, 3] : [1, 3];
+    if (!okStatus.includes(l.status)) throw new Error(`the MarketLink is ${LINK_STATUS[l.status] ?? l.status}, expected ${okStatus.map((s) => LINK_STATUS[s]).join(" or ")} for a ${S.hm.rec.outcome} verdict`);
+    if (l.outcome !== code) throw new Error(`the MarketLink's outcome is ${l.outcome}, the verdict's ${code}`);
+    const v2 = await verdictFor(S.hm.link);
+    if (v2?.status !== 2) throw new Error(`the market resolved but the verdict's status is ${v2?.status}, not FINAL (2)`);
+    const ix = (await apiOr("/v1/markets", [])).find((m) => m.id === S.hm.link);
+    return `MarketLink ${LINK_STATUS[l.status]} with outcome ${S.hm.rec.outcome}, verdict FINAL, ${Math.round((Date.now() - due) / 1000)} s after the window; indexer status "${ix?.status ?? "n/a"}"`;
   }],
 ]);
 

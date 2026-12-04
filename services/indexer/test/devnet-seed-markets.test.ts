@@ -1,7 +1,9 @@
 /** --seed-markets planning (src/devnet/bootstrap-devnet.ts): what it costs, how many daily claims it takes, and the house market's pm-AMM id. */
 import { describe, expect, it } from "vitest";
-import { fundersFor, marketIdFor, mergeSeeded, SEED_MARKETS, seedMarketsCost, vaultDepositSettled } from "../src/devnet/bootstrap-devnet.ts";
+import { e2eMarketIdFor, fundersFor, marketIdFor, mergeSeeded, SEED_MARKETS, seedMarketsCost, vaultDepositSettled } from "../src/devnet/bootstrap-devnet.ts";
 import { PTS } from "../src/dev/local.ts";
+import { readFileSync } from "node:fs";
+import { SEED, seedQuestion } from "../src/dev/seed.ts";
 
 describe("seed markets plan", () => {
   it("one throwaway daily claim per started 1,000 points", () => {
@@ -28,6 +30,15 @@ describe("seed markets plan", () => {
     expect(a).toBe(marketIdFor("AjQFFgm2ThUTJwcraEjeWe99fDVy2FFNPVSot2EgQAE1"));
     expect(a).not.toBe(marketIdFor("7aEyu1PA6NpJyK2cxK3zT2tf2krn2VyEKWYddy6EVS1d"));
     expect(a >= 8_000_000n && a < 9_000_000n).toBe(true);
+  });
+
+  it("gives the e2e run's short house market its own id range, never the seeded market's", () => {
+    for (const h of ["AjQFFgm2ThUTJwcraEjeWe99fDVy2FFNPVSot2EgQAE1", "7aEyu1PA6NpJyK2cxK3zT2tf2krn2VyEKWYddy6EVS1d"]) {
+      const e = e2eMarketIdFor(h);
+      expect(e).toBe(e2eMarketIdFor(h));
+      expect(e >= 9_000_000n && e < 10_000_000n).toBe(true);
+      expect(e).not.toBe(marketIdFor(h));
+    }
   });
 });
 
@@ -62,5 +73,19 @@ describe("seeded record across runs (devnet/bootstrap.json)", () => {
     expect(vaultDepositSettled(undefined, "oracle", ORACLE, cap / 2n, cap)).toBe(false);
     expect(vaultDepositSettled(undefined, "oracle", ORACLE, cap, cap)).toBe(true); // an older record without flags: the value says so
     expect(vaultDepositSettled(marketsRun, "oracle", "NewVau1t11111111111111111111111111111111111", cap / 2n, cap)).toBe(false); // another vault (a fresh cluster)
+  });
+});
+
+describe("the seeded house market's question and rule", () => {
+  it("says what the house runner decides it by, with the closing day; the on-chain pm-AMM name stays short", () => {
+    expect(seedQuestion(1_796_836_978)).toBe("Blue leads the Botball match when this market closes (Dec 9)");
+    expect(SEED.rule.id).toBe("botball.blue-leads-at-end.v1");
+    expect(SEED.marketName.length).toBeLessThanOrEqual("Blue wins the set".length);
+  });
+
+  it("devnet/bootstrap.json (what the next indexer-deploy publishes through seed-meta.mjs) holds the same question and rule", () => {
+    const m = JSON.parse(readFileSync(new URL("../../../devnet/bootstrap.json", import.meta.url), "utf8")).seeded.market;
+    expect(m.question).toBe(seedQuestion(m.endTs));
+    expect(m.rule).toEqual(SEED.rule);
   });
 });

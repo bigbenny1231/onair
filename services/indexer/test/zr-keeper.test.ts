@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { generateKeyPairSigner, type Instruction } from "@solana/kit";
 import { ChainError, OnairClient, SYSTEM_PROGRAM } from "../src/chain/onair-client.ts";
+import { PM_AMM_PROGRAM } from "../src/chain/onair-ix.ts";
 import { claimsOver, CLOSE_GRACE_SECS, Keeper, pooled, POSITION_CLAIMED_OFFSET, RIDE_STATUS_OFFSET, runPokes } from "../src/keeper/keeper.ts";
 
 const ZERO = "11111111111111111111111111111111";
@@ -437,21 +438,58 @@ describe("final round: closeProof is incremental (no full scan of the proof prog
 });
 const PROOF_CLAIM_GRACE_SECS_ = 30 * 24 * 3600;
 
+/** A fake RPC for the poke loop: blockhashes, sends (decoded wire), pm-AMM markets (by address) and the chain clock. */
+function pokeRpc(c: Mock, o: { pm?: Map<string, { endTs: number; resolved: boolean } | null>; failPm?: boolean } = {}) {
+  const st = { blockhashes: 0, sends: [] as { wire: string; opts: any }[], pmReads: 0, clockReads: 0, hash: "" };
+  const codec = c.codec("onair_markets");
+  const endAt = codec.fieldOffset("Market", "end_ts"), resolvedAt = codec.fieldOffset("Market", "resolved");
+  const ok = <T>(v: T) => ({ send: async () => v });
+  (c as any).rpc = {
+    getLatestBlockhash: () => { st.blockhashes++; return ok({ value: { blockhash: st.hash, lastValidBlockHeight: 1000n } }); },
+    sendTransaction: (wire: string, opts: any) => { st.sends.push({ wire, opts }); return ok("sig"); },
+    getMultipleAccounts: (addrs: string[]) => {
+      st.pmReads++;
+      if (o.failPm) return { send: async () => { throw new Error("429"); } };
+      return ok({ value: addrs.map((a) => {
+        const m = o.pm?.get(String(a));
+        if (m === null) return null;
+        if (!m) return null;
+        const d = Buffer.alloc(resolvedAt + 64);
+        d.writeBigInt64LE(BigInt(m.endTs), endAt); d[resolvedAt] = m.resolved ? 1 : 0;
+        return { owner: PM_AMM_PROGRAM, data: [d.toString("base64"), "base64"] };
+      }) });
+    },
+  };
+  return st;
+}
+const addr = async () => (await generateKeyPairSigner()).address as string;
+const PM = await addr();
+const perp = (address: string, o: Record<string, unknown> = {}) => ({ address, data: { settle_kind: 0, cut_ts: BigInt(NOW + 3600), last_mark_ts: BigInt(NOW - 60), pm_market: PM, ...o } });
+const [PerpA, PmLive, PmResolved, PmEnded, PmGone, PerpLive, PerpResolved, PerpEnded, PerpGone, PerpCut, PerpSettled] = (await Promise.all(Array.from({ length: 11 }, addr))) as [string, string, string, string, string, string, string, string, string, string, string];
+async function pokeWorld(o: Parameters<typeof pokeRpc>[1] = { pm: new Map([[PM, { endTs: NOW + 7200, resolved: false }]]) }) {
+  const w = await world();
+  const st = pokeRpc(w.c, o);
+  st.hash = (await generateKeyPairSigner()).address;
+  (w.keeper as any).ixs.pokeMark = async (m: string) => ({ programAddress: SYSTEM_PROGRAM, accounts: [{ address: m, role: 1 }], data: new Uint8Array([1]) });
+  return { ...w, st };
+}
+
 describe("perp mark pokes on a slow chain", () => {
-  const perp = (addr: string) => ({ address: addr, data: { settle_kind: 0, cut_ts: BigInt(NOW + 3600), last_mark_ts: BigInt(NOW - 60), pm_market: "PmMarket111111111111111111111111111111111111" } });
-  it("does not send a second poke for a perp while the first may still be confirming", async () => {
-    const { c, keeper } = await world();
-    c.lists.PerpMarket = [perp("PerpA111111111111111111111111111111111111111")];
-    (keeper as any).ixs.pokeMark = async (m: string) => ({ programAddress: ZERO, accounts: [], data: new Uint8Array(), name: `poke:${m}` });
+  it("does not send a second poke for a perp while the first may still be landing; no priority fee, no confirm loop", async () => {
+    const { c, keeper, st } = await pokeWorld();
+    c.lists.PerpMarket = [perp(PerpA)];
     expect(await keeper.pokeMarks(NOW)).toHaveLength(1);
-    expect(await keeper.pokeMarks(NOW)).toHaveLength(0); // the chain still shows the old sample; the poke was sent a moment ago
-    expect(c.sent).toHaveLength(1);
-    expect(c.sent[0]!.opts.priorityFee).toBeUndefined(); // pokes skip the keeper's priority fee (one every 5 s per perp)
+    expect(await keeper.pokeMarks(NOW)).toHaveLength(0); // the poke was sent a moment ago
+    expect(st.sends).toHaveLength(1);
+    expect(c.sent).toHaveLength(0); // not through OnairClient.send (no getSignatureStatuses / rebroadcast / fresh retry)
+    expect(st.sends[0]!.opts).toMatchObject({ skipPreflight: true, maxRetries: 2n });
+    // no SetComputeUnitPrice (instruction 3) in the transaction: compute budget instructions are [2, u32] only
+    const raw = Buffer.from(st.sends[0]!.wire, "base64");
+    expect(raw.includes(Buffer.from([3, 0xe8, 0x03]))).toBe(false);
   });
-  it("pokes each perp about every 3 s, reading the perp list at most every 30 s", async () => {
-    const { c, keeper } = await world();
-    c.lists.PerpMarket = [perp("PerpA111111111111111111111111111111111111111")];
-    (keeper as any).ixs.pokeMark = async (m: string) => ({ programAddress: ZERO, accounts: [], data: new Uint8Array(), name: `poke:${m}` });
+  it("pokes each perp about every 3 s on one blockhash per 20 s, each poke a distinct transaction", async () => {
+    const { c, keeper, st } = await pokeWorld();
+    c.lists.PerpMarket = [perp(PerpA)];
     let scans = 0; const orig = c.accounts.bind(c); (c as any).accounts = async (p: any, name: string, f?: any) => { if (name === "PerpMarket") scans++; return orig(p, name, f); };
     const realNow = Date.now; let t = realNow();
     Date.now = () => t;
@@ -459,20 +497,164 @@ describe("perp mark pokes on a slow chain", () => {
       await keeper.pokeMarks(NOW);
       t += 2_000; await keeper.pokeMarks(NOW + 2); // under 3 s: not again
       t += 1_000; await keeper.pokeMarks(NOW + 3); // 3 s after the first: poked again
-      expect(c.sent).toHaveLength(2);
-      expect(scans).toBe(1);
+      expect(st.sends).toHaveLength(2);
+      expect(st.sends[0]!.wire).not.toBe(st.sends[1]!.wire); // same blockhash, different compute limit: not a duplicate
+      expect(st.blockhashes).toBe(1);
+      expect([scans, st.pmReads]).toEqual([1, 1]);
       t += 30_000; await keeper.pokeMarks(NOW + 33);
-      expect(scans).toBe(2);
+      expect([scans, st.pmReads]).toEqual([2, 2]); // the pm-AMM markets are read with the perp list, every 30 s
+      expect(st.blockhashes).toBe(2);
     } finally { Date.now = realNow; }
   });
-  it("starts passes on the clock while earlier ones wait for confirmation", async () => {
+  it("stops poking a perp whose pm-AMM market is resolved, ended or gone (MarkUnavailable), and at its cut", async () => {
+    const pm = new Map<string, { endTs: number; resolved: boolean } | null>([
+      [PmLive, { endTs: NOW + 7200, resolved: false }],
+      [PmResolved, { endTs: NOW + 7200, resolved: true }],
+      [PmEnded, { endTs: NOW - 1, resolved: false }],
+      [PmGone, null],
+    ]);
+    const { c, keeper, st } = await pokeWorld({ pm });
+    c.lists.PerpMarket = [
+      perp(PerpLive, { pm_market: PmLive }),
+      perp(PerpResolved, { pm_market: PmResolved }),
+      perp(PerpEnded, { pm_market: PmEnded }),
+      perp(PerpGone, { pm_market: PmGone }),
+      perp(PerpCut, { pm_market: PmLive, cut_ts: BigInt(NOW) }),
+      perp(PerpSettled, { pm_market: PmLive, settle_kind: 1 }),
+    ];
+    const acts = await keeper.pokeMarks(NOW);
+    expect(acts.map((a) => a.target)).toEqual([PerpLive]);
+    expect(st.sends).toHaveLength(1);
+  });
+  it("a 429 on a poke keeps the cached blockhash; a blockhash refusal drops it", async () => {
+    const { c, keeper, st } = await pokeWorld();
+    c.lists.PerpMarket = [perp(PerpA), perp(PerpLive)];
+    let fail = () => new Error("HTTP error (429): Too Many Requests");
+    (c as any).rpc.sendTransaction = () => ({ send: async () => { throw fail(); } });
+    expect((await keeper.pokeMarks(NOW)).map((a) => a.ok)).toEqual([false, false]);
+    expect(st.blockhashes).toBe(1);
+    (keeper as any).pokeSentAt.clear();
+    await keeper.pokeMarks(NOW);
+    expect(st.blockhashes).toBe(1); // still the cached one
+    fail = () => new Error("send failed", { cause: new Error("Transaction simulation failed: Blockhash not found") });
+    (keeper as any).pokeSentAt.clear();
+    await keeper.pokeMarks(NOW);
+    (keeper as any).pokeSentAt.clear();
+    await keeper.pokeMarks(NOW);
+    expect(st.blockhashes).toBe(2); // read again after the blockhash refusal
+  });
+  it("a pm-AMM read that fails leaves the perps poked as before", async () => {
+    const { c, keeper, st } = await pokeWorld({ failPm: true });
+    c.lists.PerpMarket = [perp(PerpA)];
+    expect(await keeper.pokeMarks(NOW)).toHaveLength(1);
+    expect(st.sends).toHaveLength(1);
+  });
+  it("reads no clock while there is nothing to poke, and the chain clock at most every 60 s (wall clock + skew between)", async () => {
+    const c = new Mock();
+    const st = pokeRpc(c, { pm: new Map([[PM, { endTs: NOW + 7200, resolved: false }]]) });
+    st.hash = (await generateKeyPairSigner()).address;
+    let clockReads = 0;
+    const keeper = new Keeper({ client: c, signer: await generateKeyPairSigner(), now: async () => { clockReads++; return NOW + 100; } });
+    (keeper as any).ixs.pokeMark = async (m: string) => ({ programAddress: SYSTEM_PROGRAM, accounts: [{ address: m, role: 1 }], data: new Uint8Array([1]) });
+    const realNow = Date.now; let t = realNow();
+    Date.now = () => t;
+    try {
+      c.lists.PerpMarket = [];
+      await keeper.pokeMarks();
+      expect(clockReads).toBe(0);
+      c.lists.PerpMarket = [perp(PerpA, { cut_ts: BigInt(NOW + 110) })];
+      t += 30_000; await keeper.pokeMarks();
+      expect([clockReads, st.sends.length]).toEqual([1, 1]);
+      for (let i = 0; i < 5; i++) { t += 3_000; await keeper.pokeMarks(); }
+      // the chain said NOW + 100 once; wall clock + skew carry it: NOW + 103, 106, 109 poke, NOW + 112 and 115 are past the cut (NOW + 110)
+      expect([clockReads, st.sends.length]).toEqual([1, 4]);
+      c.lists.PerpMarket = [perp(PerpA, { cut_ts: BigInt(NOW + 10_000) })];
+      t += 45_000; await keeper.pokeMarks(); // 60 s after the first read: read again
+      expect([clockReads, st.sends.length]).toEqual([2, 5]);
+    } finally { Date.now = realNow; }
+  });
+  it("starts passes on the clock even when one is slow", async () => {
     let started = 0;
-    const k = { now: async () => NOW, pokeMarks: async () => { started++; await new Promise((r) => setTimeout(r, 300)); return []; } } as unknown as Keeper;
+    const k = { pokeMarks: async () => { started++; await new Promise((r) => setTimeout(r, 300)); return []; } } as unknown as Keeper;
     const ac = new AbortController();
     const run = runPokes(k, 50, ac.signal);
     await new Promise((r) => setTimeout(r, 1050));
     ac.abort();
     await run;
     expect(started).toBeGreaterThanOrEqual(4); // one every 250 ms; waiting for each pass (300 ms, then 250 ms) would have started 2
+  });
+});
+
+describe("refused actions back off (not re-sent every pass forever)", () => {
+  const refuse = (c: Mock, err: () => Error) => { (c as any).send = async (ixs: Instruction[], opts: any) => { c.sent.push({ names: ixs.map((i: any) => i.name), opts }); throw err(); }; };
+  const act = (k: Keeper, target = "T1") => (k as any).act("resolve_market", target, async () => []) as Promise<any>;
+  it("a program refusal that is not about time: 10 min, then 20, 40, capped at 1 h; other targets and a success are not held", async () => {
+    const { c, keeper } = await world();
+    refuse(c, () => new ChainError("refused", { code: 6017, errorName: "WrongVerdict" }));
+    const realNow = Date.now; let t = realNow();
+    Date.now = () => t;
+    try {
+      expect(await act(keeper)).toMatchObject({ ok: false, error: "WrongVerdict" });
+      expect(await act(keeper)).toMatchObject({ ok: false, error: "WrongVerdict", backedOff: true });
+      expect(c.sent).toHaveLength(1);
+      await act(keeper, "T2"); expect(c.sent).toHaveLength(2); // another target: its own record
+      t += 10 * 60_000 - 1; await act(keeper); expect(c.sent).toHaveLength(2);
+      t += 1; await act(keeper); expect(c.sent).toHaveLength(3); // refused again: 20 min
+      t += 20 * 60_000 - 1; await act(keeper); expect(c.sent).toHaveLength(3);
+      t += 1; await act(keeper); expect(c.sent).toHaveLength(4); // 40 min
+      t += 40 * 60_000; await act(keeper); expect(c.sent).toHaveLength(5); // 80 min -> capped at 60
+      t += 60 * 60_000; await act(keeper); expect(c.sent).toHaveLength(6);
+      // it lands: the record is cleared
+      (c as any).send = async (_ixs: Instruction[], opts: any) => { c.sent.push({ names: [], opts }); return { signature: "ok", slot: 1, events: [], logs: [] }; };
+      t += 60 * 60_000; expect(await act(keeper)).toMatchObject({ ok: true });
+      expect((keeper as any).refused.size).toBe(1); // only T2 is left
+    } finally { Date.now = realNow; }
+  });
+  it("timing answers (TooEarly, DrawTooEarly, SlotHashUnavailable, NotEnoughResolvers ...), transport errors and claim_seed_dispute retry every pass", async () => {
+    const { c, keeper } = await world();
+    for (const name of ["TooEarly", "DrawTooEarly", "SlotHashUnavailable", "NotEnoughResolvers", "BeforeCut", "CloseNotReady"]) {
+      refuse(c, () => new ChainError("not yet", { code: 6000, errorName: name }));
+      const before = c.sent.length;
+      await act(keeper, name); await act(keeper, name);
+      expect(c.sent.length - before).toBe(2);
+    }
+    refuse(c, () => new ChainError("blockhash expired", { permanent: false }));
+    await act(keeper, "X"); await act(keeper, "X");
+    refuse(c, () => new Error("fetch failed"));
+    await act(keeper, "Y"); await act(keeper, "Y");
+    refuse(c, () => new ChainError("refused", { code: 6017, errorName: "WrongVerdict" }));
+    await (keeper as any).act("claim_seed_dispute", "Z", async () => []); await (keeper as any).act("claim_seed_dispute", "Z", async () => []);
+    expect(c.sent.filter((s) => s.opts).length).toBe(12 + 6);
+  });
+  it("a close refused for good is not sent again, and its call is not read again every closeouts pass", async () => {
+    const { c, keeper, stream } = await world();
+    const callAddr = (await generateKeyPairSigner()).address;
+    c.lists.Call = [{ address: callAddr, data: call(stream, { open_positions: 0 }) }];
+    let reads = 0; const orig = c.account.bind(c); (c as any).account = async (p: any, a: string, n?: string) => { if (a === callAddr) reads++; return orig(p, a, n); };
+    refuse(c, () => new ChainError("refused", { code: 6047, errorName: "BadRentReceiver" }));
+    await keeper.closeouts(NOW);
+    await keeper.closeouts(NOW + 10); // read again (acted on last pass), the refusal is answered from memory: nothing sent
+    await keeper.closeouts(NOW + 20); // nothing was sent last pass: the call waits CLOSE_RECHECK_SECS
+    expect(c.sent.filter((s) => s.names.includes("close_call"))).toHaveLength(1);
+    expect(reads).toBe(2);
+  });
+});
+
+describe("KEEPER_CLOSE_SCAN reaches the keeper", () => {
+  it("main.ts reads it, the compose file passes it, the devnet box sets 40", async () => {
+    const { readFileSync } = await import("node:fs");
+    const root = new URL("../../../", import.meta.url);
+    const read = (p: string) => readFileSync(new URL(p, root), "utf8");
+    expect(read("services/indexer/src/keeper/main.ts")).toMatch(/closeScan: num\(env\.KEEPER_CLOSE_SCAN, 200\)/);
+    expect(read("deploy/docker-compose.yml")).toMatch(/KEEPER_CLOSE_SCAN: \$\{KEEPER_CLOSE_SCAN:-200\}/);
+    expect(read("deploy/indexer/remote-setup.sh")).toMatch(/echo "KEEPER_CLOSE_SCAN=\$\{KEEPER_CLOSE_SCAN:-40\}"/);
+  });
+  it("closeScan bounds the calls read per closeouts pass", async () => {
+    const { c, stream } = await world();
+    const k = new Keeper({ client: c, signer: await generateKeyPairSigner(), now: async () => NOW, closeScan: 40 });
+    c.lists.Call = await Promise.all(Array.from({ length: 100 }, async () => ({ address: (await generateKeyPairSigner()).address, data: call(stream, { settled_at: BigInt(NOW - 60), open_positions: 1 }) })));
+    let reads = 0; const orig = c.account.bind(c); (c as any).account = async (p: any, a: string, n?: string) => { if (n === "Call") reads++; return orig(p, a, n); };
+    await k.closeouts(NOW);
+    expect(reads).toBe(40);
   });
 });

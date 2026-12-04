@@ -458,6 +458,8 @@ export class Views {
         id: r.address,
         streamId: String(d.stream),
         question: (m?.question as string) ?? `Segment ${d.segment}`,
+        // The rule the market's verdict is decided by (operator meta, e.g. a house market's: devnet/bootstrap.json seeded.market.rule).
+        ...(m?.rule && typeof m.rule === "object" ? { rule: m.rule } : {}),
         yes: voided ? 0.5 : n(m?.yes ?? (status === 1 || status === 3 ? (n(d.outcome) === 1 ? 1 : 0) : 0.5)),
         volume: sol(vm.get(r.address) ?? 0, n(d.mode)),
         closesIn: closesIn(ms(d.end_ts), nowMs),
@@ -502,6 +504,9 @@ export class Views {
         markEverySecs: markCadenceSecs(series),
         lastMarkAt: n(d.last_mark_ts) > 0 ? ms(d.last_mark_ts) : null,
         settled: n(d.settle_kind) !== 0,
+        // When the perp stops: PerpMarket.cut_ts, and close-only (no new positions) from cut_ts - close_only_secs.
+        cutAt: n(d.cut_ts) > 0 ? ms(d.cut_ts) : null,
+        closeOnlyAt: n(d.cut_ts) > 0 ? ms(n(d.cut_ts) - n(d.close_only_secs)) : null,
       });
     }
     return out;
@@ -939,7 +944,11 @@ export class Views {
       });
       if (cashed) pnl30[MODES[mode]!] += sol(n(p.data.payout) - n(p.data.stake), mode);
     }
+    const perpClosed = await this.db.events("name = 'PositionClosed' AND data->>'owner' = $1", [wallet], 200);
+    // A closed position's account can still sit in the accounts table until ingest sees it gone: its PositionClosed event wins.
+    const closedIds = new Set(perpClosed.map((e) => String(e.data.position)));
     for (const p of await this.db.accountsByName("PerpPosition", "AND data->>'owner' = $2", [wallet])) {
+      if (closedIds.has(p.address)) continue;
       const m = await this.db.account(String(p.data.market));
       const mode = n(m?.data.mode);
       const sym = utf8Hex(String(m?.data.sym ?? ""));
@@ -948,7 +957,7 @@ export class Views {
         status: "open", knockOut: n(p.data.ko_yes) / 10_000, maxGain: sol(n(p.data.collateral) * (n(m?.data.kind) === 1 ? 2 : 3), mode), mode: MODES[mode], at: ms(p.data.opened_at),
       });
     }
-    for (const e of await this.db.events("name = 'PositionClosed' AND data->>'owner' = $1", [wallet], 200)) {
+    for (const e of perpClosed) {
       const mode = n(e.data.mode);
       positions.push({ id: String(e.data.position), kind: "perp", label: "Perp", size: 0, entry: 0, status: "closed", payout: sol(e.data.payout, mode), pnl: sol(e.data.pnl, mode), mode: MODES[mode], at: n(e.block_time) * 1000, tx: e.signature });
       if (n(e.block_time) * 1000 > nowMs - 30 * 86400_000) pnl30[MODES[mode]!] += sol(e.data.pnl, mode);

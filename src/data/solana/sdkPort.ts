@@ -4,7 +4,7 @@
  * key when the wallet is an extension (one approval, then local signing up to the cap). Play needs points
  * in the internal onair_calls Wallet: a call tops it up from the PTS token account in the same approval.
  */
-import { actions, admin, CALL_PHASE, callsClient, dbcMath, math, coinsClient, COMMIT_KIND, decode, endSessionIxs, fromBase, marketsClient, perpsClient, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, proofClient, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, VOTE_ACTION, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
+import { actions, admin, anchorError, CALL_PHASE, callsClient, dbcMath, math, coinsClient, COMMIT_KIND, decode, endSessionIxs, friendlyError, fromBase, marketsClient, perpsClient, ensureAtaIx, MODE, modeMint, modeName, Onair, OnairTxError, OUTCOME, PANEL_KIND, pda, planSession, proofClient, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, VOTE_ACTION, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
 import { AccountRole, createSolanaRpcSubscriptions, getAddressDecoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
@@ -134,13 +134,35 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     return true;
   }
 
+  /**
+   * The token program that owns a mint (Token or Token-2022), which picks the owner's ATA. A mint never changes owner, so a definite answer
+   * is kept: one read per mint, and a later rate-limited read cannot send a balance to the wrong ATA (a Token-2022 coin read through the
+   * Token ATA shows 0). A failed read throws rather than guessing; a mint with no account (null) is taken as Token.
+   */
+  const mintPrograms = new Map<string, Address>();
+  async function mintProgram(mint: string): Promise<Address> {
+    const hit = mintPrograms.get(mint); if (hit) return hit;
+    const owner = await read.ownerOf(A(mint));
+    if (owner === null) return TOKEN_PROGRAM;
+    const prog = owner === TOKEN_2022_PROGRAM ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM;
+    mintPrograms.set(mint, prog);
+    return prog;
+  }
   async function tokenBal(owner: string, mint: string) {
-    const prog = (await read.ownerOf(A(mint))) ?? TOKEN_PROGRAM;
-    return onair.client.tokenBalance(await pda.ata(A(owner), A(mint), prog === TOKEN_2022_PROGRAM ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM));
+    return onair.client.tokenBalance(await pda.ata(A(owner), A(mint), await mintProgram(mint)));
   }
   async function tokenAddr(owner: string, mint: string) {
-    const prog = (await read.ownerOf(A(mint))) ?? TOKEN_PROGRAM;
-    return pda.ata(A(owner), A(mint), prog === TOKEN_2022_PROGRAM ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM);
+    return pda.ata(A(owner), A(mint), await mintProgram(mint));
+  }
+  /** A market's YES and NO outcome mints (pm-AMM yes_mint / no_mint behind its MarketLink): fixed at creation, read once. */
+  const outcomeMints = new Map<string, { yes: string; no: string }>();
+  async function outcomeMintsOf(link: string): Promise<{ yes: string; no: string } | undefined> {
+    const hit = outcomeMints.get(link); if (hit) return hit;
+    const l = await safe(() => read.marketLink(A(link))); const pm = l ? await safe(() => read.pmMarket(l.pmMarket)) : undefined;
+    if (!pm) return undefined;
+    const v = { yes: String(pm.yesMint), no: String(pm.noMint) };
+    outcomeMints.set(link, v);
+    return v;
   }
   async function internal(owner: string, m: Mode) { return (await read.wallet(await pda.calls.wallet(A(owner), code(m))))?.balance ?? 0n; }
 
@@ -272,7 +294,15 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
   async function withDelta<T>(owner: string, mint: string, run: () => Promise<T>) {
     const before = await tokenBal(owner, mint);
     const r = await run();
-    return { r, delta: (await tokenBal(owner, mint)) - before };
+    // The read right after confirmation can still be the old balance (a lagging node, or the RPC gate's 1 s reuse of an identical read):
+    // read again a few times before calling the change zero.
+    let delta = (await tokenBal(owner, mint)) - before;
+    for (const wait of [400, 800, 1600]) {
+      if (delta !== 0n) break;
+      await new Promise((res) => setTimeout(res, wait));
+      delta = (await tokenBal(owner, mint)) - before;
+    }
+    return { r, delta };
   }
   /** Real mode closes the wSOL account so proceeds land as SOL. The swap already confirmed: a rejected or failed unwrap must not turn the sale into an error. */
   const unwrapIfReal = async (m: Mode): Promise<boolean> => {
@@ -296,7 +326,8 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
   async function simGain(ixs: Instruction[], payer: TransactionSigner, watch: string, before: bigint, computeUnits: number): Promise<bigint> {
     let r: Awaited<ReturnType<typeof onair.simulate>>;
     try { r = await onair.simulate(ixs, payer, { computeUnits, accounts: [A(watch)] }); } catch { throw refuse("the network can't simulate it right now"); }
-    if (r.err) throw refuse("the dry run failed");
+    // A program refusal the person can act on (past the cut, market ended, side full…) says so in plain words, with its code (retryLagging reads it).
+    if (r.err) { const ae = anchorError(r.logs); const why = friendlyError(ae.code); throw why ? new OnairTxError(why, r.logs, ae.code) : refuse("the dry run failed"); }
     const d = r.accounts[0];
     if (!d || d.length < TOKEN_AMOUNT_OFFSET + 8) throw refuse("no token account in the dry run");
     const after = new DataView(d.buffer, d.byteOffset, d.byteLength).getBigUint64(TOKEN_AMOUNT_OFFSET, true);
@@ -479,7 +510,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     async eligible(owner) { return !!(await read.profile(await pda.core.profile(A(owner))))?.eligible; },
     async perp(address) {
       const p = await read.perpMarket(A(address));
-      return p ? { address, mode: mOf(p.mode), lastMark: p.lastMark, lastMarkTs: Number(p.lastMarkTs), borrowBpsHour: p.borrowBpsHour, maxLeverage: p.maxLeverage, gainCapK: p.gainCapK, settled: p.settledAt > 0n, moment: p.kind === 1 } : undefined;
+      return p ? { address, mode: mOf(p.mode), lastMark: p.lastMark, lastMarkTs: Number(p.lastMarkTs), borrowBpsHour: p.borrowBpsHour, maxLeverage: p.maxLeverage, gainCapK: p.gainCapK, settled: p.settledAt > 0n, moment: p.kind === 1, cutTs: Number(p.cutTs), closeOnlySecs: p.closeOnlySecs } : undefined;
     },
     async perpPosition(address) {
       const p = await read.perpPosition(A(address));
@@ -491,6 +522,28 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       return { link, mode: mOf(l.mode), reserveYes: pm.reserveYes, reserveNo: pm.reserveNo, resolved: pm.resolved, outcome: l.outcome, status: l.status, endTs: Number(l.endTs), voidAt: Number(l.voidAt), lZero: pm.lZero };
     },
     tokenBalance: tokenBal,
+    async marketShares(owner, links) {
+      const found: { link: string; yes: Address; no: Address }[] = [];
+      for (const link of links) {
+        const m = await outcomeMintsOf(link); if (!m) continue;
+        const [yes, no] = await Promise.all([tokenAddr(owner, m.yes), tokenAddr(owner, m.no)]).catch(() => [undefined, undefined] as const);
+        if (yes && no) found.push({ link, yes, no });
+      }
+      const out: Record<string, { yes: bigint; no: bigint }> = {};
+      const atas = found.flatMap((f) => [f.yes, f.no]);
+      for (let i = 0; i < atas.length; i += 100) {
+        const chunk = atas.slice(i, i + 100);
+        const { value } = await onair.rpc.getMultipleAccounts(chunk, { encoding: "base64", commitment: "confirmed" }).send();
+        (value as unknown as ({ data: readonly [string, string] } | null)[]).forEach((acc, j) => {
+          const f = found[(i + j) >> 1]!; const e = (out[f.link] ??= { yes: 0n, no: 0n });
+          // No account: none held. An SPL token account (Token or Token-2022) keeps its amount at byte 64.
+          const d = acc ? Uint8Array.from(atob(acc.data[0]), (c) => c.charCodeAt(0)) : undefined;
+          const amount = d && d.length >= TOKEN_AMOUNT_OFFSET + 8 ? new DataView(d.buffer, d.byteOffset, d.byteLength).getBigUint64(TOKEN_AMOUNT_OFFSET, true) : 0n;
+          if ((i + j) % 2 === 0) e.yes = amount; else e.no = amount;
+        });
+      }
+      return out;
+    },
     async coinPool(mint) {
       const coin = await read.coin(await pda.coins.coin(A(mint)));
       const pool = coin && (await read.virtualPool(coin.pool));

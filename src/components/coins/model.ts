@@ -1,6 +1,6 @@
 /** Show Coin view-model: holder level, next level, costs and live holder moments, all derived from the data layer. */
 import { useEffect, useState } from "react";
-import { api, coins, costForTokens, streams, useCatalogVersion, useWallet } from "@/data";
+import { api, coins, costForTokens, onChain, streams, useCatalogVersion, useWallet } from "@/data";
 import type { Coin, Mode, PerkTier, Position } from "@/data/types";
 import { useUI } from "@/state/ui";
 
@@ -30,7 +30,9 @@ export function useShowCoin(sym?: string) {
   if (!c) return null;
   // A coin whose creator row has not arrived yet (a new creator's coin, before the next catalog read) still renders, under a short name.
   const cr = api.streams.creator(c.creatorId) ?? { id: c.creatorId, name: c.name, handle: c.sym.toLowerCase(), hue: c.hue, verified: false, coin: c.sym, bond: 0, exposure: 0, exposureCap: 0 };
-  const held = heldOf(w.positions, c.sym, mode);
+  // On chain: the wallet's token balance (a holder who bought in another session or wallet app, or before a reload, has no position on screen).
+  // Demo: the positions the session bought.
+  const held = onChain ? api.coins.held(c.sym, mode) : heldOf(w.positions, c.sym, mode);
   return { c, cr, held, mode, lvl: levelOf(c, held), stream: streams.find((s) => s.creatorId === c.creatorId) };
 }
 

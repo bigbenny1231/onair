@@ -14,7 +14,9 @@ import { NotFound } from "@/components/layout/NotFound";
 import type { Perp } from "@/data/types";
 import { PerpCard } from "@/components/markets/PerpCard";
 import { RefundButton, refundNote } from "@/components/markets/RefundButton";
+import { closesLabel, marketEnded } from "@/components/markets/marketLabels";
 import { markAvgLabel, markFeedLabel } from "@/components/markets/markLabels";
+import { collateralPresets, DEFAULT_LEVERAGE, defaultCollateral, localDateTime, perpStopped, tradingStopsAt } from "@/components/markets/perpOrder";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { tokens } from "@/design/tokens";
@@ -22,7 +24,7 @@ import { tokens } from "@/design/tokens";
 export default function Markets() {
   const [tab, setTab] = useState<"perps" | "all">("perps");
   const mode = useUI((s) => s.mode);
-  // Mock: the sample lists. On chain: only what the indexer catalogs, with live marks, odds and volume.
+  // Mock: the sample lists. On chain: only what the indexer catalogs, with live marks, odds and liquidity.
   const perpList = useApiList(`perps:${mode}`, () => api.perps.list(), perps);
   const marketList = useApiList(`markets:${mode}`, () => api.markets.list(), segmentMarkets);
   const empty = (what: "perps" | "markets") => { const l = what === "perps" ? perpList : marketList; return <div data-empty={what} className="grid place-items-center px-5 py-12 text-center text-[13.5px] text-fg-3">{l.loading ? "Loading…" : l.error ? "Couldn't load, retrying…" : what === "perps" ? "No perps open yet." : "No markets open yet."}</div>; };
@@ -35,14 +37,14 @@ export default function Markets() {
         perpList.items.length ? <div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{perpList.items.map((p) => <PerpCard key={p.sym} p={p} />)}</div> : <div className="surface mt-8 rounded-[22px]">{empty("perps")}</div>
       ) : (
         <div className="surface mt-8 overflow-hidden rounded-[22px]">
-          <div className="hidden grid-cols-[1fr_140px_120px_200px] gap-4 border-b border-line-1 px-5 py-3 text-micro uppercase text-fg-3 md:grid"><span>Market</span><span>Chance</span><span>Volume</span><span /></div>
+          <div className="hidden grid-cols-[1fr_140px_120px_200px] gap-4 border-b border-line-1 px-5 py-3 text-micro uppercase text-fg-3 md:grid"><span>Market</span><span>Chance</span><span>Liquidity</span><span /></div>
           {!rows.length && empty("markets")}
           {rows.map(({ m, s }) => { return (
             <div key={m.id} data-market={m.id} className="grid gap-3 border-b border-line-1 px-5 py-4 last:border-0 md:grid-cols-[1fr_140px_120px_200px] md:items-center md:gap-4">
-              <Link to={`/live/${s.id}`} className="flex min-w-0 items-center gap-3"><span className="relative h-10 w-16 shrink-0 overflow-hidden rounded-[8px]"><img src={s.poster} alt="" className="h-full w-full object-cover" /></span><span className="min-w-0"><span className="line-clamp-2 block text-[14.5px] font-semibold leading-snug">{m.question}</span><span className="block truncate text-[12px] text-fg-3">{s.title} · {m.kind} · {m.voided ? refundNote(m) : `closes in ${m.closesIn}`}</span></span></Link>
+              <Link to={`/live/${s.id}`} className="flex min-w-0 items-center gap-3"><span className="relative h-10 w-16 shrink-0 overflow-hidden rounded-[8px]"><img src={s.poster} alt="" className="h-full w-full object-cover" /></span><span className="min-w-0"><span className="line-clamp-2 block text-[14.5px] font-semibold leading-snug">{m.question}</span><span className="block truncate text-[12px] text-fg-3">{s.title} · {m.kind} · {m.voided ? refundNote(m) : closesLabel(m)}</span></span></Link>
               <div className="flex items-center gap-2"><Bar value={m.yes} color="#23e5a1" className="w-16" /><span className="num text-[13px]">{m.voided ? "Void" : `${m.yes}%`}</span></div>
-              <span className="num hidden text-[13px] text-fg-2 md:block">{compact(m.volume)}</span>
-              {m.voided ? <RefundButton m={m} onDone={marketList.reload} /> : <div className="grid grid-cols-2 gap-2"><Link to={`/live/${s.id}`} className="num grid h-9 place-items-center rounded-[10px] bg-yes-soft text-[13px] font-semibold text-yes">Yes {m.yes}¢</Link><Link to={`/live/${s.id}`} className="num grid h-9 place-items-center rounded-[10px] bg-no-soft text-[13px] font-semibold text-no">No {100 - m.yes}¢</Link></div>}
+              <span className="num hidden text-[13px] text-fg-2 md:block">{money(toUnit(m.volume, mode), mode)}</span>
+              {m.voided ? <RefundButton m={m} onDone={marketList.reload} /> : marketEnded(m) ? <div data-trade-note className="grid h-9 place-items-center rounded-[10px] bg-white/[.04] px-2 text-center text-[12px] font-semibold text-fg-3">{m.outcome ? `${m.outcome} won` : "Trading ended · result pending"}</div> : <div className="grid grid-cols-2 gap-2"><Link to={`/live/${s.id}`} className="num grid h-9 place-items-center rounded-[10px] bg-yes-soft text-[13px] font-semibold text-yes">Yes {m.yes}¢</Link><Link to={`/live/${s.id}`} className="num grid h-9 place-items-center rounded-[10px] bg-no-soft text-[13px] font-semibold text-no">No {100 - m.yes}¢</Link></div>}
             </div>); })}
         </div>
       )}
@@ -121,16 +123,24 @@ function OrderPanel({ perp, mark }: { perp: Perp; mark: number }) {
   const mode = useUI((s) => s.mode); const toast = useUI((s) => s.toast);
   const w = useWallet();
   const [side, setSide] = useState<"LONG" | "SHORT">("LONG");
-  const [col, setCol] = useState(mode === "play" ? 250 : 0.5);
-  const [levIn, setLev] = useState(5);
+  // null until the person picks or types an amount: the default then follows the side's room (it can be a few points on a live perp).
+  const [picked, setCol] = useState<number | null>(null);
+  const [levIn, setLev] = useState(DEFAULT_LEVERAGE);
   const [st, setSt] = useState<"idle" | "pending" | "done">("idle");
-  useEffect(() => setCol(mode === "play" ? 250 : 0.5), [mode]);
+  useEffect(() => setCol(null), [mode]);
   // Wave 1h: each side's open notional is capped on chain (a share of the pool's depth); room is what is left at the mark.
   const room = perp.room ? (side === "LONG" ? perp.room.long : perp.room.short) : undefined;
   const maxLev = maxLeverage(side === "LONG" ? mark : 100 - mark, perp.moment);
   const lev = Math.min(levIn, maxLev);
+  // Presets scale to the room either side has (1 / 2 / 5 / 10 pts when it is about 12); the usual 100 / 250 / 500 / 1000 when it is large.
+  const presets = collateralPresets(perp.room ? Math.max(perp.room.long, perp.room.short) : undefined, mode);
+  const col = picked ?? defaultCollateral(presets, room, lev, mode);
   const q = api.perps.quote({ sym, side, collateral: col, lev });
-  const presets = mode === "play" ? [100, 250, 500, 1000] : [0.25, 0.5, 1, 2];
+  // When opens stop (close-only from cut_ts - close_only_secs) and whether it already settled: no order after that.
+  const [nowMs, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 15_000); return () => clearInterval(t); }, []);
+  const stopsAt = tradingStopsAt(perp);
+  const stopped = perpStopped(perp, nowMs);
   const submit = async () => {
     setSt("pending");
     const r = await api.perps.open({ sym, side, collateral: col, lev, mode }).catch((e: Error) => { toast({ title: e.message, tone: "no" }); return null; });
@@ -158,11 +168,13 @@ function OrderPanel({ perp, mark }: { perp: Perp; mark: number }) {
         <div className="flex justify-between"><span className="text-fg-3">Max gain</span><span className="num font-semibold text-yes">+{money(q.maxGain, mode)} <span className="text-fg-3">at {q.maxGainAt.toFixed(1)}¢</span></span></div>
         <div className="flex justify-between"><span className="text-fg-3">Borrow / 1h</span><span className="num font-semibold">{mode === "play" ? `${fmt(q.borrowPerHour, 2)} pts` : money(q.borrowPerHour, mode, 4)}</span></div>
         <div className="flex justify-between"><span className="text-fg-3">Open fee</span><span className="num font-semibold">{mode === "play" ? `${fmt(q.openFee, 2)} pts` : money(q.openFee, mode, 4)}</span></div>
+        {stopsAt !== undefined && <div data-trading-stops className="flex justify-between"><span className="text-fg-3">{stopped ? "Trading stopped" : "Trading stops"}</span><span className="num font-semibold">{localDateTime(stopsAt)}</span></div>}
         {room !== undefined && <div data-oi-room className="flex justify-between"><span className="text-fg-3">Room on this side</span><span className={cn("num font-semibold", col * lev > room && "text-no")}>{money(room, mode)} <span className="text-fg-3">of {money(side === "LONG" ? (perp.oiCap ?? 0) * 2 * (mark / 100) : (perp.oiCap ?? 0) * 2 * (1 - mark / 100), mode)}</span></span></div>}
       </div>
       {room !== undefined && col * lev > room && <p className="mt-2 text-[12px] text-no">{room > 0 ? `This side has room for ${money(room, mode)} more. Use a smaller size or less leverage.` : "This side is full for now: open positions are capped at a share of the pool's depth."}</p>}
+      {stopped && <p data-perp-stopped className="mt-2 text-[12px] text-no">Trading has stopped; this perp settles at the market's result.</p>}
       {lev < 1 && <p className="mt-2 text-[12px] text-no">Too close to 0 or 100¢ to open a position: the program needs the side price at least 2¢ from the edge.</p>}
-      <div className="mt-5"><HoldButton tone={side === "LONG" ? "yes" : "no"} state={st} disabled={lev < 1 || col <= 0 || col + q.openFee > w.balance[mode] || (room !== undefined && col * lev > room)} onConfirm={submit}>Hold to {side === "LONG" ? "long" : "short"} · {lev}×</HoldButton></div>
+      <div className="mt-5"><HoldButton tone={side === "LONG" ? "yes" : "no"} state={st} disabled={stopped || lev < 1 || col <= 0 || col + q.openFee > w.balance[mode] || (room !== undefined && col * lev > room)} onConfirm={submit}>Hold to {side === "LONG" ? "long" : "short"} · {lev}×</HoldButton></div>
       <p className="mt-3 text-[11.5px] leading-relaxed text-fg-3">If the mark reaches the knock-out, the position closes and the collateral is gone, never more. Gains stop at the max gain. {side === "SHORT" ? "A short tracks the NO price." : ""}</p>
     </aside>
   );

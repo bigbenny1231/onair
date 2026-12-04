@@ -11,10 +11,19 @@
 #   4. the web app is built with its VITE_* addresses on those services (https://localhost through Caddy) and served on http://localhost:4173;
 #   5. e2e/run.mjs drives it in Google Chrome at phone size (390x844) with a fake camera, through the visitor, creator, markets and
 #      resolvers flows, checking each result on chain or in the indexer, and saves a screenshot at every step (artifact "e2e-screenshots").
+#      Markets: the keeper's 3 s mark pokes, a perp open and close, a one-tap YES buy in Botball's room, kept across a reload, then sold; coins:
+#      the held amount and a partial sell.
+#   6. e2e only: right after the stack is up, services/indexer/src/devnet/e2e-house-market.ts opens a SECOND, short house market on botball
+#      (ends 6 min later, same create_market + deposit_liquidity path as the seeded one) and adds its rule to HOUSE_MARKET_RULES before the house
+#      runner is restarted; run.mjs's last flow waits for the runner's verdict record (/live/markets/<link>.json), the FEED verdict on chain and the
+#      keeper's resolve after the 600 s dispute window (it overlaps the other flows; E2E_RESOLVE_BUDGET_MS caps what is left of that wait).
 name: e2e
-# Started by hand only (Actions > e2e > Run workflow): a full run takes a while and every CI minute on this private repo is billed.
+# Started by hand (Actions > e2e > Run workflow) or by pushing to the e2e-run branch: a full run takes a while and every CI minute on this
+# private repo is billed.
 on:
   workflow_dispatch:
+  push:
+    branches: [e2e-run]
 permissions:
   contents: read
 concurrency:
@@ -31,7 +40,7 @@ env:
 jobs:
   e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 115
     steps:
       - name: Free runner disk space
         run: |
@@ -216,13 +225,35 @@ jobs:
             ONAIR_PROGRAM_IDS="$ids" \
             HOUSE_STREAMS="$(jq -r '.houseStreams | "botball:\(.botball),engine-room:\(.["engine-room"]),hilo:\(.hilo)"' "$B")" \
             HOUSE_AUTHORITY="$(jq -r .house "$B")" \
+            HOUSE_MARKET_RULES="$(jq -r '[.seeded.market // empty | select(.rule.id != null) | "\(.link):\(.rule.id)"] | join(",")' "$B")" \
             FAUCET_WATCH="$(jq -r '"keeper:\(.keeper),settler:\(.settler),house:\(.house),screening:\(.screening // "")"' "$B")" \
             ONAIR_CORE_PROGRAM_ID="$(jq -r .onair_core devnet/pubkeys.json)" ONAIR_CALLS_PROGRAM_ID="$(jq -r .onair_calls devnet/pubkeys.json)" ONAIR_PROOF_PROGRAM_ID="$(jq -r .onair_proof devnet/pubkeys.json)" \
             ONAIR_DOMAIN=localhost INDEXER_CORS_ORIGIN="$APP_ORIGIN" \
             SOLANA_RPC_URL="http://$HOSTIP:18899" SOLANA_WS_URL="ws://$HOSTIP:18900" HOUSE_CHAIN=solana \
             HOUSE_IDLE_PAUSE_MS=0 FEEDER_ENABLED=false \
-            KEEPER_INTERVAL_MS=3000 KEEPER_POKE_MS=5000 KEEPER_SLOW_EVERY=1 SETTLER_INTERVAL_MS=2000 \
+            KEEPER_INTERVAL_MS=3000 KEEPER_POKE_MS=3000 KEEPER_SLOW_EVERY=1 SETTLER_INTERVAL_MS=2000 \
             bash /opt/onair/app.new/deploy/indexer/remote-setup.sh | tee "$RUNNER_TEMP/remote-setup.log"
+      - name: "E2E only: a short second house market for the house market resolver (its rule goes to HOUSE_MARKET_RULES; the next step restarts the runner)"
+        run: |
+          set -euo pipefail
+          if [ -z "${SEEDED_MARKET:-}" ]; then echo "::warning::no seeded house market (pm-AMM or token metadata missing): no short market either; the house market checks will be pending"; exit 0; fi
+          out="$RUNNER_TEMP/e2e-market.json"
+          if ! (cd services/indexer && DEVNET_RPC_URL=http://127.0.0.1:8899 DEVNET_DEPLOYER_KEYPAIR="$RUNNER_TEMP/admin.json" DEVNET_PUBKEYS="$RUNNER_TEMP/pubkeys.json" \
+                BOOTSTRAP_KEYS_DIR="$RUNNER_TEMP/ops" BOOTSTRAP_JSON="$RUNNER_TEMP/bootstrap.json" E2E_MARKET_OUT="$out" E2E_MARKET_SECS=360 E2E_MARKET_PTS=100 \
+                node src/devnet/e2e-house-market.ts) > "$RUNNER_TEMP/e2e-market.log" 2>&1; then
+            cat "$RUNNER_TEMP/e2e-market.log"
+            # run.mjs reports this as the house market flow's failure (the rest of the run goes on)
+            echo "E2E_MARKET_ERROR=$(grep -m1 -E 'Error' "$RUNNER_TEMP/e2e-market.log" | cut -c1-200 | tr -d '\n')" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          cat "$RUNNER_TEMP/e2e-market.log"
+          rule=$(grep -o '^E2E_MARKET_RULE=.*' "$RUNNER_TEMP/e2e-market.log" | cut -d= -f2-)
+          [[ "$rule" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}:[a-z0-9.-]{1,64}$ ]] || { echo "E2E_MARKET_ERROR=the script printed no market rule" >> "$GITHUB_ENV"; exit 0; }
+          cd /opt/onair/app/deploy
+          cur=$(sudo grep -m1 '^HOUSE_MARKET_RULES=' .env | cut -d= -f2- || true)
+          if sudo grep -q '^HOUSE_MARKET_RULES=' .env; then sudo sed -i "s#^HOUSE_MARKET_RULES=.*#HOUSE_MARKET_RULES=${cur:+$cur,}$rule#" .env; else echo "HOUSE_MARKET_RULES=$rule" | sudo tee -a .env >/dev/null; fi
+          sudo grep '^HOUSE_MARKET_RULES=' .env
+          echo "E2E_MARKET_JSON=$out" >> "$GITHUB_ENV"
       - name: Test-only settings on the box (AI gateway dry run, MediaMTX announces this machine, the RPC gate stays on the local validator)
         working-directory: /opt/onair/app/deploy
         run: |

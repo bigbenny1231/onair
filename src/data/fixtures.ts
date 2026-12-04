@@ -64,18 +64,18 @@ export const questions: Record<string, string[]> = {
 };
 
 export const segmentMarkets: SegmentMarket[] = [
-  { id: "s8", streamId: "botball", question: "Blue wins the set", yes: 58, volume: 241000, closesIn: "55m", kind: "Stream" },
-  { id: "s1", streamId: "pulse-main", question: "Headliner plays 'Afterglow' as the closer", yes: 64, volume: 41200, closesIn: "48m", kind: "Stream" },
-  { id: "s2", streamId: "pulse-main", question: "Set runs past 1:30 total", yes: 41, volume: 18840, closesIn: "1h 4m", kind: "Segment" },
-  { id: "s3", streamId: "pulse-main", question: "Surprise guest appears on stage", yes: 22, volume: 30120, closesIn: "1h 4m", kind: "Stream" },
-  { id: "s4", streamId: "night-run", question: "Nova tries all 8 stalls tonight", yes: 37, volume: 9830, closesIn: "2h 10m", kind: "Stream" },
-  { id: "s5", streamId: "night-run", question: "Spice level 5 gets ordered", yes: 58, volume: 6120, closesIn: "31m", kind: "Segment" },
-  { id: "s6", streamId: "hilo", question: "A chain of 8 before card 60", yes: 18, volume: 51200, closesIn: "22m", kind: "Segment" },
-  { id: "s11", streamId: "engine-room", question: "Claude wins this game", yes: 46, volume: 88400, closesIn: "38m", kind: "Stream" },
-  { id: "s7", streamId: "bullet-gauntlet", question: "PixelMarrow wins 7 of 10 tonight", yes: 47, volume: 122000, closesIn: "1h 20m", kind: "Stream" },
-  { id: "s9", streamId: "velvet-kitchen", question: "Chef Oro wins the finale", yes: 43, volume: 88000, closesIn: "38m", kind: "Stream" },
-  { id: "s10", streamId: "dunk", question: "360 landed in 3 attempts", yes: 52, volume: 4010, closesIn: "6m", kind: "Segment" },
-  { id: "s12", streamId: "botball", question: "Blue wins the season", yes: 33, volume: 412000, closesIn: "4d", kind: "Season" },
+  { id: "s8", streamId: "botball", question: "Blue wins the set", yes: 58, volume: 2410, closesIn: "55m", kind: "Stream" },
+  { id: "s1", streamId: "pulse-main", question: "Headliner plays 'Afterglow' as the closer", yes: 64, volume: 412, closesIn: "48m", kind: "Stream" },
+  { id: "s2", streamId: "pulse-main", question: "Set runs past 1:30 total", yes: 41, volume: 188.4, closesIn: "1h 4m", kind: "Segment" },
+  { id: "s3", streamId: "pulse-main", question: "Surprise guest appears on stage", yes: 22, volume: 301.2, closesIn: "1h 4m", kind: "Stream" },
+  { id: "s4", streamId: "night-run", question: "Nova tries all 8 stalls tonight", yes: 37, volume: 98.3, closesIn: "2h 10m", kind: "Stream" },
+  { id: "s5", streamId: "night-run", question: "Spice level 5 gets ordered", yes: 58, volume: 61.2, closesIn: "31m", kind: "Segment" },
+  { id: "s6", streamId: "hilo", question: "A chain of 8 before card 60", yes: 18, volume: 512, closesIn: "22m", kind: "Segment" },
+  { id: "s11", streamId: "engine-room", question: "Claude wins this game", yes: 46, volume: 884, closesIn: "38m", kind: "Stream" },
+  { id: "s7", streamId: "bullet-gauntlet", question: "PixelMarrow wins 7 of 10 tonight", yes: 47, volume: 1220, closesIn: "1h 20m", kind: "Stream" },
+  { id: "s9", streamId: "velvet-kitchen", question: "Chef Oro wins the finale", yes: 43, volume: 880, closesIn: "38m", kind: "Stream" },
+  { id: "s10", streamId: "dunk", question: "360 landed in 3 attempts", yes: 52, volume: 40.1, closesIn: "6m", kind: "Segment" },
+  { id: "s12", streamId: "botball", question: "Blue wins the season", yes: 33, volume: 4120, closesIn: "4d", kind: "Season" },
 ];
 
 function series(seed: number, n: number, start: number, vol: number, drift = 0): { time: number; value: number }[] {

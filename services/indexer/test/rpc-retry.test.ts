@@ -45,3 +45,55 @@ describe("RPC transport retries", () => {
     expect(s.calls()).toBe(1);
   });
 });
+
+describe("OnairClient.now()", () => {
+  it("spaces its three clock reads (300 ms, then 600 ms) and falls back to the local clock", async () => {
+    const client = new OnairClient({ rpcUrl: "http://127.0.0.1:1" });
+    const at: number[] = [];
+    (client as unknown as { rpc: unknown }).rpc = { getSlot: () => ({ send: async () => { at.push(Date.now()); throw new Error("429"); } }), getBlockTime: () => ({ send: async () => 1 }) };
+    const t = await client.now();
+    expect(Math.abs(t - Date.now() / 1000)).toBeLessThan(2);
+    expect(at).toHaveLength(3);
+    expect(at[1]! - at[0]!).toBeGreaterThanOrEqual(290);
+    expect(at[2]! - at[1]!).toBeGreaterThanOrEqual(590);
+  });
+});
+
+describe("program errors in a CPI", () => {
+  const client = new OnairClient({ rpcUrl: "http://127.0.0.1:1" });
+  const calls = client.ids.onair_calls, core = client.ids.onair_core;
+  const fromLogs = (logs: string[], raw?: unknown) => (client as any).fromLogs("transaction failed", logs, raw) as { program?: string; code?: number; errorName?: string; permanent: boolean };
+  it("names the inner program's error (the AnchorError line), not the outer program's error with the same number", () => {
+    const logs = [
+      "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+      "Program ComputeBudget111111111111111111111111111111 success",
+      `Program ${calls} invoke [1]`,
+      "Program log: Instruction: ReleaseCallExposure",
+      `Program ${core} invoke [2]`,
+      "Program log: Instruction: ReleaseExposure",
+      "Program log: AnchorError thrown in programs/onair_core/src/lib.rs:412. Error Code: DisputeOpen. Error Number: 6016. Error Message: A dispute against this creator is open.",
+      `Program ${core} consumed 9000 of 380000 compute units`,
+      `Program ${core} failed: custom program error: 0x1780`,
+      `Program ${calls} consumed 21000 of 399850 compute units`,
+      `Program ${calls} failed: custom program error: 0x1780`,
+    ];
+    expect(fromLogs(logs, { InstructionError: [1, { Custom: 6016 }] })).toMatchObject({ program: core, code: 6016, errorName: "DisputeOpen", permanent: true });
+  });
+  it("without an AnchorError line, the first failed line (the innermost program) decides", () => {
+    const logs = [
+      `Program ${calls} invoke [1]`,
+      `Program ${core} invoke [2]`,
+      `Program ${core} failed: custom program error: 0x1780`,
+      `Program ${calls} failed: custom program error: 0x1780`,
+    ];
+    expect(fromLogs(logs)).toMatchObject({ program: core, code: 6016, errorName: "DisputeOpen" });
+  });
+  it("a top-level refusal is still read as before", () => {
+    const logs = [
+      `Program ${calls} invoke [1]`,
+      "Program log: AnchorError occurred. Error Code: BadVerdict. Error Number: 6016. Error Message: x.",
+      `Program ${calls} failed: custom program error: 0x1780`,
+    ];
+    expect(fromLogs(logs)).toMatchObject({ program: calls, code: 6016, errorName: "BadVerdict" });
+  });
+});

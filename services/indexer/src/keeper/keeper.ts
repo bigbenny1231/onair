@@ -35,21 +35,27 @@
  *             per pass; one failing item is logged and skipped. Rent returns to whoever paid it (the program pins it).
  *   vaults    (P5-01) process_withdrawals for every vault whose queue head is ready (not paused, NAV not marked this
  *             second): up to `withdrawBatch` requests per transaction, stopping at the first one that is not ready.
- *   sending   (P5-02) every transaction carries a priority fee (KEEPER_PRIORITY_MICROLAMPORTS), is re-sent with the same
+ *   sending   (P5-02) every crank transaction (pokes aside: see marks) carries a priority fee (KEEPER_PRIORITY_MICROLAMPORTS), is re-sent with the same
  *             blockhash every `rebroadcastMs` until it confirms or its blockhash expires, then retried once on a fresh
  *             blockhash; independent items of a phase run `concurrency` at a time instead of one after the other.
  *   P1 hooks (merged): close_call waits for Call.ride_claims_open == 0 (or the 90 day escape) and for the dispute remainder:
  *             penalize_house_void (house no-reveal void), claim_seed_dispute (overturned house verdict, Sentinel seed) and
  *             sweep_dispute_remainder run first; close_panel / close_dispute / close_verdict follow their grace periods.
  *             P2-06 needs no close_void_window crank (a void market's refunds close it).
- *   marks     (own loop, runPokes) poke_mark every open perp every 5 s until its cut_ts, so the mark
- *             window settle_cut needs (wave 1h: the 120 s before the cut) stays covered with no trades. A perp poked by a trade in the
- *             last 5 s is skipped; pokes stop at cut_ts (the program refuses them after: PastCut).
+ *   marks     (own loop, runPokes) poke_mark every open perp every 3 s until its cut_ts, so the mark
+ *             window settle_cut needs (wave 1h: the 120 s before the cut) stays covered with no trades. Pokes stop at cut_ts (the
+ *             program refuses them after: PastCut) and once the pm-AMM market is resolved or past its end_ts (MarkUnavailable). A poke
+ *             is fire and forget (one sendTransaction on a cached blockhash, no confirmation loop).
+ *   refusals  a program refusal that is not about time (TIMING_ERRORS) backs that action on that target off: 10 min, doubling, 1 h at most.
  */
 import { resolveDammVault, type DammHistory } from "./damm.ts";
-import type { TransactionSigner } from "@solana/kit";
-import { base58Encode, ChainError, DEFAULT_PUBKEY, DISPUTE_STATUS, LAPSE_SECS, OnairClient, VERDICT_STATUS, type CallAccount, type DisputeAccount, type StreamAccount, type VerdictAccount } from "../chain/onair-client.ts";
-import { MARKET_STALE_SECS, MARKET_STATUS, OnairIx, type MarketLinkAccount } from "../chain/onair-ix.ts";
+import {
+  address, appendTransactionMessageInstructions, createTransactionMessage, getBase64EncodedWireTransaction, getSignatureFromTransaction, pipe,
+  setTransactionMessageFeePayerSigner, setTransactionMessageLifetimeUsingBlockhash, signTransactionMessageWithSigners,
+  type Blockhash, type Instruction, type TransactionSigner,
+} from "@solana/kit";
+import { base58Encode, ChainError, COMPUTE_BUDGET_PROGRAM, DEFAULT_PUBKEY, DISPUTE_STATUS, LAPSE_SECS, OnairClient, VERDICT_STATUS, type CallAccount, type DisputeAccount, type StreamAccount, type VerdictAccount } from "../chain/onair-client.ts";
+import { MARKET_STALE_SECS, MARKET_STATUS, OnairIx, PM_AMM_PROGRAM, type MarketLinkAccount } from "../chain/onair-ix.ts";
 import { pubkeyBytes } from "../chain/idl-codec.ts";
 import { u64le } from "../chain/onair-client.ts";
 import { CloseIx } from "./close-ix.ts";
@@ -74,6 +80,18 @@ const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_CLOSE_BUDGET = 25;
 const DEFAULT_CLOSE_EVERY_PASSES = 15;
 const DEFAULT_WITHDRAW_BATCH = 5;
+/** Poke loop: the perp list (and its pm-AMM markets) is read at most this often (ms). */
+export const PERP_LIST_MS = 30_000;
+/** Poke loop: the chain clock's skew from the wall clock is read at most this often (ms). */
+export const POKE_SKEW_MS = 60_000;
+/** Poke loop: a recent blockhash is read at most this often (ms); a blockhash stays valid for about 150 blocks (a minute or more). */
+export const POKE_BLOCKHASH_MS = 20_000;
+/** Poke loop: compute limit of a poke_mark (plus a counter under 1000, see firePoke), and how often the RPC node itself may re-send it. */
+const POKE_COMPUTE_UNITS = 200_000;
+const POKE_MAX_RETRIES = 2n;
+const u32le = (n: number) => [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff];
+/** What the poke loop needs of a perp's pm-AMM market: poke_mark refuses (MarkUnavailable) once it is resolved or at its end_ts. */
+interface PmMarketState { endTs: number; resolved: boolean }
 
 export interface KeeperOptions {
   client: OnairClient;
@@ -186,7 +204,53 @@ export interface KeeperAction {
   ok: boolean;
   signature?: string;
   error?: string;
+  /** Not sent: the same action on the same target was refused for good a moment ago and is backing off (error repeats that refusal). */
+  backedOff?: boolean;
 }
+
+/**
+ * Program answers that mean "not yet" (a deadline, a slot, a grace period or another account's turn): the keeper keeps trying these every
+ * pass, as it always did. Every other program refusal backs that action on that target off: REFUSED_BACKOFF_MS, doubling with each
+ * refusal, at most REFUSED_BACKOFF_MAX_MS. Transport errors (no program answer) are never backed off.
+ */
+export const TIMING_ERRORS: ReadonlySet<string> = new Set([
+  // onair_calls
+  "TooEarly", "VerdictNotReady", "CloseNotReady", "RideClaimsOpen", "RemainderPending", "NotStale",
+  // onair_coins
+  "VoteOpen", "StillLocked", "VoteTooEarly", "PayeeTimelock", "VetoLocked",
+  // onair_markets
+  "VoidBeforeEnd", "RefundNotReady", "RefundWindowOpen",
+  // onair_perps
+  "BeforeCut", "StaleMark", "MarkWarmingUp", "MarkLagging",
+  // a knockout decided from a mark that moved back: the next pass decides again from the fresh mark
+  "NotKnocked",
+  // onair_proof (SlotHashUnavailable / SlotHashAvailable drive recommit_panel_slot, and NotEnoughResolvers lets a dispute lapse: each must be
+  // a fresh answer from the chain, never one remembered from an earlier pass)
+  "NotEnoughResolvers", "PanelStillOpen", "DisputeWindowOpen", "DrawTooEarly", "SlotHashUnavailable", "SlotHashAvailable", "LapseTooEarly", "SubjectNotReady",
+  "ExitTooEarly", "NotClosable", "SubjectStillLive",
+  // quorum_vaults
+  "NavJustMarked", "MarkTooSoon",
+]);
+export const REFUSED_BACKOFF_MS = 10 * 60_000;
+export const REFUSED_BACKOFF_MAX_MS = 3600_000;
+/** Actions with their own retry schedule (claim_seed_dispute: SEED_RETRY_SECS and its alert): act() does not back them off as well. */
+const OWN_RETRY: ReadonlySet<string> = new Set(["claim_seed_dispute"]);
+
+/** A program refused (a named or numbered program error) and the refusal is not about time. */
+export function refusedForGood(e: unknown): boolean {
+  if (!(e instanceof ChainError) || !e.permanent) return false;
+  if (!e.errorName && e.code === undefined) return false;
+  return !e.errorName || !TIMING_ERRORS.has(e.errorName);
+}
+/** A send refused for its blockhash (BlockhashNotFound, expired): the message or any cause in its chain says so. */
+export function blockhashError(e: unknown): boolean {
+  for (let x: unknown = e, d = 0; x && d < 6; x = (x as { cause?: unknown }).cause, d++) {
+    if (/blockhash ?not ?found|blockhash.*expired|expired.*blockhash/i.test(String((x as Error).message ?? x))) return true;
+  }
+  return false;
+}
+/** Something in these actions was sent (not merely a backed-off refusal repeated from memory). */
+const sentAny = (acts: readonly KeeperAction[]) => acts.some((a) => !a.backedOff);
 
 interface PanelAccount { verdict: string; kind: number; members: string[]; votes: Uint8Array; closes_at: bigint; tallied: boolean; settled_mask: number }
 interface PerpMarketAccount { subject: string; market_link: string; pm_market: string; cut_ts: bigint; settle_kind: number; last_mark: bigint; last_mark_ts: bigint; frozen_until: bigint }
@@ -234,6 +298,11 @@ export class Keeper {
   }
 
   private async act(action: string, target: string, build: () => Promise<Parameters<OnairClient["send"]>[0]>, computeUnits = 400_000, priority = true): Promise<KeeperAction> {
+    // A program refusal that is not about time (see TIMING_ERRORS) is not sent again for the same action and target until its
+    // backoff passes: the refusal is answered from memory, so the phase logic sees the same error name and nothing goes out.
+    const key = `${action}:${target}`;
+    const held = this.refused.get(key);
+    if (held && Date.now() < held.until) return { action, target, ok: false, error: held.error, backedOff: true };
     try {
       const r = await this.client.send(await build(), {
         payer: this.signer,
@@ -242,14 +311,25 @@ export class Keeper {
         rebroadcastMs: this.opt.rebroadcastMs || undefined,
         freshRetry: this.opt.rebroadcastMs > 0,
       });
+      this.refused.delete(key);
       this.log("keeper action", { action, target, signature: r.signature });
       return { action, target, ok: true, signature: r.signature };
     } catch (e) {
       const msg = e instanceof ChainError && e.errorName ? e.errorName : (e as Error).message;
-      this.log("keeper action refused", { action, target, error: msg });
+      if (refusedForGood(e) && !OWN_RETRY.has(action)) {
+        const fails = (held?.fails ?? 0) + 1;
+        const waitMs = Math.min(REFUSED_BACKOFF_MAX_MS, REFUSED_BACKOFF_MS * 2 ** (fails - 1));
+        this.refused.set(key, { fails, until: Date.now() + waitMs, error: msg });
+        this.log("keeper action refused", { action, target, error: msg, retryInS: waitMs / 1000 });
+      } else {
+        this.refused.delete(key); // a timing answer or a transport error: tried again next pass, as before
+        this.log("keeper action refused", { action, target, error: msg });
+      }
       return { action, target, ok: false, error: msg };
     }
   }
+  /** action:target -> its refusal backoff (wall-clock ms), for program refusals that waiting cannot fix soon. */
+  private readonly refused = new Map<string, { fails: number; until: number; error: string }>();
 
   /**
    * The chain clock. A failed read (getBlockTime throws for a skipped slot) is retried; after that the last good
@@ -287,6 +367,8 @@ export class Keeper {
   /** One full pass. Returns what it attempted. */
   async runOnce(): Promise<KeeperAction[]> {
     const now = await this.chainNow();
+    // backoffs that ran out long ago start again from REFUSED_BACKOFF_MS (and the map does not grow with every target ever refused)
+    for (const [k, b] of this.refused) if (Date.now() > b.until + REFUSED_BACKOFF_MAX_MS) this.refused.delete(k);
     const out: KeeperAction[] = [];
     // R3-1 residual: an OPEN dispute is heard only if its panel is drawn before LAPSE_SECS; the draw is permissionless, so it comes first in every pass.
     const slow = this.slowPasses++ % this.opt.slowEveryPasses === 0;
@@ -733,7 +815,8 @@ export class Keeper {
         if (!data) { this.closeDue.set(prefix + address, now + CLOSE_RECHECK_SECS); continue; }
         const r = await handle(address, data);
         out.push(...r.acts);
-        this.closeDue.set(prefix + address, r.acts.length ? 0 : Math.max(now + CLOSE_RECHECK_SECS, r.again ?? 0));
+        // a refusal repeated from memory (backing off) is not "acted on": the account waits like one that needed nothing
+        this.closeDue.set(prefix + address, sentAny(r.acts) ? 0 : Math.max(now + CLOSE_RECHECK_SECS, r.again ?? 0));
       } catch (e) {
         this.closeDue.set(prefix + address, now + CLOSE_RECHECK_SECS);
         this.log("keeper close skipped", { [kind.toLowerCase()]: address, error: (e as Error).message });
@@ -890,7 +973,7 @@ export class Keeper {
       const addr = finished[k]!.address;
       // a seed claim waiting for its retry is looked at again then, not after the hour
       const seedWait = !this.seedDone.has(addr) ? this.seedRetryAt.get(addr) : undefined;
-      this.closeDue.set(addr, r.length ? 0 : seedWait ?? now + CLOSE_RECHECK_SECS);
+      this.closeDue.set(addr, sentAny(r) ? 0 : seedWait ?? now + CLOSE_RECHECK_SECS);
       out.push(...r);
     });
     return out;
@@ -965,7 +1048,7 @@ export class Keeper {
       return acts;
     });
     [...rides.keys()].forEach((ride, k) => {
-      this.closeDue.set(`ride:${ride}`, results[k]!.length ? 0 : now + CLOSE_RECHECK_SECS);
+      this.closeDue.set(`ride:${ride}`, sentAny(results[k]!) ? 0 : now + CLOSE_RECHECK_SECS);
       out.push(...results[k]!);
     });
     return out;
@@ -1009,42 +1092,143 @@ export class Keeper {
 
   /**
    * poke_mark every unsettled perp before its cut_ts, about every pokeEverySecs (a sample weighs at most 5 s, and opening a trade or
-   * settle_cut needs the whole 15 s window covered). Nothing after cut_ts (PastCut). The perp list is read at most every 30 s (a
-   * getProgramAccounts scan, the most rate-limited call on a public RPC); the pace comes from the keeper's own record of what it sent.
+   * settle_cut needs the whole 15 s window covered). Nothing after cut_ts (PastCut), and nothing once the perp's pm-AMM market is resolved
+   * or past its end_ts (MarkUnavailable). The perp list and those pm-AMM markets are read at most every PERP_LIST_MS (a getProgramAccounts
+   * scan, the most rate-limited call on a public RPC, and one getMultipleAccounts); the pace comes from the keeper's own record of what it
+   * sent. `now` (tests) overrides the clock; without it the clock is the wall clock plus a chain skew read at most every POKE_SKEW_MS, and
+   * not at all while there is nothing to poke.
    */
-  async pokeMarks(now: number): Promise<KeeperAction[]> {
+  async pokeMarks(now?: number): Promise<KeeperAction[]> {
     const todo: Promise<KeeperAction>[] = [];
     const wall = Date.now();
-    if (!this.perpList || wall - this.perpList.at >= 30_000) this.perpList = { at: wall, rows: await this.client.accounts<PerpMarketAccount>("onair_perps", "PerpMarket") };
+    if (!this.perpList || wall - this.perpList.at >= PERP_LIST_MS) {
+      const rows = (await this.client.accounts<PerpMarketAccount>("onair_perps", "PerpMarket")).filter((r) => r.data.settle_kind === 0);
+      this.perpList = { at: wall, rows, pm: await this.pmMarkets(rows.map((r) => r.data.pm_market)) };
+    }
+    const { rows, pm } = this.perpList;
     const every = Math.max(1, this.opt.pokeEverySecs);
-    for (const { address: market, data: m } of this.perpList.rows) {
-      if (m.settle_kind !== 0) continue;
-      if (m.cut_ts > 0n && now >= Number(m.cut_ts)) continue;
-      // A poke sent a moment ago may still be confirming (several seconds on devnet): it is not sent twice. Pokes do not wait for each other.
+    let t = now;
+    for (const { address: market, data: m } of rows) {
+      // A pm-AMM market that is gone, resolved or ended answers MarkUnavailable (a pm read that failed is not known: poked as before).
+      const p = pm.get(m.pm_market);
+      if (p === null || p?.resolved) continue;
+      // A poke sent a moment ago may still be landing (several seconds on devnet): it is not sent twice. Pokes do not wait for each other.
       const sent = this.pokeSentAt.get(market);
       if (sent !== undefined && wall - sent < every * 1000 - 250) continue;
+      t ??= await this.pokeClock(); // only once something may be poked
+      if (m.cut_ts > 0n && t >= Number(m.cut_ts)) continue;
+      if (p && t >= p.endTs) continue;
       this.pokeSentAt.set(market, wall);
-      // No priority fee: a poke goes out every few seconds per perp, and at the keeper's priority fee that alone would cost SOL by the day.
-      // A late poke only shortens one sample's weight; the next one follows a few seconds later.
-      todo.push(this.act("poke_mark", market, async () => [await this.ixs.pokeMark(market, m.pm_market)], 200_000, false));
+      todo.push(this.firePoke(market, m.pm_market));
     }
     return Promise.all(todo);
   }
-  private perpList: { at: number; rows: { address: string; data: PerpMarketAccount }[] } | undefined;
+  private perpList: { at: number; rows: { address: string; data: PerpMarketAccount }[]; pm: Map<string, PmMarketState | null> } | undefined;
   /** Wall-clock ms of the last poke sent per perp (sent, not necessarily landed). */
   private readonly pokeSentAt = new Map<string, number>();
+
+  /**
+   * resolved / end_ts of pm-AMM markets (onair_markets' copy of the pm-AMM Market layout), 100 per getMultipleAccounts. null: no such
+   * account, or not a pm-AMM account. A failed read leaves the map empty (unknown: the perps are poked as before) and is logged.
+   */
+  private async pmMarkets(addrs: string[]): Promise<Map<string, PmMarketState | null>> {
+    const out = new Map<string, PmMarketState | null>();
+    const want = [...new Set(addrs)].filter((a) => a && a !== DEFAULT_PUBKEY);
+    if (!want.length) return out;
+    const codec = this.client.codec("onair_markets");
+    const endAt = codec.fieldOffset("Market", "end_ts");
+    const resolvedAt = codec.fieldOffset("Market", "resolved");
+    try {
+      for (let i = 0; i < want.length; i += 100) {
+        const batch = want.slice(i, i + 100);
+        const { value } = await this.client.rpc.getMultipleAccounts(batch.map((a) => address(a)), { encoding: "base64", commitment: this.client.commitment }).send();
+        batch.forEach((a, k) => {
+          const acc = value[k] as { owner: string; data: [string, string] } | null | undefined;
+          const data = acc ? Buffer.from(acc.data[0], "base64") : undefined;
+          if (!acc || String(acc.owner) !== PM_AMM_PROGRAM || !data || data.length <= resolvedAt) { out.set(a, null); return; }
+          out.set(a, { endTs: Number(data.readBigInt64LE(endAt)), resolved: data[resolvedAt] !== 0 });
+        });
+      }
+    } catch (e) {
+      this.log("keeper: pm-AMM markets not read; perps poked without that check", { error: (e as Error).message });
+      out.clear();
+    }
+    return out;
+  }
+
+  /** Unix seconds for the poke loop: the wall clock plus the chain's skew from it, read again at most every POKE_SKEW_MS. */
+  private async pokeClock(): Promise<number> {
+    const wall = Date.now();
+    if (!this.skew || wall - this.skew.at >= POKE_SKEW_MS) {
+      try {
+        this.skew = { secs: (await this.clock()) - wall / 1000, at: wall };
+      } catch (e) {
+        if (!this.skew) throw e;
+        this.skew.at = wall; // keep the last skew; read again in POKE_SKEW_MS
+        this.log("keeper poke clock read failed; keeping the last skew", { error: String(e) });
+      }
+    }
+    return Math.floor(wall / 1000 + this.skew.secs);
+  }
+  private skew: { secs: number; at: number } | null = null;
+
+  /**
+   * One poke_mark, fire and forget: built and signed on a cached recent blockhash (POKE_BLOCKHASH_MS), sent once with skipPreflight and
+   * no confirmation loop, no rebroadcast and no fresh-blockhash retry (each costs RPC calls, and the next poke follows a few seconds
+   * later anyway). A poke that does not land costs one sample's weight. No priority fee: a poke goes out every few seconds per perp, and
+   * at the keeper's fee that alone would cost SOL by the day. The compute limit carries a counter so two pokes of one perp on the same
+   * blockhash are different transactions (an identical one would be dropped as a duplicate).
+   */
+  private async firePoke(market: string, pmMarket: string): Promise<KeeperAction> {
+    const action = "poke_mark";
+    try {
+      const ix = await this.ixs.pokeMark(market, pmMarket);
+      const bh = await this.pokeBlockhash();
+      this.pokeSeq = (this.pokeSeq + 1) % 1000;
+      const cu: Instruction = { programAddress: COMPUTE_BUDGET_PROGRAM, accounts: [], data: Uint8Array.from([2, ...u32le(POKE_COMPUTE_UNITS + this.pokeSeq)]) } as Instruction;
+      const msg = pipe(
+        createTransactionMessage({ version: 0 }),
+        (x) => setTransactionMessageFeePayerSigner(this.signer, x),
+        (x) => setTransactionMessageLifetimeUsingBlockhash(bh, x),
+        (x) => appendTransactionMessageInstructions([cu, ix], x),
+      );
+      const tx = await signTransactionMessageWithSigners(msg);
+      const signature = getSignatureFromTransaction(tx);
+      await this.client.rpc.sendTransaction(getBase64EncodedWireTransaction(tx), { encoding: "base64", skipPreflight: true, maxRetries: POKE_MAX_RETRIES }).send();
+      this.log("keeper action", { action, target: market, signature });
+      return { action, target: market, ok: true, signature };
+    } catch (e) {
+      // An expired or unknown blockhash: the next poke reads a fresh one. Anything else (a 429 storm) keeps the cached one, so a
+      // rate-limited RPC is not also asked for a blockhash per poke.
+      if (blockhashError(e)) this.pokeHash = null;
+      this.log("keeper action refused", { action, target: market, error: (e as Error).message });
+      return { action, target: market, ok: false, error: (e as Error).message };
+    }
+  }
+  private pokeSeq = 0;
+
+  /** A recent blockhash, read again every POKE_BLOCKHASH_MS (it stays valid for about a minute). Concurrent pokes share one read. */
+  private pokeBlockhash(): Promise<{ blockhash: Blockhash; lastValidBlockHeight: bigint }> {
+    const wall = Date.now();
+    if (!this.pokeHash || wall - this.pokeHash.at >= POKE_BLOCKHASH_MS) {
+      const read = this.client.rpc.getLatestBlockhash({ commitment: this.client.commitment }).send().then((r) => r.value);
+      this.pokeHash = { at: wall, read };
+      read.catch(() => { if (this.pokeHash?.read === read) this.pokeHash = null; });
+    }
+    return this.pokeHash.read;
+  }
+  private pokeHash: { at: number; read: Promise<{ blockhash: Blockhash; lastValidBlockHeight: bigint }> } | null = null;
 }
 
-/** Keeper loop for perp marks: one pokeMarks pass every `everyMs`; passes overlap (at most maxInFlight) while earlier pokes confirm. */
+/** Keeper loop for perp marks: one pokeMarks pass every `everyMs`. Pokes are fire and forget, so a pass is short; passes may still overlap (at most maxInFlight) when the RPC is slow. */
 export async function runPokes(k: Keeper, everyMs: number, signal: AbortSignal, log: (m: string, x?: Record<string, unknown>) => void = () => undefined, maxInFlight = 4): Promise<void> {
-  // A pass waits for its pokes to confirm, which on devnet takes longer than the 5 s a sample may weigh: passes start on the clock and
-  // overlap (at most maxInFlight at once), so samples land about every 5 s instead of once per confirmation (a 15 s gap never warms the mark).
+  // Passes start on the clock: a slow answer from the RPC (a perp-list scan, a 429 backoff) does not push the next pokes back.
   const inFlight = new Set<Promise<void>>();
   while (!signal.aborted) {
     const started = Date.now();
     if (inFlight.size < maxInFlight) {
       const pass: Promise<void> = (async () => {
-        try { await k.pokeMarks(await k.now()); } catch (e) { log("poke pass failed", { error: String(e) }); }
+        try { await k.pokeMarks(); } catch (e) { log("poke pass failed", { error: String(e) }); }
       })().finally(() => { inFlight.delete(pass); });
       inFlight.add(pass);
     }
@@ -1058,7 +1242,7 @@ export async function runKeeper(k: Keeper, everyMs: number, signal: AbortSignal,
   while (!signal.aborted) {
     const started = Date.now();
     try {
-      const acts = await k.runOnce();
+      const acts = (await k.runOnce()).filter((a) => !a.backedOff);
       if (acts.length) log("keeper pass", { attempted: acts.length, ok: acts.filter((a) => a.ok).length });
     } catch (e) {
       log("keeper pass failed", { error: String(e) });

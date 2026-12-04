@@ -3,7 +3,7 @@
  * pages show on chain, in Play mode, so VITE_DATA=solana renders real accounts instead of empty states:
  *   vaults   registry and the four Play quorum vaults (Sentinel, Oracle, Tempo, Herald) with PTS in them;
  *            Oracle's allowance goes to onair_markets, Tempo's to onair_perps
- *   market   a house pm-AMM market on the botball stream ("Blue wins the set", app id s8), seeded from the
+ *   market   a house pm-AMM market on the botball stream ("Blue leads the Botball match when this market closes", app id s8), seeded from the
  *            Oracle vault; the house posts a Play bond of 125% of that liquidity first (wave 1g)
  *   perp     BOTS-SWEEP on that market (house, keeper = the bootstrap keeper), one mark sample
  *   coin     Meteora DBC pool configs for both modes, onair_coins config, and the house's BOTS coin
@@ -36,7 +36,18 @@ export const VAULTS = [
 export const SEED = {
   marketId: 8001n,
   marketSlug: "s8",
-  question: "Blue wins the set",
+  /** The pm-AMM market's on-chain name (kept short: pm-AMM names the market's YES / NO tokens after it). */
+  marketName: "Blue leads at end",
+  /** The question the app shows (operator meta, POST /v1/admin/meta): it says what the market's rule decides. seedQuestion() adds the closing day. */
+  question: "Blue leads the Botball match when this market closes",
+  /**
+   * The rule the house runner decides the market's verdict by (services/house-runner/src/market-resolver.ts, HOUSE_MARKET_RULES): stored with
+   * the market's meta so anyone can audit it. The id and text must stay identical to the runner's MARKET_RULES entry.
+   */
+  rule: {
+    id: "botball.blue-leads-at-end.v1",
+    text: "YES if Blue's score is higher than Red's in the Botball match state at the house runner's first signed Botball checkpoint at or after the market's end time; NO if lower; VOID on a tie.",
+  },
   segment: 8,
   liquidity: 1_000n * PTS,
   /**
@@ -48,6 +59,12 @@ export const SEED = {
   perpSym: "BOTS-SWEEP",
   coin: { name: "Onair Studio 02", symbol: "BOTS", uri: "" },
 } as const;
+
+/** The seeded market's question with the day it closes (UTC), e.g. "Blue leads the Botball match when this market closes (Dec 9)". */
+export function seedQuestion(endTs: number): string {
+  const day = new Date(endTs * 1000).toLocaleString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+  return `${SEED.question} (${day})`;
+}
 
 export interface SeededViews {
   vaults: Record<string, string>;
@@ -179,7 +196,7 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
   // deposit_liquidity for the same link (FundingMissing otherwise), signed by the admin as well as the creator.
   const fundedMarket = [
     await client.ix("onair_markets", "create_market", {
-      market_id: SEED.marketId, end_ts: BigInt(endTs), name: SEED.question, initial_price_bps: 5000, kind: 0, mode: 0, stream: chain.houseStreams.botball, segment: SEED.segment,
+      market_id: SEED.marketId, end_ts: BigInt(endTs), name: SEED.marketName, initial_price_bps: 5000, kind: 0, mode: 0, stream: chain.houseStreams.botball, segment: SEED.segment,
     }, { creator: house, pm_market: pmMarket, collateral_mint: ptsMint, yes_mint: yesMint, no_mint: noMint, pm_vault: pmVault, yes_metadata: await meta(yesMint), no_metadata: await meta(noMint), token_metadata_program: SEED_PROGRAMS.tokenMetadata }),
     await client.ix("onair_markets", "deposit_liquidity", { amount: SEED.liquidity }, {
       admin, link, authority: await client.pda("onair_markets", ["pm_auth", bytes(pmMarket)]), pm_market: pmMarket, collateral_mint: ptsMint, pm_vault: pmVault,

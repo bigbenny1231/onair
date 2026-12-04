@@ -1,3 +1,5 @@
+import { parseMarketRules } from "./market-resolver.ts";
+
 /** Runner settings from the environment. Every value has a local default so `npm start` works offline. */
 export interface RunnerConfig {
   dataDir: string;
@@ -74,6 +76,11 @@ export interface RunnerConfig {
   viewersToken: string;
   /** HOUSE_BUNDLE_RETENTION_HOURS (default 72; 0 = keep forever): replay bundles older than this are deleted (the newest 50 per channel always stay). */
   bundleRetentionHours: number;
+  /**
+   * HOUSE_MARKET_RULES: "<link>:<ruleId>,..." (market-resolver.ts). Each named house market (an onair_markets MarketLink on a house stream) gets
+   * its verdict from the house's own channel state under that rule; a house market without a rule is left alone. Empty = none.
+   */
+  marketRules: Record<string, string>;
 }
 
 function intIn(v: string | undefined, dflt: number, min: number, max: number, name: string): number {
@@ -152,5 +159,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     staggerMs: intIn(env.HOUSE_STAGGER_MS, 19_000, 0, 60_000, "HOUSE_STAGGER_MS"),
     viewersToken: env.HOUSE_VIEWERS_TOKEN ?? "",
     bundleRetentionHours: intIn(env.HOUSE_BUNDLE_RETENTION_HOURS, 72, 0, 24 * 365, "HOUSE_BUNDLE_RETENTION_HOURS"),
+    marketRules: parseMarketRules(env.HOUSE_MARKET_RULES),
   };
 }

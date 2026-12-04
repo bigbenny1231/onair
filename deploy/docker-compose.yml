@@ -311,6 +311,8 @@ services:
       HOUSE_FEED_KEY_FILE: ${HOUSE_FEED_KEY_FILE:-}
       HOUSE_AUTHORITY: ${HOUSE_AUTHORITY:-}
       HOUSE_STREAMS: ${HOUSE_STREAMS:-}
+      # "<link>:<ruleId>,...": house markets whose verdict the runner writes (settle_feed grade F) from its own channel state under that rule.
+      HOUSE_MARKET_RULES: ${HOUSE_MARKET_RULES:-}
       HOUSE_SEED_EACH: ${HOUSE_SEED_EACH:-0}
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
       SOLANA_COMMITMENT: ${SOLANA_COMMITMENT:-confirmed}
@@ -394,6 +396,8 @@ services:
       KEEPER_CLOSE_EVERY_PASSES: ${KEEPER_CLOSE_EVERY_PASSES:-15}
       KEEPER_SLOW_EVERY: ${KEEPER_SLOW_EVERY:-1}
       KEEPER_CLOSE_BUDGET: ${KEEPER_CLOSE_BUDGET:-25}
+      # Accounts of each kind (calls, rides, coins, proof accounts) read in full per closeouts pass; the rest wait their turn.
+      KEEPER_CLOSE_SCAN: ${KEEPER_CLOSE_SCAN:-200}
       KEEPER_WITHDRAW_BATCH: ${KEEPER_WITHDRAW_BATCH:-5}
     volumes:
       # keeper.json: a Solana keypair file that pays the crank fees, readable by uid 1000 only. Only this file.

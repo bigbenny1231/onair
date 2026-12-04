@@ -52,6 +52,8 @@ export const ADDRESS_LOOKUP_TABLE_PROGRAM = address("AddressLookupTab1e111111111
 export const COMPUTE_BUDGET_PROGRAM = address("ComputeBudget111111111111111111111111111111");
 export const INSTRUCTIONS_SYSVAR = address("Sysvar1nstructions1111111111111111111111111");
 export const NATIVE_MINT = address("So11111111111111111111111111111111111111112");
+/** OnairClient.now(): the pause before its second clock read (the third waits twice this). */
+export const NOW_RETRY_MS = 300;
 
 /** Ids from declare_id! (Anchor.toml); override per deployment with ProgramIds. */
 export const DEFAULT_PROGRAM_IDS: Record<OnairProgram, string> = Object.fromEntries(
@@ -480,8 +482,10 @@ export class OnairClient {
 
   async now(): Promise<number> {
     // A skipped slot, a pruned block or a node without block-time answers with an RPC error: retry once on the next
-    // slot, then fall back to the local clock instead of failing the caller (keeper passes, settlers).
+    // slot, then fall back to the local clock instead of failing the caller (keeper passes, settlers). The tries are spaced
+    // (300 ms, then 600 ms): back to back they land on the same slot, and on a rate-limited RPC they only add to the 429s.
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, NOW_RETRY_MS * attempt));
       try {
         const slot = await this.rpc.getSlot({ commitment: this.commitment }).send();
         const t = await this.rpc.getBlockTime(slot).send();
@@ -758,23 +762,38 @@ export class OnairClient {
   /* ---------------- errors ---------------- */
 
   private fromLogs(message: string, logs: string[], raw?: unknown): ChainError {
+    // In a CPI the inner program fails first and every caller above it then logs "failed" with the same code, so the LAST failed line
+    // names the outermost program and would map the code to that program's error table. The program that raised the error is the one
+    // that logged the AnchorError line (the innermost on the invoke stack at that line), else the FIRST failed line.
     let program: string | undefined;
     let code: number | undefined;
+    let anchorName: string | undefined;
+    const stack: string[] = [];
     for (const l of logs) {
+      const inv = /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) invoke \[\d+\]/.exec(l);
+      if (inv) { stack.push(inv[1]!); continue; }
+      const a = /AnchorError.*Error Code: (\w+)\. Error Number: (\d+)/.exec(l);
+      if (a && anchorName === undefined) {
+        anchorName = a[1];
+        code = Number(a[2]);
+        program = stack[stack.length - 1];
+        continue;
+      }
       const m = /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) failed: custom program error: 0x([0-9a-f]+)/.exec(l);
-      if (m) {
+      if (m && code === undefined) {
         program = m[1];
         code = parseInt(m[2]!, 16);
       }
+      if (/^Program [1-9A-HJ-NP-Za-km-z]{32,44} (success|failed)/.test(l)) stack.pop();
     }
     if (code === undefined && raw) {
       const m = /"Custom":"?(\d+)/.exec(stringify(raw));
       if (m) code = Number(m[1]);
     }
     let errorName: string | undefined;
-    const anchorLine = logs.find((l) => l.includes("AnchorError"));
     if (program && code !== undefined) errorName = this.codecs.get(program)?.errorFor(code)?.name;
-    if (!errorName && anchorLine) errorName = /Error Code: (\w+)/.exec(anchorLine)?.[1];
+    if (!errorName && anchorName) errorName = anchorName;
+    if (!errorName && !anchorName) errorName = /AnchorError.*Error Code: (\w+)/.exec(logs.find((l) => l.includes("AnchorError")) ?? "")?.[1];
     const text = errorName ? `${message} (${errorName})` : message;
     return new ChainError(text, { program, code, errorName, logs, permanent: code !== undefined || !!raw });
   }

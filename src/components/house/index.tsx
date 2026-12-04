@@ -5,6 +5,7 @@
 import { useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useCoaches, useHouseTicks } from "@/data";
+import { readableTactics } from "@/data/coachText";
 import type { BotballTick, ChessTick, ShowTick, StreamRenderer } from "@/data/types";
 import { tokens, spring } from "@/design/tokens";
 import { useInView } from "@/hooks";
@@ -155,7 +156,7 @@ export function CoachStrip({ streamId, className }: { streamId: string; classNam
         <AnimatePresence key={c.team} mode="wait">
           <motion.div key={c.card} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={spring.smooth} className="flex items-center gap-2.5 rounded-[14px] border border-line-1 bg-white/[.02] p-2.5">
             <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[10px] text-ink-0" style={{ background: c.team === "red" ? RED : BLUE }}><Icon name="agent" size={15} /></span>
-            <div className="min-w-0"><div className="truncate text-[11px] font-semibold text-fg-3">{c.coach}</div><div className="line-clamp-2 text-[13px] font-semibold leading-snug">{c.card}</div><div className="line-clamp-2 text-[11px] leading-snug text-fg-3">{c.reason}</div></div>
+            <div className="min-w-0"><div className="truncate text-[11px] font-semibold text-fg-3">{c.coach}</div><div className="line-clamp-2 text-[13px] font-semibold leading-snug">{readableTactics(c.card)}</div><div className="line-clamp-2 text-[11px] leading-snug text-fg-3">{readableTactics(c.reason)}</div></div>
           </motion.div>
         </AnimatePresence>
       ))}

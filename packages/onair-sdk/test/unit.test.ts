@@ -457,6 +457,10 @@ describe("wave 1h clients", () => {
     expect(friendlyError("BadCut")).toMatch(/5 minutes/);
     // a fresh market's warm-up refusal reads as plain words, not the program's "poke again later"
     expect(friendlyError("MarkWarmingUp")).toBe("This market's price is still settling. Try again in a minute.");
+    // the trading window's refusals read as plain words too (a live market past its end said "dry run failed")
+    expect(friendlyError("PastCut")).toBe("Trading has stopped on this perp. It settles at the market's result.");
+    expect(friendlyError("CloseOnly")).toMatch(/close-only/);
+    expect(friendlyError("MarketExpired")).toMatch(/Trading on this market has ended/);
     expect(perpsClient.ONAIR_PERPS_ERROR__MARK_LAGGING).toBe(6031);
     expect(perpsClient.ONAIR_PERPS_ERROR__OPEN_INTEREST_CAP).toBe(6032);
     const pm = perpsClient.getPerpMarketDecoder();

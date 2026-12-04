@@ -5,6 +5,7 @@ import gsap from "gsap";
 import { Icon } from "@/components/icons";
 import { api, coins, compact, DATA_SOURCE, fmt, listedStreams, money, onChain, perps, segmentMarkets, streams, toUnit, useApiList, useCatalogVersion, useChat, useLiveCall, useOnAir, useRide, useWallet } from "@/data";
 import { RefundButton, refundNote } from "@/components/markets/RefundButton";
+import { closesLabel, liquidityLabel, MARKET_TAP, marketEnded, tradeNote } from "@/components/markets/marketLabels";
 import type { Dispute, SegmentMarket, Stream, Vote } from "@/data/types";
 import { RidePanel } from "@/components/flows/RidePanel";
 import { CoachStrip, HouseBadge } from "@/components/house";
@@ -165,9 +166,11 @@ function MarketRow({ m }: { m: SegmentMarket }) {
   const held = w.positions.find((p) => p.kind === "market" && p.marketId === m.id && p.mode === mode && (p.status === "open" || p.status === "pending"));
   const mine = held ? (held.side as "YES" | "NO") : null;
   const [busy, setBusy] = useState(false);
-  const amount = mode === "play" ? 100 : 0.25;
+  const amount = MARKET_TAP[mode];
+  // Past its end (or resolved): the program refuses trades, so the buttons are off rather than failing with "dry run failed".
+  const ended = marketEnded(m);
   const buy = async (side: "YES" | "NO") => {
-    if (busy) return;
+    if (busy || ended) return;
     setBusy(true);
     try {
       if (held) { const r = await api.markets.sell(held.id); toast({ title: `Sold for ${money(r.proceeds, mode)}`, body: m.question, tone: "neutral" }); }
@@ -178,14 +181,14 @@ function MarketRow({ m }: { m: SegmentMarket }) {
   return (
     <div data-market={m.id} className="grid gap-3 p-4 md:grid-cols-[1fr_auto] md:items-center md:px-5">
       <div className="min-w-0">
-        <div className="flex items-center gap-2"><Chip className="h-5 text-[10.5px]">{m.kind}</Chip><span className="text-[12px] text-fg-3">{compact(m.volume)} pts traded · closes in {m.closesIn}</span></div>
+        <div className="flex items-center gap-2"><Chip className="h-5 text-[10.5px]">{m.kind}</Chip><span className="text-[12px] text-fg-3">{liquidityLabel(m.volume, mode)} · {closesLabel(m)}</span></div>
         <div className="mt-1.5 text-[15px] font-semibold">{m.question}</div>
         <div className="mt-2 flex items-center gap-2"><Bar value={m.yes} color="#23e5a1" className="w-32" /><span className="num text-[12px] text-fg-2">{m.yes}% chance</span></div>
       </div>
-      {m.voided ? <div className="md:w-[220px]"><div className="mb-1.5 text-[12px] text-fg-3">{refundNote(m)}</div><RefundButton m={m} /></div> : <div className="grid grid-cols-2 gap-2 md:w-[220px]">
-        <button disabled={mine === "NO"} onClick={() => buy("YES")} className={cn("num h-10 rounded-[11px] text-[13.5px] font-semibold ring-1 transition active:scale-[.97] disabled:opacity-40", mine === "YES" ? "bg-yes text-ink-0 ring-yes" : "bg-yes-soft text-yes ring-yes/20 hover:bg-yes/25")}>{mine === "YES" ? "✓ Sell YES" : `Yes ${m.yes}¢`}</button>
-        <button disabled={mine === "YES"} onClick={() => buy("NO")} className={cn("num h-10 rounded-[11px] text-[13.5px] font-semibold ring-1 transition active:scale-[.97] disabled:opacity-40", mine === "NO" ? "bg-no text-white ring-no" : "bg-no-soft text-no ring-no/20 hover:bg-no/25")}>{mine === "NO" ? "✓ Sell NO" : `No ${100 - m.yes}¢`}</button>
-      </div>}
+      {m.voided ? <div className="md:w-[220px]"><div className="mb-1.5 text-[12px] text-fg-3">{refundNote(m)}</div><RefundButton m={m} /></div> : <div className="md:w-[220px]"><div className="grid grid-cols-2 gap-2">
+        <button disabled={ended || mine === "NO"} onClick={() => buy("YES")} className={cn("num h-10 rounded-[11px] text-[13.5px] font-semibold ring-1 transition active:scale-[.97] disabled:opacity-40", mine === "YES" ? "bg-yes text-ink-0 ring-yes" : "bg-yes-soft text-yes ring-yes/20 hover:bg-yes/25")}>{mine === "YES" ? "✓ Sell YES" : `Yes ${m.yes}¢`}</button>
+        <button disabled={ended || mine === "YES"} onClick={() => buy("NO")} className={cn("num h-10 rounded-[11px] text-[13.5px] font-semibold ring-1 transition active:scale-[.97] disabled:opacity-40", mine === "NO" ? "bg-no text-white ring-no" : "bg-no-soft text-no ring-no/20 hover:bg-no/25")}>{mine === "NO" ? "✓ Sell NO" : `No ${100 - m.yes}¢`}</button>
+      </div><div data-trade-note className="mt-1.5 text-center text-[11.5px] text-fg-3">{tradeNote(m, mode)}</div></div>}
     </div>
   );
 }
