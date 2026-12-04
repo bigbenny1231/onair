@@ -94,7 +94,7 @@ export function mergeIndexed(into: Fixtures, catalog: DynCatalog, rows: DynStrea
     if (have && !dynamicIds.has(e.id)) {
       // A fixture, or Studio's own entry: left as it is, except that a house channel the app draws points at the real house Creator account
       // (with the text the indexer has), and any listed stream's creator shows the bond the chain holds.
-      if (row?.kind === "house" && have.kind === "house") { if (mergeHouse(into, have, row, creatorRow(row.creatorId))) changed = true; }
+      if (row?.kind === "house" && have.kind === "house") { if (mergeHouse(into, have, row, creatorRow(row.creatorId), symOfMint(row.coin))) changed = true; }
       else if (row) { const c = into.creators.find((x) => x.id === have.creatorId); if (c && applyBond(c, creatorRow(row.creatorId))) changed = true; }
       continue;
     }
@@ -170,11 +170,17 @@ export function mergeIndexed(into: Fixtures, catalog: DynCatalog, rows: DynStrea
 
 /**
  * A house channel listed on chain: its creator becomes the real house Creator account (id = the account address, its name, bond, exposure
- * and cap from /v1/creators), and its title, tagline, segment and bust come from the /v1/streams row where the indexer has them. True when
- * anything changed.
+ * and cap from /v1/creators), and its title, tagline, segment and bust come from the /v1/streams row where the indexer has them. Its coin is
+ * the catalog symbol of the coin mint its Stream account holds (`coinSym`), else none: the fixture's demo symbol ("BOTS") is never kept, so a
+ * creator's real coin that happens to share it is not shown on the house channel. True when anything changed.
  */
-function mergeHouse(into: Fixtures, s: Stream, row: DynStreamRow, cr: DynCreatorRow | undefined): boolean {
+function mergeHouse(into: Fixtures, s: Stream, row: DynStreamRow, cr: DynCreatorRow | undefined, coinSym: string | undefined): boolean {
   let changed = false;
+  const prev = s.coin;
+  if (coinSym) { if (prev !== coinSym) { s.coin = coinSym; changed = true; } }
+  else if (prev !== undefined) { delete s.coin; changed = true; }
+  // the fixture creator that carried the demo symbol (studio02 "BOTS") drops it with the channel
+  if (prev && prev !== coinSym) { const fc = into.creators.find((x) => x.id === s.creatorId); if (fc?.coin === prev) delete fc.coin; }
   const id = typeof row.creatorId === "string" && row.creatorId ? row.creatorId : "";
   if (id) {
     let c = into.creators.find((x) => x.id === id);
@@ -199,6 +205,25 @@ export function applyGates(streams: Stream[], catalog: DynCatalog, rows: DynStre
     const r = rows.find((x) => x.id === e.play) ?? rows.find((x) => x.id === e.real);
     const gate = typeof r?.voidGateUntil === "number" ? r.voidGateUntil : undefined;
     if (s.voidGateUntil !== gate) { s.voidGateUntil = gate; changed = true; }
+  }
+  return changed;
+}
+
+/**
+ * Solana mode, before the catalog is merged: a fixture stream's coin is a demo symbol unless the chain's catalog names a coin under it. A house
+ * channel's coin is always dropped here (mergeHouse puts back the one its Stream account holds); any other stream keeps its coin only when the
+ * catalog lists that symbol. The creators whose coin went are cleared the same way. Returns true when anything was removed.
+ */
+export function dropSampleStreamCoins(into: Pick<Fixtures, "streams" | "creators">, catalog: Pick<DynCatalog, "coins"> | undefined): boolean {
+  const real = new Set((catalog?.coins ?? []).map((c) => c.sym));
+  let changed = false;
+  for (const s of into.streams) {
+    if (!s.coin || (s.kind !== "house" && real.has(s.coin))) continue;
+    delete s.coin; changed = true;
+  }
+  for (const c of into.creators) {
+    if (!c.coin || (!c.house && real.has(c.coin))) continue;
+    delete c.coin; changed = true;
   }
   return changed;
 }

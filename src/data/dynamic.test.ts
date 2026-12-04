@@ -58,15 +58,19 @@ describe("applyGates", () => {
 });
 
 describe("mergeIndexed: a house channel's sample coin", () => {
-  it("is dropped from a chain-listed stream when the chain has no such coin, and kept when it does", () => {
+  it("is dropped from a chain-listed stream when its Stream account holds no cataloged coin, and set from the coin it holds", () => {
     const mk = () => ({ streams: [{ id: "hilo", kind: "house", creatorId: "studio01", coin: "HILO" }] as unknown as Stream[], creators: [{ id: "studio01", coin: "HILO" }] as unknown as Creator[], coins: [] as Coin[] });
     const f = mk();
     expect(mergeIndexed(f, { streams: [{ id: "hilo", play: "H" }], coins: [] }, [{ id: "H", kind: "house" }], [])).toBe(true);
     expect(f.streams[0]!.coin).toBeUndefined();
     expect(f.creators[0]!.coin).toBeUndefined();
     const g = mk();
-    mergeIndexed(g, { streams: [{ id: "hilo", play: "H" }], coins: [{ sym: "HILO", play: "MH" }] }, [{ id: "H", kind: "house" }], []);
+    mergeIndexed(g, { streams: [{ id: "hilo", play: "H" }], coins: [{ sym: "HILO", play: "MH" }] }, [{ id: "H", kind: "house", coin: "MH" }], []);
     expect(g.streams[0]!.coin).toBe("HILO");
+    // a coin the catalog lists under the demo symbol that the house channel's account does not hold (a creator's HILO) is not put on it
+    const h = mk();
+    mergeIndexed(h, { streams: [{ id: "hilo", play: "H" }], coins: [{ sym: "HILO", play: "MCreator" }] }, [{ id: "H", kind: "house" }], []);
+    expect(h.streams[0]!.coin).toBeUndefined();
   });
 });
 

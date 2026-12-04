@@ -11,9 +11,9 @@
  */
 import { CALL_PHASE, DISPUTE_STATUS, FUND_STATUS, fromBase, GRADE_LETTER, MARKET_STATUS, math, dbcMath, OUTCOME, RESOLVER_EXIT_DELAY_SECS, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS, VOID_REFUND_SECS, VOTE_ACTION, VOTE_STATUS } from "@onair/sdk";
 import { pmAmmPricePpm } from "./pmamm";
-import { curveFigures, estimateView, type CoinCurveFigures } from "./coinCurve";
-import { bumpCatalog, HOLD_LEVELS, hueColor } from "../dynamic";
-import { coins as fxCoins, perps as fxPerps, questions as fxQuestions, segmentMarkets as fxMarkets, streams as fxStreams, tiers } from "../fixtures";
+import { curveFigures, decimalsOf, estimateView, type CoinCurveFigures } from "./coinCurve";
+import { bumpCatalog, hueColor, publishedPerks } from "../dynamic";
+import { coins as fxCoins, perps as fxPerps, questions as fxQuestions, segmentMarkets as fxMarkets, streams as fxStreams } from "../fixtures";
 import { browserStorage, savePerkEdit, withSavedPerks } from "./profileStore";
 import { disputeBond, fromUnit, payoutMultiplier, perpPnl, perpQuote, toUnit, winPayout } from "../math";
 import { LOCK_MS } from "../timing";
@@ -54,7 +54,7 @@ export interface SolanaDeps {
   coinSymbolOf?: (owner: string) => Promise<string | undefined>;
 }
 
-/** DBC Show Coin base mints use 6 decimals. */
+/** DBC Show Coin base mints use 6 decimals unless the pool's config states others (coinDecimals reads them once the pool was read). */
 const COIN_DECIMALS = 6;
 const money = (v: number, m: Mode) => (m === "play" ? `${Math.round(v).toLocaleString("en-US")} pts` : `${v.toFixed(3)} SOL`);
 const shortAddr = (a: string) => (a.length > 8 ? `${a.slice(0, 4)}…${a.slice(-3)}` : a);
@@ -129,7 +129,9 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const [markets, perps, coins] = await Promise.all([
       keep(c.markets, "market", (x, m) => { const r = ixMarkets?.find((y) => y.id === x[m]); return r?.streamId ? onStreamAddr(r.streamId, m) : onStream(fxMarkets.find((f) => f.id === x.id)?.streamId)(x, m); }),
       keep(c.perps, "perp", (x, m) => { const r = ixPerps?.find((y) => y.id === x[m]); return r?.streamId ? onStreamAddr(r.streamId, m) : onStream(fxPerps.find((f) => f.sym === x.sym)?.streamId)(x, m); }),
-      keep(c.coins, "coin", (x, m) => ({ sym: x.sym, streams: fxStreams.filter((s) => s.coin === x.sym).map((s) => streamOf(s.id, m)).filter((a): a is string => !!a) })),
+      // A coin is bound only to the creator streams that list it: never to a house channel (whose fixture may still carry a demo symbol that a
+      // creator's real coin shares), so a creator's $BOTS is neither attached to Botball nor dropped because Botball's account holds another mint.
+      keep(c.coins, "coin", (x, m) => ({ sym: x.sym, streams: fxStreams.filter((s) => s.coin === x.sym && s.kind !== "house" && !(s.id in CHANNEL_OF)).map((s) => streamOf(s.id, m)).filter((a): a is string => !!a) })),
     ]);
     return { ...c, streams, markets, perps, coins };
   }
@@ -473,7 +475,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const secsLeft = mv ? mv.endTs - port.nowSecs() : 0;
     const ppm = mv?.lZero ? pmAmmPricePpm(mv.reserveYes, mv.reserveNo, mv.lZero, secsLeft) : undefined;
     const yes = voided ? 50 : mv?.resolved ? (mv.outcome === OUTCOME.YES ? 100 : 0) : ppm !== undefined ? ppm / 10_000 : mv ? (noR / (yesR + noR)) * 100 : (ix!.yes <= 1 ? ix!.yes * 100 : ix!.yes); // no account read: the indexer's price
-    marketState.set(m.id, { link, mode: md, yesR, noR, yes, l0: mv?.lZero ? fixedToSol(md, mv.lZero) : undefined, secsLeft });
+    // Quotes need the market's own reserves: with no account read there are none (the 1 / 1 placeholders above only price the row), so nothing
+    // is stored and a quote says 0 shares rather than a fill on made-up 1 SOL reserves. A state read earlier in this mode stays.
+    if (mv) marketState.set(m.id, { link, mode: md, yesR, noR, yes, l0: mv.lZero ? fixedToSol(md, mv.lZero) : undefined, secsLeft });
+    else if (marketState.get(m.id)?.mode !== md) marketState.delete(m.id);
     return { ...m, yes: Math.round(yes), volume: ix ? ix.volume : 0, ...(voided ? { voided: true, refundEndsAt: (Math.max(mv!.endTs, mv!.voidAt) + VOID_REFUND_SECS) * 1000 } : {}) };
   }
 
@@ -509,10 +514,20 @@ export function createSolanaServices(d: SolanaDeps): Services {
   // ---------------------------------------------------------------- coins
   const held = new Map<string, number>();
   const coinMint = (sym: string, md: Mode) => addrOf(catalog.coins, "sym", sym, md);
+  /**
+   * Every figure read off a coin's pool is kept per symbol AND mode (`${sym}:${mode}`): Play and Real are different pools, so a figure read in one
+   * mode is never shown, quoted or traded on in the other after a switch.
+   */
+  const ck = (sym: string, md: Mode = mode.get()) => `${sym}:${md}`;
   /** Tokens sold on the curve in millions, read from the DBC pool's quote reserve (no sample supply: unknown until read). */
   const supply = new Map<string, number>();
   /** The pool's own curve, fee and price when it was read and its fee is the flat base fee: quotes from it are exact (P6-23), the rest are estimates. */
   const dbcViews = new Map<string, import("@onair/sdk").dbcMath.DbcView>();
+  /** The base mint's decimals the pool config states (6 until it was read). */
+  const decimals = new Map<string, number>();
+  const coinDecimals = (sym: string, md: Mode = mode.get()) => decimals.get(ck(sym, md)) ?? COIN_DECIMALS;
+  /** The pool migrated (or filled its curve): its DBC price is no longer live, so no price is shown for it, "Graduated" instead. */
+  const graduated = new Set<string>();
   const QUOTE_PER_SOL: Record<Mode, number> = { play: 1e8, real: 1e9 };
   /** A decimal amount in whole units as an exact integer of base units (no float multiplication): 0.29 SOL is 290_000_000, not 289_999_999. */
   const baseUnits = (x: number, perUnit: number): bigint => {
@@ -523,17 +538,27 @@ export function createSolanaServices(d: SolanaDeps): Services {
   /** The pool's own curve read off its config (price, supply sold, graduation point), whatever its fee mode; and a swap view for estimates when no exact one. */
   const curves = new Map<string, CoinCurveFigures>();
   const estViews = new Map<string, import("@onair/sdk").dbcMath.DbcView>();
+  /** Reads in flight per key: only the newest read of a key is applied (an older one that lands late cannot put older figures back). */
+  const supplySeq = new Map<string, number>();
   async function refreshSupply(sym: string, md: Mode) {
     const mint = coinMint(sym, md); if (!mint) return;
+    const key = ck(sym, md);
+    const seq = (supplySeq.get(key) ?? 0) + 1; supplySeq.set(key, seq);
     const pool = await port.coinPool(mint);
+    if (supplySeq.get(key) !== seq) return; // a newer read of this coin and mode was started: this one is stale
+    // The pool was read but its config was not (an RPC hiccup): its figures are unknown this time, not gone, so the last good ones stay.
+    if (pool?.configUnread) return;
     const fig = pool?.curve ? curveFigures(pool.curve, QUOTE_PER_SOL[md]) : undefined;
-    if (fig) { supply.set(sym, fig.soldM); curves.set(sym, fig); } else { supply.delete(sym); curves.delete(sym); }
+    if (fig) { supply.set(key, fig.soldM); curves.set(key, fig); } else { supply.delete(key); curves.delete(key); }
     const est = pool?.curve ? estimateView(pool.curve) : undefined;
-    if (est) estViews.set(sym, est); else estViews.delete(sym);
-    if (pool?.dbc) dbcViews.set(sym, pool.dbc); else dbcViews.delete(sym);
-    // Every view of the coin (lists, stream rooms, Studio) reads the shared catalog entry: put the pool's figures there.
+    if (est) estViews.set(key, est); else estViews.delete(key);
+    if (pool?.dbc) dbcViews.set(key, pool.dbc); else dbcViews.delete(key);
+    if (pool?.curve) decimals.set(key, decimalsOf(pool.curve)); else decimals.delete(key);
+    if (pool?.curve?.done) graduated.add(key); else graduated.delete(key);
+    // Every view of the coin (lists, stream rooms, Studio) reads the shared catalog entry: put the pool's figures there, only for the mode on screen
+    // (a read that finishes after a mode switch must not paint the other mode's pool onto it).
     const entry = fxCoins.find((c) => c.sym === sym);
-    if (entry && fig) {
+    if (entry && fig && mode.get() === md) {
       const sold = +fig.soldM.toFixed(4), max = +fig.maxM.toFixed(4);
       if (entry.supply !== sold || entry.maxSupply !== max || entry.known?.supply !== true) { entry.supply = sold; entry.maxSupply = max; entry.known = { ...entry.known, supply: true }; bumpCatalog(); }
     }
@@ -545,22 +570,23 @@ export function createSolanaServices(d: SolanaDeps): Services {
    */
   const supplyAsked = new Map<string, number>();
   function ensureSupply(sym: string) {
-    if (supply.has(sym)) return;
-    const md = mode.get(); if (!coinMint(sym, md)) return;
-    const t = supplyAsked.get(sym); if (t !== undefined && now() - t < 15_000) return;
-    supplyAsked.set(sym, now());
-    void quiet(refreshSupply(sym, md).then(() => { if (supply.has(sym)) bumpCatalog(); }));
+    const md = mode.get(); const key = ck(sym, md);
+    if (supply.has(key)) return;
+    if (!coinMint(sym, md)) return;
+    const t = supplyAsked.get(key); if (t !== undefined && now() - t < 15_000) return;
+    supplyAsked.set(key, now());
+    void quiet(refreshSupply(sym, md).then(() => { if (supply.has(key) && mode.get() === md) bumpCatalog(); }));
   }
+  // A mode switch: every coin view re-renders and reads the new mode's figures (unknown until that pool is read, never the other mode's).
+  mode.subscribe(() => bumpCatalog());
   async function refreshHeld(sym: string, md: Mode) {
     const owner = port.owner(); const mint = coinMint(sym, md);
     if (!owner || !mint) return 0;
-    const n = Number(await port.tokenBalance(owner, mint)) / 10 ** COIN_DECIMALS;
+    const n = Number(await port.tokenBalance(owner, mint)) / 10 ** coinDecimals(sym, md);
     held.set(`${sym}:${md}`, n);
     return n;
   }
 
-  /** The holder levels a coin gets when nothing saved others (the same app-side levels Studio and dynamic.ts give a creator's coin). */
-  const defaultPerks = (sym: string, name: string) => tiers(sym, "Vote on what " + name + " does next").slice(0, 3).map((t, i) => ({ ...t, hold: HOLD_LEVELS[i]! }));
   // ---- holder votes and creator funds (P6-02 / P6-03): read from onair_coins, text from the question stores
   const texts = new Map<string, string>();
   async function textOf(hash: string): Promise<string | undefined> {
@@ -597,7 +623,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const t = now();
     const votes: Vote[] = await Promise.all(vs.map(async (v) => {
       const q = (await textOf(v.questionHash)) ?? `Holder vote #${v.id}`;
-      const [yes, no] = [Number(v.tally[0]) / 10 ** COIN_DECIMALS, Number(v.tally[1]) / 10 ** COIN_DECIMALS];
+      const dec = coinDecimals(sym, md);
+      const [yes, no] = [Number(v.tally[0]) / 10 ** dec, Number(v.tally[1]) / 10 ** dec];
       const open = v.status === VOTE_STATUS.OPEN;
       const left = Math.max(0, v.endsAt - t);
       return {
@@ -813,15 +840,15 @@ export function createSolanaServices(d: SolanaDeps): Services {
    * schedule the same math runs on the base fee as an estimate. No pool read yet: no number rather than a sample.
    */
   function coinQuote(sym: string, solIn: number): { tokens: number; avg: number; impact: number; after: number; exact?: boolean } {
-    const exact = dbcViews.get(sym);
-    const v = exact ?? estViews.get(sym);
-    const mdq = mode.get();
-    const s0 = supply.get(sym);
+    const mdq = mode.get(); const key = ck(sym, mdq);
+    const exact = dbcViews.get(key);
+    const v = exact ?? estViews.get(key);
+    const s0 = supply.get(key);
     if (s0 === undefined && !exact) ensureSupply(sym);
     if (v && solIn > 0) {
       const r = dbcMath.dbcBuy(v, baseUnits(solIn, QUOTE_PER_SOL[mdq]));
       if (r) {
-        const tokens = Number(r.out) / 10 ** COIN_DECIMALS;
+        const tokens = Number(r.out) / 10 ** coinDecimals(sym, mdq);
         const p0 = Number(v.sqrtPrice) ** 2; const p1 = Number(r.sqrtAfter) ** 2;
         return { tokens, avg: tokens ? solIn / tokens : 0, impact: p0 ? (p1 / p0 - 1) * 100 : 0, after: (s0 ?? 0) + tokens / 1e6, ...(exact ? { exact: true } : {}) };
       }
@@ -829,13 +856,14 @@ export function createSolanaServices(d: SolanaDeps): Services {
     return { tokens: 0, avg: 0, impact: 0, after: s0 ?? 0 };
   }
   function coinSellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number; exact?: boolean } {
-    const exact = dbcViews.get(sym);
-    const v = exact ?? estViews.get(sym);
-    const s0 = supply.get(sym);
+    const mdq = mode.get(); const key = ck(sym, mdq);
+    const exact = dbcViews.get(key);
+    const v = exact ?? estViews.get(key);
+    const s0 = supply.get(key);
     if (v && tokens > 0) {
-      const r = dbcMath.dbcSell(v, baseUnits(tokens, 10 ** COIN_DECIMALS));
+      const r = dbcMath.dbcSell(v, baseUnits(tokens, 10 ** coinDecimals(sym, mdq)));
       if (r) {
-        const sol = Number(r.out) / QUOTE_PER_SOL[mode.get()];
+        const sol = Number(r.out) / QUOTE_PER_SOL[mdq];
         const p0 = Number(v.sqrtPrice) ** 2; const p1 = Number(r.sqrtAfter) ** 2;
         return { sol, avg: tokens ? sol / tokens : 0, impact: p0 ? (1 - p1 / p0) * 100 : 0, after: Math.max(0, (s0 ?? 0) - tokens / 1e6), ...(exact ? { exact: true } : {}) };
       }
@@ -926,7 +954,9 @@ export function createSolanaServices(d: SolanaDeps): Services {
         await ready;
         const sAddr = streamAddr(sid, mode.get());
         const c = sAddr ? await indexer.currentCall(sAddr) : undefined;
-        return c ? { open: c.status !== "resolved", at: Math.max(Number(c.opensAt) || 0, Number(c.watchEndsAt) || 0) } : null;
+        // Open only while it takes calls or its window runs (the indexer's callStatus): a call that locked, or whose window ended and was never
+        // settled ("resolving" forever on a stream that stopped), reads as on air only within the recent-call time window after `at`.
+        return c ? { open: c.status === "open" || c.status === "watch", at: Math.max(Number(c.opensAt) || 0, Number(c.watchEndsAt) || 0) } : null;
       },
       async follow(sid) { await followMsg("follow", sid); },
       async unfollow(sid) { await followMsg("unfollow", sid); },
@@ -1012,7 +1042,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         // An estimate on the last read reserves (complete-set mint + swap on x*y = k), priced after the fill with the same
         // pm-AMM formula the program uses; the program's own curve sets the real fill and the receipt shows the real shares.
         const m = marketState.get(id);
-        if (!m) return { shares: 0, avg: 0, after: 50 };
+        if (!m || m.mode !== mode.get()) return { shares: 0, avg: 0, after: 50 };
         if (amount > 0) noteQuote({ kind: "marketBuy", link: m.link, side, amount: toBase(m.mode, amount), mode: m.mode });
         const amt = fromUnit(amount, m.mode); // reserves are SOL-equivalent
         const k = m.yesR * m.noR;
@@ -1143,11 +1173,13 @@ export function createSolanaServices(d: SolanaDeps): Services {
           const live = gov?.funds.find((f) => f.chain?.status === "raising" || f.chain?.status === "funded") ?? gov?.funds[0];
           const name = c?.name || row?.name || e.meta?.name || e.sym;
           const holders = Number(row?.holders) || 0, change24h = Number(row?.change24h) || 0;
-          const fig = curves.get(e.sym);
+          const fig = curves.get(ck(e.sym, md));
           const known = { supply: !!fig, holders: holders > 0, change24h: change24h !== 0 };
           if (c) { c.holders = holders; c.change24h = change24h; c.known = known; if (fig) { c.supply = +fig.soldM.toFixed(4); c.maxSupply = +fig.maxM.toFixed(4); } }
-          const perks = c?.perks?.length ? c.perks : defaultPerks(e.sym, name);
-          // Perk levels the creator saved in this browser replace the default ones (metadata only: nothing on chain).
+          // Only the perk levels the creator published (the app's merged entry, else the indexer's row): a coin whose creator set none shows
+          // no perk ladder, never the sample tiers (nothing app-made is promised to holders).
+          const perks = c?.perks?.length ? c.perks : publishedPerks(row?.perks);
+          // Perk levels the creator saved in this browser replace the published ones (metadata only: nothing on chain).
           return withSavedPerks({
             sym: e.sym, name, creatorId: c?.creatorId ?? row?.creatorId ?? "", hue: c?.hue ?? hueColor(row?.hue ?? e.meta?.hue, e.sym), pitch: c?.pitch || row?.pitch || e.meta?.pitch || "",
             ...(c?.pitchAt !== undefined ? { pitchAt: c.pitchAt } : {}), perks, votes: gov?.votes ?? [], ...(live ? { fund: live } : {}),
@@ -1162,18 +1194,20 @@ export function createSolanaServices(d: SolanaDeps): Services {
         if (!coinMint(i.sym, i.mode)) throw new Error(`$${i.sym} is not on chain in this mode`);
         const mine = d.coinSymbolOf ? await d.coinSymbolOf(owner).catch(() => undefined) : undefined;
         if (mine !== i.sym) throw new Error("Only the creator of this Show Coin can edit its perks");
-        const base = fxCoins.find((c) => c.sym === i.sym)?.perks ?? defaultPerks(i.sym, i.sym);
+        const base = fxCoins.find((c) => c.sym === i.sym)?.perks ?? [];
         const saved = withSavedPerks({ sym: i.sym, perks: base }, browserStorage()).perks;
         savePerkEdit(i.sym, saved, { index: i.index, perk: i.perk }, browserStorage());
         return {};
       },
       // The pool's own price, (sqrtPrice / 2^64)^2 in base units scaled by the decimals; 0 (shown as "—") until the pool was read.
-      price: (sym) => { ensureSupply(sym); return curves.get(sym)?.price ?? 0; },
+      // A graduated pool (migrated, or its curve full) no longer prices on the DBC curve: 0, and `graduated` lets the label say so.
+      price: (sym) => { ensureSupply(sym); return graduated.has(ck(sym)) ? 0 : curves.get(ck(sym))?.price ?? 0; },
+      graduated: (sym) => graduated.has(ck(sym)),
       curvePrice: (s) => base.coins.curvePrice(s),
-      curve: (sym) => { ensureSupply(sym); const f = curves.get(sym); return f ? { priceAt: f.priceAt, maxM: f.maxM, gradSol: f.gradSol } : undefined; },
+      curve: (sym) => { ensureSupply(sym); const f = curves.get(ck(sym)); return f ? { priceAt: f.priceAt, maxM: f.maxM, gradSol: f.gradSol } : undefined; },
       // Estimates on the pool's supply (the pool follows this curve); the swap itself carries a slippage floor from a program-side simulation.
       quote: (sym, s) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && s > 0) noteQuote({ kind: "coinBuy", mint, amount: toBase(md, toUnit(s, md)), mode: md }); return coinQuote(sym, s); },
-      sellQuote: (sym, t) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && t > 0) noteQuote({ kind: "coinSell", mint, amount: BigInt(Math.floor(t * 10 ** COIN_DECIMALS)), mode: md }); return coinSellQuote(sym, t); },
+      sellQuote: (sym, t) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && t > 0) noteQuote({ kind: "coinSell", mint, amount: BigInt(Math.floor(t * 10 ** coinDecimals(sym, md))), mode: md }); return coinSellQuote(sym, t); },
       held: (sym, md) => held.get(`${sym}:${md}`) ?? 0,
       async castVote({ sym, voteId, option, mode: md }) {
         await ready;
@@ -1182,7 +1216,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         await ensureOwner();
         // The whole holding goes on the side: weight is what a holder carries, and the tokens come back when the vote ends
         const have = await refreshHeld(sym, md);
-        const base = BigInt(Math.floor(have * 10 ** COIN_DECIMALS));
+        const base = BigInt(Math.floor(have * 10 ** coinDecimals(sym, md)));
         if (base <= 0n) throw new Error(`Hold some $${sym} to vote`);
         const tx = await port.castCoinVote({ mint, vote: voteId, option, amount: base });
         await refreshGov(sym, md, true); await refreshHeld(sym, md); afterTx();
@@ -1328,7 +1362,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         if ((await recheckCoin(sym, md)) === "changed") throw new Error(`$${sym}'s page changed after it was screened, so buying is paused until it is screened again`);
         await ensureOwner();
         const tx = await port.coinBuy({ mint, amount: toBase(md, toUnit(amt, md)), mode: md });
-        const tokens = Number(tx.tokens) / 10 ** COIN_DECIMALS;
+        const tokens = Number(tx.tokens) / 10 ** coinDecimals(sym, md);
         await refreshHeld(sym, md);
         const position: Position = { id: `${mint}:${tx.signature.slice(0, 8)}`, kind: "coin", label: `$${sym}`, sym, size: Math.round(tokens), entry: tokens ? amt / tokens : 0, status: "open", mode: md, at: now(), tx: tx.signature };
         addPosition(position); afterTx();
@@ -1341,7 +1375,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const have = await refreshHeld(sym, md);
         const amt = Math.min(tokens, have);
         if (amt <= 0) throw new Error(`No $${sym} to sell`);
-        const tx = await port.coinSell({ mint, tokens: BigInt(Math.floor(amt * 10 ** COIN_DECIMALS)), mode: md });
+        const tx = await port.coinSell({ mint, tokens: BigInt(Math.floor(amt * 10 ** coinDecimals(sym, md))), mode: md });
         await refreshHeld(sym, md);
         let left = amt;
         for (const p of wallet.positions.filter((x) => x.kind === "coin" && x.sym === sym && x.mode === md && x.status === "open").reverse()) {
@@ -1471,11 +1505,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
       async list() {
         const owner = port.owner();
         const ix = await indexer.resolvers();
-        // The indexer reads every stake at the Play scale and does not say the pool: the chain's Resolver accounts say which pool each stake
-        // sits in (read at most once a minute), so a Real stake is shown in SOL at its own scale.
+        // The indexer serves one row per Resolver account with that account's own pool (mode) and its stake already at that pool's scale
+        // (SOL-equivalent), so a wallet staked in both pools shows both stakes right. Only with no indexer are the accounts scanned over RPC.
+        if (ix) return ix.map(({ wallet: w, address: _a, ...r }): Resolver => ({ ...r, mode: r.mode === "real" ? "real" : "play", name: w === owner ? "you" : r.name, accuracy: +(r.accuracy * 100).toFixed(1), you: w === owner }));
         const rows = await resolverRows();
-        const modeOf = (w: string) => rows.find((r) => r.wallet === w)?.mode ?? "play";
-        if (ix) return ix.map(({ wallet: w, ...r }): Resolver => { const md = modeOf(w); return { ...r, mode: md, stake: md === "real" ? r.stake / 10 : r.stake, name: w === owner ? "you" : r.name, accuracy: +(r.accuracy * 100).toFixed(1), you: w === owner }; });
         return rows.map((r): Resolver => {
           const votes = r.votesCorrect + r.votesWrong;
           const md = r.mode ?? "play";
