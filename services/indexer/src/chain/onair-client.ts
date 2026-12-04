@@ -762,23 +762,38 @@ export class OnairClient {
   /* ---------------- errors ---------------- */
 
   private fromLogs(message: string, logs: string[], raw?: unknown): ChainError {
+    // In a CPI the inner program fails first and every caller above it then logs "failed" with the same code, so the LAST failed line
+    // names the outermost program and would map the code to that program's error table. The program that raised the error is the one
+    // that logged the AnchorError line (the innermost on the invoke stack at that line), else the FIRST failed line.
     let program: string | undefined;
     let code: number | undefined;
+    let anchorName: string | undefined;
+    const stack: string[] = [];
     for (const l of logs) {
+      const inv = /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) invoke \[\d+\]/.exec(l);
+      if (inv) { stack.push(inv[1]!); continue; }
+      const a = /AnchorError.*Error Code: (\w+)\. Error Number: (\d+)/.exec(l);
+      if (a && anchorName === undefined) {
+        anchorName = a[1];
+        code = Number(a[2]);
+        program = stack[stack.length - 1];
+        continue;
+      }
       const m = /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) failed: custom program error: 0x([0-9a-f]+)/.exec(l);
-      if (m) {
+      if (m && code === undefined) {
         program = m[1];
         code = parseInt(m[2]!, 16);
       }
+      if (/^Program [1-9A-HJ-NP-Za-km-z]{32,44} (success|failed)/.test(l)) stack.pop();
     }
     if (code === undefined && raw) {
       const m = /"Custom":"?(\d+)/.exec(stringify(raw));
       if (m) code = Number(m[1]);
     }
     let errorName: string | undefined;
-    const anchorLine = logs.find((l) => l.includes("AnchorError"));
     if (program && code !== undefined) errorName = this.codecs.get(program)?.errorFor(code)?.name;
-    if (!errorName && anchorLine) errorName = /Error Code: (\w+)/.exec(anchorLine)?.[1];
+    if (!errorName && anchorName) errorName = anchorName;
+    if (!errorName && !anchorName) errorName = /AnchorError.*Error Code: (\w+)/.exec(logs.find((l) => l.includes("AnchorError")) ?? "")?.[1];
     const text = errorName ? `${message} (${errorName})` : message;
     return new ChainError(text, { program, code, errorName, logs, permanent: code !== undefined || !!raw });
   }
