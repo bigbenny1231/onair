@@ -352,6 +352,9 @@ test("Show Coin metadata: the devnet build registers coins with the box's public
   const box = read("deploy/indexer/compose.box.yml");
   assert.match(box, /\n  indexer:\n    environment:\n      COIN_META_PUBLIC_BASE: \$\{COIN_META_PUBLIC_BASE:-\}/);
   assert.match(box, /\n  agents:\n    environment:\n      SCREENING_SKIP_URI_PREFIX: \$\{SCREENING_SKIP_URI_PREFIX:-\}/);
+  // the screener skips that uri, so the indexer serves only screened text: the pitch is checked against the agents' digest (only when they run here)
+  assert.match(box, /\n  indexer:\n    environment:\n      COIN_META_PUBLIC_BASE: \$\{COIN_META_PUBLIC_BASE:-\}\n      SCREENING_RESULTS_URL: \$\{SCREENING_RESULTS_URL:-\}/);
+  assert.match(sh, /if \[ "\$HAVE_AI" = 1 \]; then echo "SCREENING_RESULTS_URL=http:\/\/agents:8788\/studio\/screening"; else echo "SCREENING_RESULTS_URL="; fi/);
 });
 
 test("devnet-topup: every 6 hours and by hand, main only, devnet environment, waits for the chain workflows, only the deployer key, shredded", () => {

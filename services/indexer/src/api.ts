@@ -12,7 +12,7 @@ import { ipKey, isPrivatePeer as isPrivate, parseTarget } from "./net.ts";
 import { parseFeedEvent } from "./feed-score.ts";
 import { CREATOR_META_KINDS, MetaError, UNIQUE_FIELDS, creatorMetaMessage, normalizeMeta, type CreatorMetaKind } from "./creator-meta.ts";
 import { FEED_VALUE_KIND, Views, coinSymbol, type Mode } from "./views.ts";
-import { COIN_META_FILE, coinMetaJson, coinSvg } from "./coin-meta.ts";
+import { COIN_META_FILE, coinMetaJson, coinSvg, parseScreened, type ScreenedCoin } from "./coin-meta.ts";
 
 export interface ApiOptions {
   db: Db;
@@ -57,6 +57,14 @@ export interface ApiOptions {
    * Unset: derived from the request (https and /api in front when Caddy forwarded it).
    */
   coinMetaBase?: string;
+  /**
+   * The coin screener's results (SCREENING_RESULTS_URL, e.g. http://agents:8788/studio/screening): GET <url>/<mint> answers the screening whose
+   * bound.description is sha256 of the description the screener judged. GET /v1/coin-meta serves a creator's pitch only when it matches that digest.
+   * Unset (or the screener unreachable): no description is served.
+   */
+  screeningResultsUrl?: string;
+  /** Tests inject the screener read (default: fetch screeningResultsUrl). null = no passed screening for this mint. */
+  screenedCoin?: (mint: string) => Promise<ScreenedCoin | null>;
 }
 
 /** A route answer that is not JSON (the coin image): sent as is with its own content type. */
@@ -577,6 +585,26 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     const viaProxy = isPrivatePeer(req.socket.remoteAddress ?? "") && req.headers["x-forwarded-proto"] !== undefined;
     return viaProxy ? `https://${host}/api/v1/coin-meta` : `http://${host}/v1/coin-meta`;
   };
+  // The screener's digest of what it judged, per mint: a found or absent screening is kept for 10 minutes, a failed read is not kept (and serves no description).
+  const screenedCache = new TtlCache<ScreenedCoin | null>(600_000, 2000);
+  const screeningBase = o.screeningResultsUrl && /^https?:\/\/[^\s"'<>]+$/.test(o.screeningResultsUrl) ? o.screeningResultsUrl.replace(/\/+$/, "") : "";
+  const readScreened = async (mint: string): Promise<ScreenedCoin | null> => {
+    if (o.screenedCoin) return o.screenedCoin(mint);
+    if (!screeningBase) return null;
+    const r = await fetch(`${screeningBase}/${mint}`, { signal: AbortSignal.timeout(4000), redirect: "error" });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`screening read answered ${r.status}`);
+    return parseScreened(await r.json(), mint);
+  };
+  const screenedFor = async (mint: string): Promise<ScreenedCoin | null> => {
+    if (!o.screenedCoin && !screeningBase) return null;
+    try {
+      return await screenedCache.get(mint, () => readScreened(mint));
+    } catch (e) {
+      o.log?.("coin-meta: the screener's result could not be read; no description served", { mint, error: e instanceof Error ? e.message : String(e) });
+      return null;
+    }
+  };
   route("GET", "/v1/coin-meta/:file", async (p, _q, req) => {
     const m = COIN_META_FILE.exec(p.file ?? "");
     if (!m) throw new HttpError(404, "not found (use /v1/coin-meta/<mint>.json or .svg)");
@@ -584,11 +612,16 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     const input = await scan(req, "scan", `coin-meta:${mint}`, async () => {
       const coin = (await o.db.accountsByName("Coin", "AND data->>'base_mint' = $2", [mint]))[0];
       if (!coin) return null;
-      return { mint, chainSymbol: coinSymbol(coin.data), meta: (await o.db.meta("coin", [mint])).get(mint) ?? undefined };
+      return { mint, chainSymbol: coinSymbol(coin.data), metaHash: typeof coin.data.meta_hash === "string" ? coin.data.meta_hash : undefined, meta: (await o.db.meta("coin", [mint])).get(mint) ?? undefined };
     }, coinMetaCache);
     if (!input) throw new HttpError(404, "coin not found");
     if (ext === "svg") return new RawBody("image/svg+xml", coinSvg(input), "public, max-age=300");
-    return new RawBody("application/json", JSON.stringify(coinMetaJson(input, `${coinMetaBase(req)}/${mint}.svg`)), "public, max-age=60");
+    // Only screened text (coin-meta.ts): the name when meta_hash proves it for the uri this document is served at (or the screened uri), the pitch
+    // when it matches the screener's digest.
+    const base = coinMetaBase(req);
+    const screened = await screenedFor(mint);
+    const uris = [`${base}/${mint}.json`, ...(screened?.uri ? [screened.uri] : [])];
+    return new RawBody("application/json", JSON.stringify(coinMetaJson(input, `${base}/${mint}.svg`, uris, screened)), "public, max-age=60");
   });
 
   /* ---------------- creator meta (POST /v1/creator-meta) ---------------- */

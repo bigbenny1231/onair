@@ -1,9 +1,14 @@
 /**
  * Show Coin metadata for wallets and explorers: GET /v1/coin-meta/<mint>.json (Metaplex fungible-token JSON: name, symbol, description, image)
  * and GET /v1/coin-meta/<mint>.svg (a plain image when the coin has none: its symbol on a colour derived from the mint). The Studio registers a coin
- * with uri `${VITE_COIN_URI_BASE}/${mint}.json`; the document is built from what the indexer already holds: the Coin account (its on-chain
- * symbol, bound by register_coin's meta hash) and the creator-published coin meta (POST /v1/creator-meta: sym, name, pitch, hue, validated
- * by creator-meta.ts, no markup, no links). Pure functions here; the route is in api.ts.
+ * with uri `${VITE_COIN_URI_BASE}/${mint}.json`. The coin screener does not fetch that uri (it is our own: SCREENING_SKIP_URI_PREFIX), so this document
+ * may only say what the screener judged, never what the creator published afterwards (POST /v1/creator-meta can be re-signed at any time):
+ *   - symbol: the Coin account's on-chain symbol, always (the creator's published sym is ignored);
+ *   - name: the creator's published name only when the on-chain meta_hash proves it is the screened one: register_coin fixes meta_hash to the
+ *     attested sha256(name || 0 || symbol || 0 || uri), so sha256(meta.name, chain symbol, our uri) === meta_hash. Otherwise the symbol;
+ *   - description: the published pitch only when its sha256 equals the screener's own digest of the description it judged (the agents'
+ *     GET /studio/screening/<mint> bound.description; nothing on chain carries it). Otherwise empty.
+ * Pure functions here; the route (and the read of the screener's digest) is in api.ts.
  */
 import { createHash } from "node:crypto";
 
@@ -13,22 +18,59 @@ export interface CoinMetaInput {
   mint: string;
   /** The Coin account's symbol (on chain), if indexed. */
   chainSymbol?: string;
+  /** The Coin account's meta_hash (64 hex): sha256(name || 0 || symbol || 0 || uri) of the screened coin, fixed by register_coin. */
+  metaHash?: string;
   /** The creator-published coin meta (offchain_meta kind "coin"). */
   meta?: Record<string, unknown>;
 }
 
-const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, max) : "");
-
-/** The symbol shown: the creator's published one, else the chain's; never empty (the mint's first characters). */
-export function coinSymbolOf(i: CoinMetaInput): string {
-  return str(i.meta?.sym, 10) || str(i.chainSymbol, 10) || i.mint.slice(0, 4).toUpperCase();
+/** What the coin screener judged, as far as this document needs it (the agents' GET /studio/screening/<mint>). */
+export interface ScreenedCoin {
+  /** The uri the screened coin registers with (a candidate for the meta_hash check). */
+  uri: string | null;
+  /** sha256 hex of the description the screener judged (its bound.description). */
+  descriptionSha256: string | null;
 }
 
-/** Metaplex token metadata JSON (fungible): name, symbol, description, image, and the image again under properties.files. */
-export function coinMetaJson(i: CoinMetaInput, imageUrl: string): Record<string, unknown> {
+/** onair_coins meta_hash: sha256(name || 0 || symbol || 0 || uri), as 64 hex (the same as the agents' metaHashHex). */
+export function metaHashHex(name: string, symbol: string, uri: string): string {
+  return createHash("sha256").update(Buffer.concat([Buffer.from(name), Buffer.from([0]), Buffer.from(symbol), Buffer.from([0]), Buffer.from(uri)])).digest("hex");
+}
+
+/** The answer of GET /studio/screening/<mint> reduced to a ScreenedCoin; null unless it is a passed screening of this very mint. */
+export function parseScreened(j: unknown, mint: string): ScreenedCoin | null {
+  if (!j || typeof j !== "object") return null;
+  const r = j as { mint?: unknown; status?: unknown; uri?: unknown; bound?: { description?: unknown } | null };
+  if (r.mint !== mint || r.status !== "passed") return null;
+  const d = r.bound?.description;
+  return { uri: typeof r.uri === "string" ? r.uri : null, descriptionSha256: typeof d === "string" && /^[0-9a-f]{64}$/.test(d) ? d : null };
+}
+
+const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, max) : "");
+
+/** The symbol shown: the chain's (the screened one), never the creator's published sym; never empty (the mint's first characters). */
+export function coinSymbolOf(i: CoinMetaInput): string {
+  return str(i.chainSymbol, 10) || i.mint.slice(0, 4).toUpperCase();
+}
+
+/** The creator's published name when the on-chain meta_hash proves it is the screened name for one of `uris`; else undefined. */
+export function screenedNameOf(i: CoinMetaInput, uris: readonly string[]): string | undefined {
+  const name = i.meta?.name;
+  const h = typeof i.metaHash === "string" ? i.metaHash.toLowerCase() : "";
+  if (typeof name !== "string" || !name || typeof i.chainSymbol !== "string" || !/^[0-9a-f]{64}$/.test(h) || /^0{64}$/.test(h)) return undefined;
+  return uris.some((u) => metaHashHex(name, i.chainSymbol!, u) === h) ? name : undefined;
+}
+
+/**
+ * Metaplex token metadata JSON (fungible): name, symbol, description, image, and the image again under properties.files. Only screened text:
+ * `uris` are the uris the coin may have registered with (for the meta_hash check of the name), `screened` the screener's digest (for the pitch).
+ */
+export function coinMetaJson(i: CoinMetaInput, imageUrl: string, uris: readonly string[] = [], screened: ScreenedCoin | null = null): Record<string, unknown> {
   const symbol = coinSymbolOf(i);
-  const name = str(i.meta?.name, 32) || symbol;
-  const description = str(i.meta?.pitch, 140);
+  const name = str(screenedNameOf(i, uris), 32) || symbol;
+  const pitch = i.meta?.pitch;
+  const pitchScreened = typeof pitch === "string" && !!screened?.descriptionSha256 && createHash("sha256").update(pitch).digest("hex") === screened.descriptionSha256;
+  const description = pitchScreened ? str(pitch, 140) : "";
   return {
     name,
     symbol,
