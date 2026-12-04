@@ -109,7 +109,8 @@ async function waitText(page, re, { timeout = 60_000, errRe } = {}) {
   });
 }
 /** Clicks the visible tab whose text is `text` (Tabs and Segmented render role="tab" buttons). */
-const clickTab = (page, text) => page.locator('[role="tab"]').filter({ hasText: text, visible: true }).first().click({ timeout: 15_000, force: true });
+/** (A click event on the element itself: on a phone the sticky header or the tab bar can sit over a tab strip.) */
+const clickTab = async (page, text) => { const t = page.locator('[role="tab"]').filter({ hasText: text, visible: true }).first(); await t.waitFor({ timeout: 15_000 }); await t.dispatchEvent("click"); };
 const go = async (page, route) => { await page.goto(`${APP}/#${route}`, { waitUntil: "domcontentloaded" }); await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {}); };
 
 // ---------------------------------------------------------------- results
@@ -283,7 +284,9 @@ await flow("visitor", [
   ["Portfolio shows the position", () => A.page, async () => {
     await go(A.page, "/portfolio");
     await clickTab(A.page, "Activity");
-    const lbl = S.settled?.label ?? "Call #";
+    // the activity row names the call by its question (the indexer's label "Call #N" as a fallback)
+    const q = (await apiOr(`/v1/calls/${S.position.callId}`, null))?.question;
+    const lbl = q || S.settled?.label || "Call #";
     // a settled call row: its label, and "+N pts" / "Stake back" (won), "−N pts" (lost) or the stake (refunded)
     const mark = S.settled?.status === "won" ? /\+[0-9.,]+ pts|Stake back/ : S.settled?.status === "lost" ? /−[0-9.,]+ pts/ : /[0-9.,]+ pts/;
     await until(`"${lbl}" on the Portfolio page`, async () => { const t = await bodyText(A.page); return t.includes(lbl) && mark.test(t); }, { timeout: 45_000, every: 1500 });
