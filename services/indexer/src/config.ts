@@ -17,6 +17,8 @@ export interface IndexerConfig {
   /** Show Coin stats loop period (ms, 0 = off) and seconds between stored price samples (src/coin-stats.ts). */
   coinStatsMs: number;
   coinSampleSecs: number;
+  /** A private RPC for the coin holder reads (getProgramAccounts on the token programs, which the public devnet RPC refuses); undefined = rpcUrl. */
+  coinStatsRpcUrl?: string;
   wsMaxPerIp: number;
   trustProxy: boolean;
   /** INDEXER_FOLLOWS_PUBLIC=true: GET /v1/follows/:wallet and the follows:<wallet> topic are public again (default: private, read with a session token). */
@@ -77,6 +79,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): IndexerConfig 
     coinStatsMs: coinStatsMs(env.INDEXER_COIN_STATS_MS),
     /** Seconds between stored price samples of a coin (the 24 h change reads them). */
     coinSampleSecs: posInt(env.INDEXER_COIN_SAMPLE_SECS, 300),
+    coinStatsRpcUrl: /^https?:\/\/\S+$/.test(env.INDEXER_COIN_STATS_RPC_URL?.trim() ?? "") ? env.INDEXER_COIN_STATS_RPC_URL!.trim() : undefined,
     wsMaxPerIp: Number(env.INDEXER_WS_MAX_PER_IP ?? 20),
     trustProxy: env.INDEXER_TRUST_PROXY !== "false",
     followsPublic: env.INDEXER_FOLLOWS_PUBLIC === "true",

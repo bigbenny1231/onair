@@ -110,7 +110,7 @@ function CoinView({ c }: { c: Coin }) {
           </div>
           {/* your position */}
           <div className="rounded-[20px] p-4 ring-1 backdrop-blur-md" style={{ background: "rgba(11,11,15,.6)", ["--tw-ring-color" as string]: tint(c.hue, 24) }}>
-            <div className="flex items-center justify-between"><Micro>Your level</Micro><LevelPill c={c} idx={lvl.idx} size="sm" /></div>
+            <div className="flex items-center justify-between"><Micro>{c.perks.length > 0 ? "Your level" : "You hold"}</Micro>{c.perks.length > 0 ? <LevelPill c={c} idx={lvl.idx} size="sm" /> : <span className="text-[12px] font-semibold text-fg-3">{held > 0 ? "Holder" : "Not a holder yet"}</span>}</div>
             <div className="num mt-2 text-[26px] font-semibold tracking-[-0.03em]">{fmt(held)} <span className="text-[13px] font-medium text-fg-3">${c.sym}</span></div>
             <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[.08]"><motion.div className="h-full rounded-full" style={{ background: c.hue }} initial={{ width: 0 }} animate={{ width: `${lvl.prog}%` }} transition={spring.smooth} /></div>
             <div className="mt-1.5 text-[12px] text-fg-3">{lvl.next ? <>{compact(lvl.toNext)} more to <b className="font-semibold text-fg-2">{lvl.next.tier}</b>: {lvl.next.name.toLowerCase()}</> : (c.perks.length ? "Top level reached" : "No holder levels set yet")}</div>

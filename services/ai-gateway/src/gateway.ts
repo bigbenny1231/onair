@@ -350,6 +350,10 @@ export class Gateway {
           attempts.push({ model: model.alias, provider: model.provider, outcome: "invalid_output", ms, costUsd: cost, detail: "unparseable" });
           continue;
         }
+        // A chess comment is flavour text for viewers: one a little over its length is cut to fit, not thrown away with a good (and paid-for) move.
+        if (j === "headline_chess" && output && typeof output === "object" && typeof output.comment === "string" && [...output.comment].length > 80) {
+          output.comment = `${[...output.comment].slice(0, 79).join("").trimEnd()}…`;
+        }
         const validateOut = this.outputValidators.get(j)!;
         const problem = !validateOut(output) ? this.ajv.errorsText(validateOut.errors) : semanticCheck(j, input, output);
         if (problem) {
