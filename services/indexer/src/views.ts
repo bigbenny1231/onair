@@ -944,7 +944,11 @@ export class Views {
       });
       if (cashed) pnl30[MODES[mode]!] += sol(n(p.data.payout) - n(p.data.stake), mode);
     }
+    const perpClosed = await this.db.events("name = 'PositionClosed' AND data->>'owner' = $1", [wallet], 200);
+    // A closed position's account can still sit in the accounts table until ingest sees it gone: its PositionClosed event wins.
+    const closedIds = new Set(perpClosed.map((e) => String(e.data.position)));
     for (const p of await this.db.accountsByName("PerpPosition", "AND data->>'owner' = $2", [wallet])) {
+      if (closedIds.has(p.address)) continue;
       const m = await this.db.account(String(p.data.market));
       const mode = n(m?.data.mode);
       const sym = utf8Hex(String(m?.data.sym ?? ""));
@@ -953,7 +957,7 @@ export class Views {
         status: "open", knockOut: n(p.data.ko_yes) / 10_000, maxGain: sol(n(p.data.collateral) * (n(m?.data.kind) === 1 ? 2 : 3), mode), mode: MODES[mode], at: ms(p.data.opened_at),
       });
     }
-    for (const e of await this.db.events("name = 'PositionClosed' AND data->>'owner' = $1", [wallet], 200)) {
+    for (const e of perpClosed) {
       const mode = n(e.data.mode);
       positions.push({ id: String(e.data.position), kind: "perp", label: "Perp", size: 0, entry: 0, status: "closed", payout: sol(e.data.payout, mode), pnl: sol(e.data.pnl, mode), mode: MODES[mode], at: n(e.block_time) * 1000, tx: e.signature });
       if (n(e.block_time) * 1000 > nowMs - 30 * 86400_000) pnl30[MODES[mode]!] += sol(e.data.pnl, mode);

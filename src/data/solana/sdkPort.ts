@@ -294,7 +294,15 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
   async function withDelta<T>(owner: string, mint: string, run: () => Promise<T>) {
     const before = await tokenBal(owner, mint);
     const r = await run();
-    return { r, delta: (await tokenBal(owner, mint)) - before };
+    // The read right after confirmation can still be the old balance (a lagging node, or the RPC gate's 1 s reuse of an identical read):
+    // read again a few times before calling the change zero.
+    let delta = (await tokenBal(owner, mint)) - before;
+    for (const wait of [400, 800, 1600]) {
+      if (delta !== 0n) break;
+      await new Promise((res) => setTimeout(res, wait));
+      delta = (await tokenBal(owner, mint)) - before;
+    }
+    return { r, delta };
   }
   /** Real mode closes the wSOL account so proceeds land as SOL. The swap already confirmed: a rejected or failed unwrap must not turn the sale into an error. */
   const unwrapIfReal = async (m: Mode): Promise<boolean> => {
