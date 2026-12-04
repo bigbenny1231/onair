@@ -99,7 +99,7 @@ function CoinView({ c }: { c: Coin }) {
                 <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-fg-2">{cr.name} · @{cr.handle}{s && liveNow && <Link to={`/live/${s.id}`}><Chip tone="tally"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Live now</Chip></Link>}</div>
               </div>
             </div>
-            <p className="mt-5 max-w-[620px] text-[24px] font-semibold leading-[1.15] tracking-[-0.03em] md:text-[30px]">Back {cr.name}. <span className="text-fg-2">Hold ${c.sym} to unlock perks in their streams.</span></p>
+            <p className="mt-5 max-w-[620px] text-[24px] font-semibold leading-[1.15] tracking-[-0.03em] md:text-[30px]">Back {cr.name}. <span className="text-fg-2">{c.perks.length ? <>Hold ${c.sym} to unlock perks in their streams.</> : <>Hold ${c.sym} to back their show.</>}</span></p>
             <div className="mt-4 flex flex-wrap gap-2">{c.perks.slice(0, 3).map((p) => <span key={p.tier} className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white/[.06] px-3 text-[12.5px] font-semibold text-fg-1 ring-1 ring-line-1"><Icon name={p.icon} size={14} style={{ color: c.hue }} />{p.name}</span>)}{c.perks.length > 3 && <span className="inline-flex h-8 items-center rounded-full px-2 text-[12.5px] text-fg-3">+{c.perks.length - 3} more levels</span>}</div>
             <div className="mt-6 flex items-center gap-3">
               <button onClick={() => open({ k: "coin", sym: c.sym, streamId: s?.id })} className="press inline-flex h-12 min-w-0 flex-1 items-center justify-center gap-2 rounded-[14px] px-4 text-[15px] sm:px-5 font-semibold text-ink-0 sm:flex-none shadow-[0_14px_36px_-14px_var(--h)] transition-[filter] hover:brightness-110" style={{ background: c.hue, ["--h" as string]: c.hue }}>
@@ -113,7 +113,7 @@ function CoinView({ c }: { c: Coin }) {
             <div className="flex items-center justify-between"><Micro>Your level</Micro><LevelPill c={c} idx={lvl.idx} size="sm" /></div>
             <div className="num mt-2 text-[26px] font-semibold tracking-[-0.03em]">{fmt(held)} <span className="text-[13px] font-medium text-fg-3">${c.sym}</span></div>
             <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[.08]"><motion.div className="h-full rounded-full" style={{ background: c.hue }} initial={{ width: 0 }} animate={{ width: `${lvl.prog}%` }} transition={spring.smooth} /></div>
-            <div className="mt-1.5 text-[12px] text-fg-3">{lvl.next ? <>{compact(lvl.toNext)} more to <b className="font-semibold text-fg-2">{lvl.next.tier}</b>: {lvl.next.name.toLowerCase()}</> : "Top level reached"}</div>
+            <div className="mt-1.5 text-[12px] text-fg-3">{lvl.next ? <>{compact(lvl.toNext)} more to <b className="font-semibold text-fg-2">{lvl.next.tier}</b>: {lvl.next.name.toLowerCase()}</> : (c.perks.length ? "Top level reached" : "No holder levels set yet")}</div>
             <div className="num mt-4 grid grid-cols-3 gap-2 border-t border-line-1 pt-3 text-[11px] text-fg-4">
               <div><div className="uppercase tracking-[.1em]">Price / 1K</div><div className="mt-0.5 text-[14px] font-semibold text-fg-1"><Ticker value={coinPx(c.sym, mode)} format={coinPxFmt(mode)} flash /> <span className="text-[10.5px] text-fg-3">{mode === "play" ? "pts" : "SOL"}</span></div></div>
               <div><div className="uppercase tracking-[.1em]">24h</div><div className={cn("mt-0.5 text-[14px] font-semibold", changeTone(c))}>{changeLabel(c)}</div></div>

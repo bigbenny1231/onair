@@ -276,7 +276,7 @@ export function CoinPanel({ sym, streamId }: { sym: string; streamId?: string })
         <div className="flex items-center justify-between text-[12px]"><span className="text-fg-3">You hold <b className="num font-semibold text-fg-1">{compact(held)}</b></span>{c.perks.length > 0 && <LevelPill c={c} idx={lvl.idx} size="sm" />}</div>
         {c.perks.length > 0 && <>
           <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[.07]"><motion.div className="h-full rounded-full" style={{ background: c.hue }} initial={{ width: 0 }} animate={{ width: `${lvl.prog}%` }} transition={spring.smooth} /></div>
-          <div className="mt-1.5 text-[11.5px] text-fg-3">{lvl.next ? <>{compact(lvl.toNext)} more to <b className="font-semibold text-fg-2">{lvl.next.tier}</b>: {lvl.next.name.toLowerCase()}</> : "Top level reached"}</div>
+          <div className="mt-1.5 text-[11.5px] text-fg-3">{lvl.next ? <>{compact(lvl.toNext)} more to <b className="font-semibold text-fg-2">{lvl.next.tier}</b>: {lvl.next.name.toLowerCase()}</> : (c.perks.length ? "Top level reached" : "No holder levels set yet")}</div>
         </>}
       </div>
       {ms.length > 0 && <div className="space-y-2">{ms.map((m) => <HolderMomentCard key={m.id} c={c} m={m} unlocked={canAct(m, held, lvl.idx)} streamId={streamId} dense />)}</div>}
