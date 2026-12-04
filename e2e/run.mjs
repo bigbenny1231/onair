@@ -183,28 +183,43 @@ await flow("visitor", [
     }
     S.botball = cat.streams.find((x) => x.id === "botball").play;
     S.house = house;
+    console.log(`  /v1/catalog streams: ${JSON.stringify(cat.streams)}`);
+    console.log(`  /v1/streams: ${JSON.stringify((await api("/v1/streams")).map((x) => ({ id: x.id, kind: x.kind, title: x.title, viewers: x.viewers, mode: x.mode })))}`);
+    const st = await fetch(`${SERVICES}/live/status`).then((r) => r.text()).catch((e) => String(e));
+    console.log(`  /live/status: ${st.slice(0, 700)}`);
+    const pres = await fetch(`${SERVICES}/relay/presence`).then((r) => r.text()).catch((e) => String(e));
+    console.log(`  /relay/presence: ${pres.slice(0, 300)}`);
     const onHome = await until("a house room on the home page", async () => { const t = await bodyText(A.page); const n = house.filter((h) => t.includes(h.title)).map((h) => h.title); return n.length && n; }, { timeout: 45_000 });
     return `${house.map((h) => h.title).join(", ")} (accounts on chain); home shows ${onHome.join(", ")}`;
   }],
   // its own step (soft: the rest of the visitor flow does not depend on it)
-  ["home hero lists all three house rooms; live sections list them", () => A.page, async () => {
+  ["home hero lists all three house rooms; the Closing soon rail shows them", () => A.page, async () => {
     const house = S.house;
-    await until("all three house rooms in the home hero", async () => { const t = await bodyText(A.page); return house.every((h) => t.includes(h.title)); }, { timeout: 45_000 })
-      .catch(async (e) => { const t = await bodyText(A.page); throw new Error(`${e.message}; home shows ${house.filter((h) => t.includes(h.title)).map((h) => h.title).join(", ") || "none"}`); });
-    // the live sections under the hero ("Calls about to lock" / "All live") should list rooms that are on air
-    const t = await bodyText(A.page);
-    const live = t.match(/CLOSING SOON[\s\S]*?(?=onair \| Watch live|Watch live\. Call the moment)/i)?.[0] ?? "";
-    const listed = house.filter((h) => live.includes(h.title)).map((h) => h.title);
-    S.homeLiveNote = listed.length ? `live sections list ${listed.join(", ")}` : "the Calls about to lock / All live sections list no room while the house rooms are live";
-    if (!listed.length) await shot(A.page, "home-live-sections-empty");
-    if (!listed.length) throw new Error(`all three rooms in the hero, but ${S.homeLiveNote}`);
-    return `all three rooms in the hero; ${S.homeLiveNote}`;
+    // the hero switcher: one button per featured room, named by aria-label "Feature <title>"
+    const feats = await until("three Feature buttons in the home hero", async () => { const l = await A.page.locator('[aria-label^="Feature "]').evaluateAll((els) => els.map((e) => e.getAttribute("aria-label"))); return l.length >= 3 && l; }, { timeout: 45_000 })
+      .catch(async (e) => { const l = await A.page.locator('[aria-label^="Feature "]').evaluateAll((els) => els.map((x) => x.getAttribute("aria-label"))); throw new Error(`${e.message}; hero has ${JSON.stringify(l)}`); });
+    for (const h of house) if (!feats.some((f) => f.includes(h.title))) throw new Error(`no "Feature ${h.title}" in the hero (${feats.join(", ")})`);
+    // the Closing soon rail (mounts its cards as it scrolls into view): every house room as a card with a live question or "Join the room"
+    await A.page.locator("#closing").scrollIntoViewIfNeeded();
+    const rail = A.page.locator("section:has(#closing)").first();
+    const cards = await until("three room cards on the Closing soon rail", async () => {
+      const texts = await rail.locator(".snap-start").evaluateAll((els) => els.map((e) => e.innerText));
+      const ok = house.filter((h) => texts.some((t) => t.includes(h.title) && (/Join the room/.test(t) || /\?/.test(t))));
+      return ok.length >= 3 && texts.map((t) => (/Join the room/.test(t) ? "join" : "live question"));
+    }, { timeout: 30_000, every: 1000 }).catch(async (e) => { const texts = await rail.locator(".snap-start").evaluateAll((els) => els.map((x) => x.innerText.replace(/\s+/g, " ").slice(0, 120))); throw new Error(`${e.message}; rail cards: ${JSON.stringify(texts)}`); });
+    return `hero: ${feats.join(", ")}; rail: ${cards.length} cards (${cards.join(", ")})`;
   }, { soft: true }],
   ["open Botball", () => A.page, async () => {
-    const link = A.page.locator('a[href*="/live/botball"]').first();
-    if (await link.count()) await link.click().catch(() => go(A.page, "/live/botball")); else await go(A.page, "/live/botball");
+    // tap Botball's card on the Closing soon rail (else any Botball link on the page)
+    await A.page.locator("#closing").scrollIntoViewIfNeeded().catch(() => {});
+    const rail = A.page.locator('section:has(#closing) a[href*="/live/botball"]').first();
+    const link = (await rail.count()) ? rail : A.page.locator('a[href*="/live/botball"]').first();
+    S.openedFrom = (await rail.count()) ? "the Closing soon rail" : "a Botball link";
+    if (await link.count()) await link.click().catch(() => go(A.page, "/live/botball")); else { S.openedFrom = "the address"; await go(A.page, "/live/botball"); }
     await until("the Botball room", async () => A.page.url().includes("/live/botball") && /Botball/.test(await A.page.locator("h1").first().innerText().catch(() => "")), { timeout: 30_000 });
-    return A.page.url();
+    // a call opens in the room (house rooms run while someone is in them)
+    await A.page.getByRole("button", { name: /^Yes\b/ }).first().waitFor({ state: "visible", timeout: 150_000 });
+    return `opened from ${S.openedFrom}; a call is open (${A.page.url()})`;
   }],
   ["free points arrive in the burner", () => A.page, async () => {
     const pts = await until("Play points in the burner's token account (chain)", async () => { const p = await pointsOf(A.address); return p > 0 && p; }, { timeout: 120_000, every: 3000 });
