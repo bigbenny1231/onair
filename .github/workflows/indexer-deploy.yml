@@ -35,6 +35,11 @@ concurrency:
 jobs:
   deploy:
     if: github.ref == 'refs/heads/main'
+    # Shared with devnet-topup's job: this job's top-up and the 6-hourly one never send from the deployer at once. Each workflow's own group above
+    # admits one run at a time, so this group never holds two pending jobs and never replaces a queued one.
+    concurrency:
+      group: devnet-deployer-sol
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     environment: devnet

@@ -96,7 +96,7 @@ test("P5-11 devnet-authority runs only on main, validates the input before it is
   }
   assert.equal(groups.size, 3, "each chain workflow has its own group, so a queued request of one kind is never replaced by another kind's");
   const wait = read("scripts/ci/wait-devnet-chain.sh");
-  for (const w of ["devnet-deploy.yml", "devnet-bootstrap.yml", "devnet-authority.yml"]) assert.ok(wait.includes(w));
+  assert.match(wait, /^OTHERS=\(devnet-deploy\.yml devnet-bootstrap\.yml devnet-authority\.yml devnet-topup\.yml\)$/m, "the chain workflows also wait for an older top-up");
 });
 
 test("P5-11 the input check rejects a newline-injected value and accepts a real address (the snippet itself is run)", () => {
@@ -373,6 +373,12 @@ test("devnet-topup: every 6 hours and by hand, main only, devnet environment, wa
   assert.match(dep, /node src\/devnet\/top-up\.ts "\$dk" \.\.\/\.\.\/devnet\/bootstrap\.json 3/);
   assert.match(dep, /keeper_target="\$\{KEEPER_TARGET_SOL:-10\}"/);
   assert.match(dep, /\{faucet: \$faucet\}/);
+  // the two top-ups never send from the deployer at once: one job-level group, next to each workflow's own (unchanged) group
+  const job = /\n    concurrency:\n      group: (\S+)\n      cancel-in-progress: false\n/;
+  assert.equal(job.exec(wf)?.[1], "devnet-deployer-sol", "devnet-topup's job is in the shared group");
+  assert.equal(job.exec(dep)?.[1], "devnet-deployer-sol", "indexer-deploy's job (it holds the top-up step) is in the shared group");
+  assert.match(wf, /\nconcurrency:\n  group: devnet-topup\n  cancel-in-progress: false\n/);
+  assert.match(dep, /\nconcurrency:\n  group: indexer-deploy\n  cancel-in-progress: false\n/);
 });
 
 test("indexer-deploy: FEEDER_ENABLED (default false) and HOUSE_IDLE_PAUSE_MS (default 300000) reach the box, checked there", () => {

@@ -20,6 +20,11 @@ concurrency:
 jobs:
   topup:
     if: github.ref == 'refs/heads/main'
+    # Shared with indexer-deploy's deploy job (which tops up the same wallets from the same deployer): the two never send at once. Each workflow's
+    # own group above admits one run at a time, so this group never holds two pending jobs and never replaces a queued one.
+    concurrency:
+      group: devnet-deployer-sol
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     environment: devnet
