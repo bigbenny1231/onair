@@ -266,6 +266,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     const last = metaTried.get(key);
     if (!force && last !== undefined && now() - last < 20_000) return false;
     metaTried.set(key, now());
+    // Newer words for this row: an older background resend stops, so it can never land after them and put the old words back.
+    metaResend.delete(key); metaResendDigest.delete(key);
     const ts = Math.floor(now() / 1000);
     let sig: string;
     try { sig = b58.decode(await port.signMessage(enc.encode(`${CREATOR_META_DOMAIN}\n${kind}\n${address}\n${digest}\n${ts}`))); } catch { return false; }
@@ -280,7 +282,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     // Not there yet: no answer, a 404 (the account is not on chain, or not indexed yet, as for a new creator before registration lands), a busy
     // indexer, or a stream slug before its creator row. The same signed body is sent again in the background while its signature is fresh,
     // so the row lands as soon as the indexer catches up, with no second wallet prompt.
-    if (!r || metaWaits(kind, r.status)) { resendLater(key, digest, url, init, ts); return false; }
+    if (!r || (await metaWaitsOn(kind, r))) { resendLater(key, digest, url, init, ts); return false; }
     if (r.status >= 400 && r.status < 500 && r.status !== 429) {
       const why = ((await r.json().catch(() => undefined)) as { error?: string } | undefined)?.error;
       throw new MetaRejected(`The list refused the words${why ? `: ${why}` : ""}`);
@@ -289,6 +291,13 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   }
   /** Answers that mean "not yet", not "no". A stream's me- slug is refused (403) until its creator row is in, which may still be on its way. */
   const metaWaits = (kind: MetaKind, status: number) => status === 404 || status === 429 || status >= 500 || (kind === "stream" && status === 403);
+  /** As metaWaits, but a stream's 403 only waits when it is the "publish your profile first" one; a house channel or another wallet's stream is a real no. */
+  const metaWaitsOn = async (kind: MetaKind, r: Response) => {
+    if (!metaWaits(kind, r.status)) return false;
+    if (kind !== "stream" || r.status !== 403) return true;
+    const why = ((await r.clone().json().catch(() => undefined)) as { error?: string } | undefined)?.error ?? "";
+    return /publish your profile first/i.test(why);
+  };
   /** One background resend per row; a newer publish of the same row replaces it. The indexer takes a signed body for 300 s; this stops at 270 s. */
   const metaResend = new Map<string, number>();
   const metaResendDigest = new Map<string, string>();
@@ -296,13 +305,14 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   function resendLater(key: string, digest: string, url: string, init: RequestInit, ts: number) {
     const run = ++metaRuns; metaResend.set(key, run); metaResendDigest.set(key, digest);
     void (async () => {
-      for (let i = 0; i < 66 && metaResend.get(key) === run && now() / 1000 - ts < 270; i++) {
-        await sleep(4000);
+      for (let i = 0; i < 45 && metaResend.get(key) === run && now() / 1000 - ts < 270; i++) {
+        await sleep(6000);
         if (metaResend.get(key) !== run || metaSent.get(key) === digest) return;
         let r: Response | undefined;
         try { r = await http(url, init); } catch { /* sent again on the next turn */ }
-        if (r?.ok) { metaSent.set(key, digest); metaTried.delete(key); if (metaResend.get(key) === run) metaResend.delete(key); return; }
-        if (r && !metaWaits(key.split(":")[0] as MetaKind, r.status)) break;
+        if (metaResend.get(key) !== run) return; // newer words took over while this one was on its way
+        if (r?.ok) { metaSent.set(key, digest); metaTried.delete(key); metaResend.delete(key); return; }
+        if (r && !(await metaWaitsOn(key.split(":")[0] as MetaKind, r))) break;
       }
       if (metaResend.get(key) === run) { metaResend.delete(key); metaTried.delete(key); }
     })();

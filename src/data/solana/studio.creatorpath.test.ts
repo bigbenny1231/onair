@@ -13,7 +13,7 @@ const STATIC = "7nYxq3Pm9kLrT2wVbZc8HdFs4QeUj6GaXoRi1BuK5MtE";
 const mem = (): ProfileStorage => { const m = new Map<string, string>(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => { m.set(k, v); } }; };
 const acct = (bond = 0n) => ({ authority: OWNER, feedKey: STATIC, bond: { play: bond, real: 0n }, exposure: { play: 0n, real: 0n }, slashed: { play: 0n, real: 0n }, lastExposureAt: 0, disputesOpen: 0 });
 
-function rig(o: { meta?: (b: any) => { status: number; body?: unknown }; register?: () => Promise<unknown>; worker?: Record<string, { status?: number; body: unknown }>; storage?: ProfileStorage; indexer?: (url: string) => { status: number; body?: unknown } | undefined } = {}) {
+function rig(o: { meta?: (b: any) => { status: number; body?: unknown }; register?: () => Promise<unknown>; worker?: Record<string, { status?: number; body: unknown }>; storage?: ProfileStorage; indexer?: (url: string) => { status: number; body?: unknown } | undefined; sleep?: (ms: number) => Promise<void> } = {}) {
   const posted: any[] = [];
   const signed: string[] = [];
   let creator: ReturnType<typeof acct> | undefined = acct(1000n);
@@ -39,7 +39,7 @@ function rig(o: { meta?: (b: any) => { status: number; body?: unknown }; registe
     if (u.endsWith("/studio/screen-coin")) return new Response(JSON.stringify({ status: "passed", checks: [], signer: "Screen1111", tx: "att", contentHash: "ab".repeat(32) }), { status: 200 });
     return new Response("{}", { status: 404 });
   }) as unknown as typeof fetch;
-  const { studio, shows } = createSolanaStudio({ port: port as unknown as StudioPort, mode: { get: () => "play", subscribe: () => () => undefined }, proofUrl: "https://proof.test", indexerUrl: "https://ix.test", agentsUrl: "https://agents.test", fetch: f, storage: o.storage ?? mem(), requireProfile: true, sleep: async () => undefined, now: () => 1_800_000_000_000,
+  const { studio, shows } = createSolanaStudio({ port: port as unknown as StudioPort, mode: { get: () => "play", subscribe: () => () => undefined }, proofUrl: "https://proof.test", indexerUrl: "https://ix.test", agentsUrl: "https://agents.test", fetch: f, storage: o.storage ?? mem(), requireProfile: true, sleep: o.sleep ?? (async () => undefined), now: () => 1_800_000_000_000,
     coinLookup: (sym) => coins.find((c) => c.sym === sym) });
   return { studio, shows, port, posted, signed, coinOf, registerCoin, f };
 }
@@ -218,5 +218,30 @@ describe("creator meta sent again in the background (the indexer lags behind the
     await expect(r.studio.saveProfile(profile)).rejects.toThrow();
     await new Promise((x) => setTimeout(x, 20));
     expect(r.posted.filter((b) => b.kind === "creator")).toHaveLength(1);
+  });
+});
+
+describe("an older resend never lands after newer words", () => {
+  it("saving new words stops the resend of the old ones", async () => {
+    let release: () => void = () => undefined;
+    const gate = () => new Promise<void>((r) => { release = r; });
+    let accept = false;
+    const r = rig({ sleep: (ms) => (ms === 6000 ? gate() : Promise.resolve()), meta: (b) => (b.kind === "creator" && !accept ? { status: 404 } : { status: 200 }) });
+    await r.studio.saveProfile(profile); // "Night Market": 404, a resend waits on the gate
+    accept = true;
+    await r.studio.saveProfile({ ...profile, name: "Night Market Two" }); // newer words, accepted at once
+    const n = r.posted.filter((b) => b.kind === "creator").length;
+    release();
+    await new Promise((x) => setTimeout(x, 20));
+    const after = r.posted.filter((b) => b.kind === "creator");
+    expect(after.length).toBe(n); // the old resend did not go out
+    expect(after[after.length - 1].meta.name).toBe("Night Market Two");
+  });
+  it("a stream refused for good (403, not the profile-first one) is not sent again", async () => {
+    const r = rig({ meta: (b) => (b.kind === "stream" ? { status: 403, body: { error: "house channels are named by the operator" } } : { status: 200 }) });
+    await r.studio.saveProfile(profile);
+    await r.studio.goLive();
+    await new Promise((x) => setTimeout(x, 20));
+    expect(r.posted.filter((b) => b.kind === "stream")).toHaveLength(1);
   });
 });
