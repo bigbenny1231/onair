@@ -206,6 +206,51 @@ export function createSolanaServices(d: SolanaDeps): Services {
       void quiet(scanClaims(owner, served, addrOfKey));
     }
     setWallet(patch);
+    // The indexer has no market (pm-AMM) positions: they are rebuilt from the wallet's YES / NO outcome tokens, so Sell and Portfolio work after a reload.
+    void quiet(restoreMarketPositions(owner, md));
+  }
+  /** Market positions this session bought, sold or refunded, and when: a balance read that started before such a trade must not undo it. */
+  const marketTouched = new Map<string, number>();
+  /** The exact outcome tokens (base units) behind a market position, when known: a sale sends exactly these (no float round trip). */
+  const marketSharesBase = new Map<string, bigint>();
+  async function restoreMarketPositions(owner: string, md: Mode) {
+    if (!port.marketShares) return;
+    await ready;
+    const entries = catalog.markets.filter((e) => e[md]).map((e) => ({ id: e.id, link: e[md]! }));
+    if (!entries.length) return;
+    const started = now();
+    const held = await port.marketShares(owner, entries.map((e) => e.link));
+    if (port.owner() !== owner || mode.get() !== md) return; // the wallet or the mode changed while reading
+    const ix = entries.some((e) => !marketInfo.has(e.id)) ? await indexer.markets().catch(() => undefined) : undefined;
+    let positions = wallet.positions; let changed = false;
+    for (const { id, link } of entries) {
+      const h = held[link];
+      if (!h) continue; // unread: keep what is on screen
+      for (const side of ["YES", "NO"] as const) {
+        const base = side === "YES" ? h.yes : h.no;
+        const pid = `${link}:${side}`;
+        const touched = marketTouched.get(pid);
+        if (touched !== undefined && touched >= started - 5_000) continue;
+        const cur = positions.find((p) => p.id === pid);
+        if (base <= 0n || cur?.status === "pending") continue;
+        const shares = sol(md, base);
+        marketSharesBase.set(pid, base);
+        if (cur?.status === "open") {
+          if (cur.shares !== shares) { positions = positions.map((p) => (p.id === pid ? { ...p, shares } : p)); changed = true; }
+          continue;
+        }
+        // Held on chain, not on screen (a reload, another tab): what it cost is not known here, so it is valued at the market's price now.
+        const row = ix?.find((x) => x.id === link);
+        const info = marketInfo.get(id) ?? (row ? { question: (row.question ?? "").trim() || "Untitled market", streamId: (row.streamId ? streamIdOf(row.streamId) : undefined) ?? fxMarkets.find((f) => f.id === id)?.streamId } : undefined);
+        const st = marketState.get(id);
+        const yes = st && st.mode === md ? st.yes : 50;
+        const px = side === "YES" ? yes : 100 - yes;
+        const position: Position = { id: pid, kind: "market", label: info?.question ?? id, side, size: round(toUnit((shares * px) / 100, md), md), entry: px, shares, marketId: id, streamId: info?.streamId, status: "open", mode: md, at: now() };
+        positions = [position, ...positions.filter((p) => p.id !== pid)];
+        changed = true;
+      }
+    }
+    if (changed) setWallet({ positions });
   }
   // ---- claims: settled wins pay into the app wallet on claim, and an overturned verdict owes wronged positions a share of the dispute pool.
   const doneClaims = new Set<string>();
@@ -1104,7 +1149,11 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const label = marketInfo.get(id)?.question ?? id;
         const position: Position = { id: `${link}:${side}`, kind: "market", label, side, size: amount, entry: shares ? (fromUnit(amount, md) / shares) * 100 : 0, shares, marketId: id, streamId: marketInfo.get(id)?.streamId, status: "open", mode: md, at: now(), tx: tx.signature };
         const prev = positionById(position.id);
-        addPosition(prev && prev.status === "open" ? { ...position, size: prev.size + amount, shares: (prev.shares ?? 0) + shares } : position);
+        const open = prev && prev.status === "open";
+        marketTouched.set(position.id, now());
+        const knownBase = marketSharesBase.get(position.id);
+        if (open && knownBase !== undefined) marketSharesBase.set(position.id, knownBase + tx.shares); else if (!open) marketSharesBase.set(position.id, tx.shares); else marketSharesBase.delete(position.id);
+        addPosition(open ? { ...position, size: prev.size + amount, shares: (prev.shares ?? 0) + shares } : position);
         afterTx();
         return receipt(tx, position);
       },
@@ -1116,7 +1165,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const tx = await port.marketRefund({ link, mode: md });
         const refunded = round(ui(md, tx.payout), md);
         const held = wallet.positions.filter((x) => x.kind === "market" && x.marketId === id && x.mode === md && x.status === "open");
-        held.forEach((p, i) => updatePosition(p.id, { status: "closed", payout: i === 0 ? refunded : 0 }));
+        held.forEach((p, i) => { marketTouched.set(p.id, now()); marketSharesBase.delete(p.id); updatePosition(p.id, { status: "closed", payout: i === 0 ? refunded : 0 }); });
         afterTx();
         return { refunded, tx: tx.signature };
       },
@@ -1124,8 +1173,9 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const p = positionById(id);
         if (!p || !p.marketId) throw new Error("Nothing to sell");
         const link = addrOf(catalog.markets, "id", p.marketId, p.mode)!;
-        const tx = await port.marketSell({ link, side: p.side as Side, shares: toBase(p.mode, toUnit(p.shares ?? 0, p.mode)), mode: p.mode });
+        const tx = await port.marketSell({ link, side: p.side as Side, shares: marketSharesBase.get(id) ?? toBase(p.mode, toUnit(p.shares ?? 0, p.mode)), mode: p.mode });
         const proceeds = round(ui(p.mode, tx.proceeds), p.mode);
+        marketTouched.set(id, now()); marketSharesBase.delete(id);
         updatePosition(id, { status: "closed", payout: proceeds }); afterTx();
         return { proceeds, ...(tx.unwrapped === false ? { note: UNWRAP_NOTE } : {}) };
       },

@@ -127,6 +127,11 @@ export interface ChainPort {
   perpPosition(address: string): Promise<PerpPositionView | undefined>;
   market(link: string): Promise<MarketView | undefined>;
   tokenBalance(owner: string, mint: string): Promise<bigint>;
+  /**
+   * The owner's YES and NO outcome tokens of each market (by MarketLink address; the pm-AMM market's yes_mint / no_mint), base units, in one
+   * multi-account read. A market whose mints could not be read is left out (unknown), so a hiccup never reads as "sold everything".
+   */
+  marketShares?(owner: string, links: string[]): Promise<Record<string, { yes: bigint; no: bigint }>>;
   /** A Show Coin's DBC pool: the quote it holds (what the curve has raised), undefined when the coin or pool is not on chain. */
   /** `dbc`: the pool's curve, fee and current price, present only when its fee is the flat base fee (the quote math is exact for that) */
   /** `curve`: the pool's config curve and current sqrt price whatever its fee mode (price, supply sold and the graduation point come from it). */

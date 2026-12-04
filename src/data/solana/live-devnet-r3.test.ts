@@ -64,3 +64,25 @@ describe("a market's lifecycle", () => {
   });
 });
 
+describe("market positions after a reload", () => {
+  it("are rebuilt from the wallet's YES / NO outcome tokens, and Sell sends exactly those tokens", async () => {
+    const { api, sold, connect } = build({ shares: () => ({ LinkZed: { yes: 300_000_000n, no: 0n } }) });
+    await api.markets.list(); // the room's list (question, stream)
+    connect();
+    await settle();
+    const pos = api.wallet.get().positions.filter((p) => p.kind === "market");
+    expect(pos).toHaveLength(1);
+    expect(pos[0]).toMatchObject({ id: "LinkZed:YES", marketId: "zed-final", side: "YES", status: "open", mode: "play", label: "Zed lands the kickflip tonight", streamId: "me-zed", shares: 3 });
+    const r = await api.markets.sell(pos[0]!.id);
+    expect(sold).toEqual([300_000_000n]);
+    expect(r.proceeds).toBe(280);
+    expect(api.wallet.get().positions.find((p) => p.id === "LinkZed:YES")?.status).toBe("closed");
+  });
+  it("a market whose tokens could not be read keeps what is on screen; none held adds nothing", async () => {
+    const { api, connect } = build({ shares: () => ({ LinkZed: { yes: 0n, no: 0n } }) });
+    connect();
+    await settle();
+    expect(api.wallet.get().positions.filter((p) => p.kind === "market")).toEqual([]);
+  });
+});
+

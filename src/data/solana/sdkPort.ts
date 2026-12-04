@@ -134,13 +134,35 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     return true;
   }
 
+  /**
+   * The token program that owns a mint (Token or Token-2022), which picks the owner's ATA. A mint never changes owner, so a definite answer
+   * is kept: one read per mint, and a later rate-limited read cannot send a balance to the wrong ATA (a Token-2022 coin read through the
+   * Token ATA shows 0). A failed read throws rather than guessing; a mint with no account (null) is taken as Token.
+   */
+  const mintPrograms = new Map<string, Address>();
+  async function mintProgram(mint: string): Promise<Address> {
+    const hit = mintPrograms.get(mint); if (hit) return hit;
+    const owner = await read.ownerOf(A(mint));
+    if (owner === null) return TOKEN_PROGRAM;
+    const prog = owner === TOKEN_2022_PROGRAM ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM;
+    mintPrograms.set(mint, prog);
+    return prog;
+  }
   async function tokenBal(owner: string, mint: string) {
-    const prog = (await read.ownerOf(A(mint))) ?? TOKEN_PROGRAM;
-    return onair.client.tokenBalance(await pda.ata(A(owner), A(mint), prog === TOKEN_2022_PROGRAM ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM));
+    return onair.client.tokenBalance(await pda.ata(A(owner), A(mint), await mintProgram(mint)));
   }
   async function tokenAddr(owner: string, mint: string) {
-    const prog = (await read.ownerOf(A(mint))) ?? TOKEN_PROGRAM;
-    return pda.ata(A(owner), A(mint), prog === TOKEN_2022_PROGRAM ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM);
+    return pda.ata(A(owner), A(mint), await mintProgram(mint));
+  }
+  /** A market's YES and NO outcome mints (pm-AMM yes_mint / no_mint behind its MarketLink): fixed at creation, read once. */
+  const outcomeMints = new Map<string, { yes: string; no: string }>();
+  async function outcomeMintsOf(link: string): Promise<{ yes: string; no: string } | undefined> {
+    const hit = outcomeMints.get(link); if (hit) return hit;
+    const l = await safe(() => read.marketLink(A(link))); const pm = l ? await safe(() => read.pmMarket(l.pmMarket)) : undefined;
+    if (!pm) return undefined;
+    const v = { yes: String(pm.yesMint), no: String(pm.noMint) };
+    outcomeMints.set(link, v);
+    return v;
   }
   async function internal(owner: string, m: Mode) { return (await read.wallet(await pda.calls.wallet(A(owner), code(m))))?.balance ?? 0n; }
 
@@ -491,6 +513,28 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       return { link, mode: mOf(l.mode), reserveYes: pm.reserveYes, reserveNo: pm.reserveNo, resolved: pm.resolved, outcome: l.outcome, status: l.status, endTs: Number(l.endTs), voidAt: Number(l.voidAt), lZero: pm.lZero };
     },
     tokenBalance: tokenBal,
+    async marketShares(owner, links) {
+      const found: { link: string; yes: Address; no: Address }[] = [];
+      for (const link of links) {
+        const m = await outcomeMintsOf(link); if (!m) continue;
+        const [yes, no] = await Promise.all([tokenAddr(owner, m.yes), tokenAddr(owner, m.no)]).catch(() => [undefined, undefined] as const);
+        if (yes && no) found.push({ link, yes, no });
+      }
+      const out: Record<string, { yes: bigint; no: bigint }> = {};
+      const atas = found.flatMap((f) => [f.yes, f.no]);
+      for (let i = 0; i < atas.length; i += 100) {
+        const chunk = atas.slice(i, i + 100);
+        const { value } = await onair.rpc.getMultipleAccounts(chunk, { encoding: "base64", commitment: "confirmed" }).send();
+        (value as unknown as ({ data: readonly [string, string] } | null)[]).forEach((acc, j) => {
+          const f = found[(i + j) >> 1]!; const e = (out[f.link] ??= { yes: 0n, no: 0n });
+          // No account: none held. An SPL token account (Token or Token-2022) keeps its amount at byte 64.
+          const d = acc ? Uint8Array.from(atob(acc.data[0]), (c) => c.charCodeAt(0)) : undefined;
+          const amount = d && d.length >= TOKEN_AMOUNT_OFFSET + 8 ? new DataView(d.buffer, d.byteOffset, d.byteLength).getBigUint64(TOKEN_AMOUNT_OFFSET, true) : 0n;
+          if ((i + j) % 2 === 0) e.yes = amount; else e.no = amount;
+        });
+      }
+      return out;
+    },
     async coinPool(mint) {
       const coin = await read.coin(await pda.coins.coin(A(mint)));
       const pool = coin && (await read.virtualPool(coin.pool));
