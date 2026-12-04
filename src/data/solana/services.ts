@@ -151,6 +151,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
     if (!pinned) return false;
     const count = (x: Catalog) => [x.streams, x.markets, x.perps, x.coins].reduce((n, l) => n + l.reduce((m, e) => m + (e.play ? 1 : 0) + (e.real ? 1 : 0), 0), 0);
     catalog = pinned;
+    // A coin a view asked about before this page's catalog had its mint (launched after the page loaded): read its pool now.
+    readWantedCoins();
     const whole = count(pinned) >= count(c);
     if (whole) lastCatalog = sig; // a partial pin is tried again, only the missing accounts cost RPC (passes are remembered)
     return whole;
@@ -540,14 +542,34 @@ export function createSolanaServices(d: SolanaDeps): Services {
   const estViews = new Map<string, import("@onair/sdk").dbcMath.DbcView>();
   /** Reads in flight per key: only the newest read of a key is applied (an older one that lands late cannot put older figures back). */
   const supplySeq = new Map<string, number>();
+  /** Why a coin has no figures yet, said once per coin and reason on the console when localStorage "onair.debug" is "1" (support and the e2e run). */
+  const coinNotes = new Map<string, string>();
+  const noteCoin = (key: string, why: string) => {
+    if (coinNotes.get(key) === why) return;
+    coinNotes.set(key, why);
+    try { if (typeof localStorage !== "undefined" && localStorage.getItem("onair.debug") === "1") console.info(`[coins] ${key}: ${why}`); } catch { /* storage blocked */ }
+  };
+  /** A pool that could not be read yet (a brand-new pool, an RPC hiccup) is read again on its own: no view has to re-render to ask. */
+  const SUPPLY_RETRY_MS = 4000, SUPPLY_RETRIES = 30;
+  const supplyRetries = new Map<string, number>();
+  function retrySupply(sym: string, md: Mode, key: string) {
+    const n = (supplyRetries.get(key) ?? 0) + 1;
+    if (n > SUPPLY_RETRIES) return;
+    supplyRetries.set(key, n);
+    setTimeout(() => { void quiet(refreshSupply(sym, md).then(() => { if (supply.has(key) && mode.get() === md) bumpCatalog(); })); }, SUPPLY_RETRY_MS);
+  }
   async function refreshSupply(sym: string, md: Mode) {
-    const mint = coinMint(sym, md); if (!mint) return;
+    const mint = coinMint(sym, md);
     const key = ck(sym, md);
+    if (!mint) { supplyWanted.add(sym); noteCoin(key, "no mint in this page's catalog yet"); return; }
     const seq = (supplySeq.get(key) ?? 0) + 1; supplySeq.set(key, seq);
     const pool = await port.coinPool(mint);
     if (supplySeq.get(key) !== seq) return; // a newer read of this coin and mode was started: this one is stale
     // The pool was read but its config was not (an RPC hiccup): its figures are unknown this time, not gone, so the last good ones stay.
-    if (pool?.configUnread) return;
+    if (pool?.configUnread) { noteCoin(key, "pool config unread"); retrySupply(sym, md, key); return; }
+    if (!pool) { noteCoin(key, "pool not found"); retrySupply(sym, md, key); }
+    else if (!pool.curve) noteCoin(key, "pool read, no curve");
+    else { noteCoin(key, `pool read${pool.dbc ? " (exact)" : ""}`); supplyRetries.delete(key); }
     const fig = pool?.curve ? curveFigures(pool.curve, QUOTE_PER_SOL[md]) : undefined;
     if (fig) { supply.set(key, fig.soldM); curves.set(key, fig); } else { supply.delete(key); curves.delete(key); }
     const est = pool?.curve ? estimateView(pool.curve) : undefined;
@@ -569,10 +591,22 @@ export function createSolanaServices(d: SolanaDeps): Services {
    * first level" came out as the search's upper bound (about 104 million points).
    */
   const supplyAsked = new Map<string, number>();
+  /** Coins asked for before the catalog had their mint: refreshCatalog reads each one as soon as its mint arrives. */
+  const supplyWanted = new Set<string>();
+  function readWantedCoins() {
+    const md = mode.get();
+    for (const sym of [...supplyWanted]) {
+      if (!coinMint(sym, md)) continue;
+      supplyWanted.delete(sym);
+      const key = ck(sym, md);
+      supplyAsked.set(key, now());
+      void quiet(refreshSupply(sym, md).then(() => { if (supply.has(key) && mode.get() === md) bumpCatalog(); }));
+    }
+  }
   function ensureSupply(sym: string) {
     const md = mode.get(); const key = ck(sym, md);
     if (supply.has(key)) return;
-    if (!coinMint(sym, md)) return;
+    if (!coinMint(sym, md)) { supplyWanted.add(sym); noteCoin(key, "no mint in this page's catalog yet"); return; }
     const t = supplyAsked.get(key); if (t !== undefined && now() - t < 15_000) return;
     supplyAsked.set(key, now());
     void quiet(refreshSupply(sym, md).then(() => { if (supply.has(key) && mode.get() === md) bumpCatalog(); }));
@@ -847,12 +881,14 @@ export function createSolanaServices(d: SolanaDeps): Services {
     if (s0 === undefined && !exact) ensureSupply(sym);
     if (v && solIn > 0) {
       const r = dbcMath.dbcBuy(v, baseUnits(solIn, QUOTE_PER_SOL[mdq]));
+      if (!r) noteCoin(key, `the curve takes no buy of ${solIn} (sqrt ${v.sqrtPrice}, stop ${v.migrationSqrtPrice ?? "last point"}, ${exact ? "exact" : "estimate"})`);
       if (r) {
         const tokens = Number(r.out) / 10 ** coinDecimals(sym, mdq);
         const p0 = Number(v.sqrtPrice) ** 2; const p1 = Number(r.sqrtAfter) ** 2;
         return { tokens, avg: tokens ? solIn / tokens : 0, impact: p0 ? (p1 / p0 - 1) * 100 : 0, after: (s0 ?? 0) + tokens / 1e6, ...(exact ? { exact: true } : {}) };
       }
     }
+    if (!v && solIn > 0) noteCoin(key, "no pool view to quote from");
     return { tokens: 0, avg: 0, impact: 0, after: s0 ?? 0 };
   }
   function coinSellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number; exact?: boolean } {
