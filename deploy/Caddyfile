@@ -185,13 +185,14 @@
 		reverse_proxy proof-worker:8791
 	}
 
-	# Creators' live video (MediaMTX, deploy/mediamtx.yml). The phone publishes over WHIP at /whip/<stream address>/whip (POST the SDP offer,
-	# PATCH ICE candidates and DELETE the session at the Location it is answered with); viewers play HLS at /hls/<stream address>/index.m3u8.
+	# Creators' live video (MediaMTX, deploy/mediamtx.yml). The phone publishes over WHIP at /whip/src/<stream address>/whip (POST the SDP offer,
+	# PATCH ICE candidates and DELETE the session at the Location it is answered with): the hidden path whose Opus audio MediaMTX's FFmpeg
+	# re-encodes to AAC on <stream address>. Viewers play HLS at /hls/<stream address>/index.m3u8 (never the src/ path).
 	# Only those two path shapes are forwarded (a stream address is base58); MediaMTX's other ports and its API stay internal. Caddy answers
 	# CORS itself for the web app's origin (MEDIA_CORS_ORIGIN) and drops MediaMTX's own CORS headers, so each answer carries one set. The WHIP
 	# Location header is rewritten to keep the /whip prefix. Who may publish is decided by the proof worker (MediaMTX asks it; see mediamtx.yml).
 	@whip {
-		path_regexp whip ^/whip/[1-9A-HJ-NP-Za-km-z]{32,44}/whip(/[A-Za-z0-9-]+)?$
+		path_regexp whip ^/whip/src/[1-9A-HJ-NP-Za-km-z]{32,44}/whip(/[A-Za-z0-9-]+)?$
 		method POST PATCH DELETE OPTIONS
 	}
 	handle @whip {

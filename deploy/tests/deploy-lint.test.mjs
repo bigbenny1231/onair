@@ -234,11 +234,11 @@ const WEB_ROUTES = [
   // Show Coin metadata: the uri a Studio coin is registered with (VITE_COIN_URI_BASE) and its image, read by wallets and explorers.
   ["GET", `/api/v1/coin-meta/${MINT}.json`, "indexer:8080"],
   ["GET", `/api/v1/coin-meta/${MINT}.svg`, "indexer:8080"],
-  // MediaMTX: the phone's WHIP publish (offer, ICE PATCH and DELETE on the session resource) and the viewers' HLS
-  ["POST", `/whip/${MINT}/whip`, "mediamtx:8889"],
-  ["OPTIONS", `/whip/${MINT}/whip`, "mediamtx:8889"],
-  ["PATCH", `/whip/${MINT}/whip/3f2a9c1e-0b7d-4e55-9a10-77c2d1e0f4ab`, "mediamtx:8889"],
-  ["DELETE", `/whip/${MINT}/whip/3f2a9c1e-0b7d-4e55-9a10-77c2d1e0f4ab`, "mediamtx:8889"],
+  // MediaMTX: the phone's WHIP publish to the hidden path src/<address> (offer, ICE PATCH and DELETE on the session resource) and the viewers' HLS
+  ["POST", `/whip/src/${MINT}/whip`, "mediamtx:8889"],
+  ["OPTIONS", `/whip/src/${MINT}/whip`, "mediamtx:8889"],
+  ["PATCH", `/whip/src/${MINT}/whip/3f2a9c1e-0b7d-4e55-9a10-77c2d1e0f4ab`, "mediamtx:8889"],
+  ["DELETE", `/whip/src/${MINT}/whip/3f2a9c1e-0b7d-4e55-9a10-77c2d1e0f4ab`, "mediamtx:8889"],
   ["GET", `/hls/${MINT}/index.m3u8`, "mediamtx:8888"],
   ["GET", `/hls/${MINT}/video1_stream.m3u8`, "mediamtx:8888"],
   ["GET", `/hls/${MINT}/9b1d_video1_seg12.mp4`, "mediamtx:8888"],
@@ -305,6 +305,9 @@ test("routing: internal routes and the agents' other routes are never reachable 
     // MediaMTX's publish check is the proof worker's internal route; MediaMTX's API, other paths and methods stay internal
     ["POST", "/proof/mediamtx/auth"], ["GET", "/whip/v3/paths/list"], ["GET", `/whip/${MINT}/whip`], ["POST", `/hls/${MINT}/index.m3u8`],
     ["GET", "/hls/v3/paths/list"], ["GET", "/hls/not-an-address/index.m3u8"], ["GET", `/hls/${MINT}/../../v3/paths/list`], ["POST", "/whip/short/whip"],
+    // WHIP straight to the viewers' path would skip the AAC transcode; the phone's raw src/ path (Opus) is never served as HLS
+    ["POST", `/whip/${MINT}/whip`], ["PATCH", `/whip/${MINT}/whip/3f2a9c1e-0b7d-4e55-9a10-77c2d1e0f4ab`], ["POST", `/whip/src/src/${MINT}/whip`],
+    ["GET", `/hls/src/${MINT}/index.m3u8`], ["GET", `/hls/src/${MINT}/video1_stream.m3u8`],
   ]) assert.equal(route(method, path).upstream, null, `${method} ${path} must not be proxied`);
 });
 test("routing: every agents / proof studio path the web source calls has a row in the routing table above", () => {
@@ -417,12 +420,18 @@ test("devnet-bootstrap: seed_markets input (default off) adds --seed-markets; th
   assert.match(read("deploy/indexer/seed-meta.mjs"), /items\.push\(\{ kind: "market", id: m\.link, data: \{ slug: m\.slug, question: m\.question \} \}\)/);
 });
 
-test("MediaMTX: pinned image, small memory cap, config mounted, publish auth asked of the proof worker, ports opened on the box only", () => {
+test("MediaMTX: pinned image, bounded memory, config mounted, publish auth asked of the proof worker, ports opened on the box only", () => {
   const svc = (text, name) => { const i = text.indexOf(`\n  ${name}:`); const rest = text.slice(i + 1); const k = rest.slice(1).search(/\n  [a-z][\w-]*:/m); return k < 0 ? rest : rest.slice(0, k + 2); };
   const m = svc(compose, "mediamtx");
-  assert.match(m, /image: bluenviron\/mediamtx:\d+\.\d+\.\d+\n/, "pinned to an exact version");
-  assert.match(m, /mem_limit: 512m/);
+  // the -ffmpeg variant (Alpine + FFmpeg) of an exact version: a phone's Opus audio is re-encoded to AAC inside the container
+  assert.match(m, /image: bluenviron\/mediamtx:\d+\.\d+\.\d+-ffmpeg\n/, "pinned to an exact version, FFmpeg variant");
+  assert.match(m, /mem_limit: 768m/);
+  assert.match(m, /cpus: 1\.0/);
   assert.match(m, /- \.\/mediamtx\.yml:\/mediamtx\.yml:ro/);
+  assert.match(m, /- \.\/mediamtx-aac\.sh:\/onair\/mediamtx-aac\.sh:ro/);
+  assert.match(m, /ONAIR_TRANSCODER_PASS: \$\{MEDIAMTX_TRANSCODER_PASS:-\}/);
+  // MediaMTX reads MTX_* as config overrides: the transcoder's password must not be one
+  assert.doesNotMatch(m, /^\s+MTX_[A-Z_]*PASS\w*:/m);
   assert.match(m, /"\$\{MEDIAMTX_RTMP_BIND:-127\.0\.0\.1\}:\$\{MEDIAMTX_RTMP_PORT:-1963\}:1935"/);
   assert.match(m, /8189:8189\/udp/);
   assert.match(m, /8189:8189\/tcp/);
@@ -436,6 +445,28 @@ test("MediaMTX: pinned image, small memory cap, config mounted, publish auth ask
   assert.match(cfg, /^rtmpAddress: :1935$/m);
   assert.match(cfg, /^rtspAddress: :8554$/m);
   assert.ok(!/all_others/.test(cfg.replace(/#.*$/gm, "")), "only base58 paths exist");
+  // two paths per stream: the viewers' <address> (OBS, the transcoder) and the phone's src/<address>, whose runOnReady is the AAC transcode
+  const paths = cfg.slice(cfg.indexOf("\npaths:\n")).replace(/^\s*#.*\n/gm, "");
+  assert.equal(paths, [
+    "\npaths:",
+    '  "~^[1-9A-HJ-NP-Za-km-z]{32,44}$":',
+    "    source: publisher",
+    '  "~^src/([1-9A-HJ-NP-Za-km-z]{32,44})$":',
+    "    source: publisher",
+    "    runOnReady: sh /onair/mediamtx-aac.sh",
+    "    runOnReadyRestart: yes",
+    "",
+  ].join("\n"));
+  assert.doesNotMatch(cfg.replace(/#.*$/gm, ""), /runOnReady: [^\n]*(PASS|transcoder:)/, "no password in the config");
+  // the transcode script: video copied, audio to AAC, published to G1 over loopback RTSP as transcoder, its password blanked in the log
+  const aac = read("deploy/mediamtx-aac.sh");
+  assert.match(aac, /-c:v copy -c:a aac -b:a 96k/);
+  assert.match(aac, /-rtsp_transport tcp -i "rtsp:\/\/127\.0\.0\.1:\$port\/\$src"/);
+  assert.match(aac, /"rtsp:\/\/transcoder:\$pass@127\.0\.0\.1:\$port\/\$addr"/);
+  assert.match(aac, /-loglevel warning/);
+  assert.match(aac, /\$\{line\/\/\$pass\/\*\*\*\}/);
+  assert.match(aac, /\[ "\$src" != "src\/\$addr" \]/);
+  assert.doesNotMatch(aac, /echo[^\n]*\$pass/, "the password is never echoed");
   // reads are public and never asked (HLS plays through a proof worker restart); the control API is asked (the worker allows only itself)
   const excl = /^authHTTPExclude:\n((?:  - .*\n)+)/m.exec(cfg)?.[1] ?? "";
   assert.match(excl, /^  - action: read$/m);
@@ -445,6 +476,9 @@ test("MediaMTX: pinned image, small memory cap, config mounted, publish auth ask
   assert.doesNotMatch(read("deploy/indexer/compose.box.yml"), /MTX_WEBRTCADDITIONALHOSTS/);
   const pw = svc(compose, "proof-worker");
   for (const v of ["PROOF_MEDIAMTX_RTSP", "PROOF_MEDIAMTX_API", "PROOF_MEDIAMTX_API_PASS", "PROOF_PUBLIC_RTMP", "PROOF_PUBLIC_WHIP", "PROOF_PUBLIC_HLS"]) assert.ok(pw.includes(`${v}: \${${v}:-}`), `${v} reaches the proof worker`);
+  // one .env value is the transcoder's password on both sides
+  assert.ok(pw.includes("PROOF_MEDIAMTX_TRANSCODER_PASS: ${MEDIAMTX_TRANSCODER_PASS:-}"), "the transcoder password reaches the proof worker");
+  assert.match(envExample, /^MEDIAMTX_TRANSCODER_PASS=$/m);
   const sh = read("deploy/indexer/remote-setup.sh");
   assert.match(sh, /ufw allow 8189\/udp/);
   assert.match(sh, /ufw allow 8189\/tcp/);
@@ -457,6 +491,9 @@ test("MediaMTX: pinned image, small memory cap, config mounted, publish auth ask
   // the API password is generated once into the box's secrets (which become .env) and never echoed on its own
   assert.match(sh, /grep -q '\^PROOF_MEDIAMTX_API_PASS=' "\$SECRETS" \|\| echo "PROOF_MEDIAMTX_API_PASS=\$\(openssl rand -hex 32\)" >> "\$SECRETS"/);
   assert.equal((sh.match(/PROOF_MEDIAMTX_API_PASS/g) ?? []).length, 3, "only the generation line (and its comment) names it");
+  // so is the transcoder's password
+  assert.match(sh, /grep -q '\^MEDIAMTX_TRANSCODER_PASS=' "\$SECRETS" \|\| echo "MEDIAMTX_TRANSCODER_PASS=\$\(openssl rand -hex 32\)" >> "\$SECRETS"/);
+  assert.equal((sh.match(/MEDIAMTX_TRANSCODER_PASS/g) ?? []).length, 3, "only the generation line (and its comment) names it");
   // an old box's proof worker holds 1955: it is stopped before MediaMTX is recreated on that port
   const up = sh.indexOf("dc up -d --force-recreate --no-deps mediamtx");
   const stop = sh.lastIndexOf("dc stop proof-worker", up);

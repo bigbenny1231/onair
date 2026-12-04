@@ -76,7 +76,7 @@ export function sourceFactory(cfg: Config) {
 
 async function main() {
   const cfg = loadConfig();
-  const logger = new JsonLogger([cfg.token ?? undefined, cfg.livekit?.apiSecret, cfg.studio?.mediamtx?.apiPass]);
+  const logger = new JsonLogger([cfg.token ?? undefined, cfg.livekit?.apiSecret, cfg.studio?.mediamtx?.apiPass, cfg.studio?.mediamtx?.transcoderPass]);
   if (!cfg.token && process.env.PROOF_ALLOW_NO_AUTH !== "true") {
     logger.log("error", "PROOF_WORKER_TOKEN is required (set PROOF_ALLOW_NO_AUTH=true only for local development)");
     process.exit(1);
@@ -142,7 +142,7 @@ async function main() {
     studio = new StudioSessions({
       worker, ingress, feedKeys, feedDeriver, coreProgram: address(cfg.studio.coreProgramId),
       audience: cfg.studio.audience, replayFile: cfg.studio.replayFile, limits: cfg.studio.limits, sessionFile: cfg.studio.sessionFile,
-      mediaApiPass: cfg.studio.mediamtx?.apiPass, log: (level, msg, fields) => logger.log(level, msg, fields),
+      mediaApiPass: cfg.studio.mediamtx?.apiPass, transcoderPass: cfg.studio.mediamtx?.transcoderPass, log: (level, msg, fields) => logger.log(level, msg, fields),
       budget: cfg.chain === "solana" ? new PayerBudget({ ...cfg.studio.budget, alert: (m) => logger.log("warn", m) }) : undefined,
       // the payer's address is where a creator without a bond prepays its frame fees; with no separate payer the first feed key pays
       ...(cfg.chain === "solana" ? { minBondLamports: cfg.studio.budget.minBondLamports, coverPlayBonds: cfg.studio.budget.bondMultiple === 0, callFeeLamports: cfg.studio.budget.lamportsPerCall, payerAddress: cfg.payerKeypair ? (await loadKeypairFile(cfg.payerKeypair)).address as string : feedKeys[0] } : {}),

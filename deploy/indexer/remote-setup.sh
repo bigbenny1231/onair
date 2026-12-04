@@ -171,6 +171,9 @@ grep -q '^HOUSE_VIEWERS_TOKEN=' "$SECRETS" || echo "HOUSE_VIEWERS_TOKEN=$(openss
 # PROOF_MEDIAMTX_API_PASS (the proof worker's password on MediaMTX's control API, which MediaMTX asks the worker about) came with the
 # MediaMTX ingest: generated once, appended to an older secrets.env, never printed.
 grep -q '^PROOF_MEDIAMTX_API_PASS=' "$SECRETS" || echo "PROOF_MEDIAMTX_API_PASS=$(openssl rand -hex 32)" >> "$SECRETS"
+# MEDIAMTX_TRANSCODER_PASS (MediaMTX's FFmpeg republishes a phone's video with AAC audio to the viewers' path as RTSP user "transcoder";
+# the proof worker allows that only with this password) came with the AAC transcode: generated once, appended, never printed.
+grep -q '^MEDIAMTX_TRANSCODER_PASS=' "$SECRETS" || echo "MEDIAMTX_TRANSCODER_PASS=$(openssl rand -hex 32)" >> "$SECRETS"
 IP=$(curl -4 -fsS --max-time 10 https://api.ipify.org || hostname -I | awk '{print $1}')
 # The address is handed to OBS (the RTMP server) and announced to phones for WebRTC (MEDIAMTX_PUBLIC_HOST): an empty answer, an IPv6
 # address or anything else that is not an IPv4 address would break both without a sound, so stop here instead.
@@ -262,7 +265,7 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   echo "PROOF_PAYER_MIN_BOND_LAMPORTS=0"
   echo "PROOF_PAYER_BOND_MULTIPLE=0"
   # Creators' video goes through MediaMTX (deploy/mediamtx.yml): OBS dials rtmp://<this box>:1955/<stream address>?user=publisher&pass=<key>,
-  # the phone posts WHIP to https://<domain>/whip, viewers play https://<domain>/hls/<stream address>/index.m3u8, and the proof worker
+  # the phone posts WHIP to https://<domain>/whip/src/<stream address>/whip (its Opus audio is re-encoded to AAC by MediaMTX's FFmpeg), viewers play https://<domain>/hls/<stream address>/index.m3u8, and the proof worker
   # reads each session's frames over RTSP inside the compose network. The worker's own Studio listeners move off the public ports.
   echo "PROOF_STUDIO_RTMP_BIND=127.0.0.1"
   echo "PROOF_STUDIO_RTMP_HOST_PORTS=21955-21962"
@@ -326,7 +329,7 @@ if [ "$HAVE_HOUSE" = 1 ]; then
   wait_healthy house-runner 36
   dc up -d --build --no-deps relay
   wait_healthy relay 36
-  # MediaMTX first (the worker reads from it), recreated so it reads the new mediamtx.yml. Its image has no shell, so no healthcheck:
+  # MediaMTX first (the worker reads from it), recreated so it reads the new mediamtx.yml and mediamtx-aac.sh. No healthcheck:
   # it must simply be running and not restarting.
   # A box set up before MediaMTX has the proof worker on the host's 1955 (its own Studio listeners): stop it first, or MediaMTX cannot take
   # the port ("port is already allocated") and set -e ends the deploy before the worker is recreated on its new ports below.
