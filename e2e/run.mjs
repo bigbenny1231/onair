@@ -439,6 +439,7 @@ await flow("pages", [
     for (const r of rs.slice(0, 3)) { if (!r.address) continue; const a = await rpc("getAccountInfo", [r.address, { encoding: "base64" }]); if (!a.value) throw new Error(`resolver ${r.address} is not on chain`); }
     await go(A.page, "/resolvers");
     console.log(`  resolvers (indexer): ${rs.map((r) => `${r.name}/${r.mode}`).join(", ")}`);
+    await A.page.getByRole("tab", { name: /Registry/ }).first().click({ timeout: 15_000 }).catch(() => {});
     const shown = await until("the resolvers on the page", async () => { const t = await bodyText(A.page); const n = rs.filter((r) => r.name && t.includes(r.name)).length; return n >= Math.min(3, rs.length) && n; }, { timeout: 45_000, every: 1500 });
     return `${rs.length} resolvers in the indexer (accounts on chain), ${shown} named on the page`;
   }],
