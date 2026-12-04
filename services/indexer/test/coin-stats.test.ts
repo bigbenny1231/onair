@@ -386,6 +386,25 @@ describe("/v1/coins rows", () => {
   });
 });
 
+describe("perp mark series", () => {
+  it("is one mark a minute over the last 24 h before the raw tail, oldest first", async () => {
+    const rows: AccountRow[] = [{ address: "P", program: "onair_perps", name: "PerpMarket", lamports: 1, slot: 1, data: { sym: Buffer.from("X").toString("hex"), mode: 0, last_mark: "500000", last_mark_ts: "100000", twap_window_secs: 15, kind: 0 } }];
+    const raw = [99_996, 99_994].map((ts, i) => ({ signature: `s${i}`, seq: 0, ix_index: 0, slot: 10 - i, block_time: ts, program: "onair_perps", name: "MarkPoked", status: "confirmed", data: { perp: "P", ts: String(ts), mark: "499999" } }));
+    let asked: unknown[] = [];
+    const db = {
+      async accountsByName(name: string) { return rows.filter((r) => r.name === name); },
+      async meta() { return new Map(); },
+      async events() { return [...raw]; },
+      async account() { return null; },
+      async q(sql: string, params: unknown[]) { asked = params; expect(sql).toMatch(/DISTINCT ON/); return [{ ts: "20000", mark: "480000" }, { ts: "99000", mark: "500000" }]; },
+    } as unknown as Db;
+    const [p] = await new Views(db).perps(100_000_000);
+    expect(asked).toEqual(["P", 100_000 - 86_400, 99_994]); // minutes from a day back up to the oldest raw sample
+    expect((p as any).series).toEqual([{ time: 20000, value: 48 }, { time: 99000, value: 50 }, { time: 99994, value: 49.9999 }, { time: 99996, value: 49.9999 }]);
+    expect((p as any).change24h).toBeCloseTo(50 / 48 - 1);
+  });
+});
+
 describe("perp mark cadence", () => {
   it("is the median gap between the last mark samples, null with too few", () => {
     expect(markCadenceSecs([])).toBeNull();
@@ -401,6 +420,7 @@ describe("perp mark cadence", () => {
       async meta() { return new Map(); },
       async events() { return [...marks]; },
       async account() { return null; },
+      async q() { return []; },
     } as unknown as Db;
     const [p] = await new Views(db).perps(1_000_000);
     expect(p).toMatchObject({ twapSecs: 15, markEverySecs: 5, lastMarkAt: 1_000_000 });

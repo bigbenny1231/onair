@@ -473,14 +473,32 @@ export class Views {
     });
   }
 
+  /**
+   * A perp's mark history for the chart: the last MarkPoked of every minute over the last 24 h (pokes land every few seconds, so a fixed
+   * count of raw samples would cover only minutes), then every sample of the last RAW_MARKS, oldest first. The raw tail also gives the
+   * cadence markCadenceSecs reads.
+   */
+  private async markSeries(perp: string, nowMs: number): Promise<{ time: number; value: number }[]> {
+    const RAW_MARKS = 240;
+    const raw = (await this.db.events("name = 'MarkPoked' AND data->>'perp' = $1", [perp], RAW_MARKS)).reverse().map((e) => ({ time: n(e.data.ts), value: n(e.data.mark) / 10_000 }));
+    const since = Math.floor(nowMs / 1000) - 86_400;
+    const until = raw[0]?.time ?? Number.MAX_SAFE_INTEGER;
+    const minutes = await this.db.q<{ ts: string; mark: string }>(
+      `SELECT DISTINCT ON (floor((data->>'ts')::bigint / 60)) data->>'ts' AS ts, data->>'mark' AS mark FROM events
+        WHERE name = 'MarkPoked' AND data->>'perp' = $1 AND (data->>'ts')::bigint >= $2 AND (data->>'ts')::bigint < $3
+        ORDER BY floor((data->>'ts')::bigint / 60), (data->>'ts')::bigint DESC`,
+      [perp, since, until],
+    );
+    return [...minutes.map((m) => ({ time: n(m.ts), value: n(m.mark) / 10_000 })), ...raw];
+  }
+
   async perps(nowMs = Date.now()): Promise<Json[]> {
     const rows = await this.db.accountsByName("PerpMarket");
     const meta = await this.db.meta("perp", rows.map((r) => r.address));
     const out: Json[] = [];
     for (const r of rows) {
       const d = r.data;
-      const marks = await this.db.events("name = 'MarkPoked' AND data->>'perp' = $1", [r.address], 240);
-      const series = marks.reverse().map((e) => ({ time: n(e.data.ts), value: n(e.data.mark) / 10_000 }));
+      const series = await this.markSeries(r.address, nowMs);
       const mark = n(d.last_mark) / 10_000;
       const dayAgo = series.find((p) => p.time >= nowMs / 1000 - 86400);
       const m = meta.get(r.address);
