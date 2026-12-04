@@ -36,10 +36,13 @@ export function GoLive() {
   const needBond = sample && !bondOk;
   const kind = st.profile?.kind;
   const gameCreator = kind === "Game stream" || kind === "Game show";
-  const steps = ["Paste the server URL and stream key into OBS or Streamlabs", "Start streaming from your encoder", hashing ? "Onair picks up the feed and starts hashing frames every 2 s" : "Onair picks up the feed"];
+  // MediaMTX: the session's key rides in the server URL (MediaMTX's documented OBS form) and the OBS stream key field stays empty.
+  const obs = ing?.obs;
+  const steps = [obs ? "Paste the server URL into OBS or Streamlabs and leave the stream key empty" : "Paste the server URL and stream key into OBS or Streamlabs", "Start streaming from your encoder", hashing ? "Onair picks up the feed and starts hashing frames every 2 s" : "Onair picks up the feed"];
   const poster = own?.stream.poster;
   // A worker that takes video over RTMP only has no WHIP address, so the phone camera has nowhere to send: that card is not shown.
-  const noPhoneVideo = !sample && !!ing && (ing.kind === "rtmp" || (!!st.streamKey && !ing.whipUrl));
+  // MediaMTX says before a session whether it takes WHIP (GET /studio/config "whip"), so the camera can be started before going live.
+  const noPhoneVideo = !sample && !!ing && (ing.kind === "rtmp" || (ing.kind === "mediamtx" && !ing.whip && !ing.whipUrl) || (!!st.streamKey && !ing.whipUrl));
 
   // Keep the preview in step with the camera stream.
   useEffect(() => {
@@ -87,7 +90,8 @@ export function GoLive() {
     const camera = phoneHold().stream;
     if (url && camera) {
       try {
-        setPhoneSession(await publishWhip(url, camera, cur.streamKey));
+        // MediaMTX takes "publisher:<key>" as the bearer token; LiveKit takes the stream key itself
+        setPhoneSession(await publishWhip(url, camera, cur.ingest?.whipToken ?? cur.streamKey));
         setPhoneLive(true);
       } catch (e) {
         setCamError(`The phone couldn't start sending video: ${(e as Error).message}`);
@@ -122,11 +126,13 @@ export function GoLive() {
         <div className="surface rounded-[24px] p-5 md:p-6">
           <Micro>1 · OBS or Streamlabs</Micro>
           <div className="mt-3 space-y-4">
-            {st.ingestUrl ? <Field label="Server URL" value={st.ingestUrl} mono /> : null}
-            {ing?.whipUrl && <Field label="WHIP URL" value={ing.whipUrl} mono secret />}
-            {st.streamKey ? <Field label="Stream key" value={st.streamKey} mono secret /> : <div className="rounded-[14px] border border-dashed border-line-2 p-4 text-[13px] text-fg-3">{st.ingestUrl ? "Your stream key appears here when you go live. It's new every session." : "Your server URL and stream key appear here when you go live. The key is new every session."}</div>}
+            {obs ? <Field label="Server URL" value={obs.server} mono secret /> : st.ingestUrl ? <Field label="Server URL" value={st.ingestUrl} mono /> : null}
+            {ing?.whipUrl && <Field label="WHIP URL" value={ing.whipUrl} mono secret={!ing.whipToken} />}
+            {ing?.whipUrl && ing.whipToken && <Field label="WHIP bearer token" value={ing.whipToken} mono secret />}
+            {obs ? <p className="text-[12.5px] leading-relaxed text-fg-3">Stream key: leave it empty. Your key is already in the server URL, so keep that URL private. It's new every session.</p>
+              : st.streamKey ? <Field label="Stream key" value={st.streamKey} mono secret /> : <div className="rounded-[14px] border border-dashed border-line-2 p-4 text-[13px] text-fg-3">{st.ingestUrl ? "Your stream key appears here when you go live. It's new every session." : "Your server URL and stream key appear here when you go live. The key is new every session."}</div>}
           </div>
-          <p className="mt-3 text-[12.5px] leading-relaxed text-fg-3">In OBS: Settings &gt; Stream &gt; Service: Custom{ing?.whipUrl || ing?.kind === "livekit" ? " (RTMP) or WHIP" : ""}. Nothing is on air until your encoder is sending.</p>
+          <p className="mt-3 text-[12.5px] leading-relaxed text-fg-3">In OBS: Settings &gt; Stream &gt; Service: Custom{ing?.whipUrl || ing?.whip || ing?.kind === "livekit" ? " (RTMP) or WHIP" : ""}. Nothing is on air until your encoder is sending.</p>
           <Micro className="mt-7">2 · Then</Micro>
           <div className="mt-3"><StepRows steps={steps} done={st.live && st.streamKey ? 3 : st.streamKey ? 1 : 0} /></div>
         </div>
@@ -206,8 +212,8 @@ export function GoLive() {
           </div>
           <div className="flex flex-wrap gap-2 p-4">
             {sample || !ing
-              ? <><Chip><Icon name="live" size={12} />LiveKit ingress · RTMPS or WHIP</Chip><Chip><Icon name="hash" size={12} />Frame hash every 2 s</Chip><Chip tone="yes"><Icon name="proof" size={12} />{sample ? "Grade M proofs" : "Frame-checked calls"}</Chip></>
-              : <><Chip><Icon name="live" size={12} />{ing.kind === "livekit" ? `LiveKit ingress · RTMP${ing.whipUrl ? " or WHIP" : ""}` : "Onair RTMP ingest"}</Chip>{ing.proof === "running" && <Chip><Icon name="hash" size={12} />Frame hash every 2 s</Chip>}<Chip tone={ing.frameRoots ? "yes" : "neutral"}><Icon name="proof" size={12} />{ing.frameRoots ? "Frame roots posted on chain" : "Frame roots kept by the proof worker"}</Chip></>}
+              ? <><Chip><Icon name="live" size={12} />OBS over RTMP or this phone's camera</Chip><Chip><Icon name="hash" size={12} />Frame hash every 2 s</Chip><Chip tone="yes"><Icon name="proof" size={12} />{sample ? "Grade M proofs" : "Frame-checked calls"}</Chip></>
+              : <><Chip><Icon name="live" size={12} />{ing.kind === "livekit" ? `LiveKit ingress · RTMP${ing.whipUrl ? " or WHIP" : ""}` : ing.kind === "mediamtx" ? `RTMP${ing.whip || ing.whipUrl ? " or phone camera" : ""} · viewers watch live` : "Onair RTMP ingest"}</Chip>{ing.proof === "running" && <Chip><Icon name="hash" size={12} />Frame hash every 2 s</Chip>}<Chip tone={ing.frameRoots ? "yes" : "neutral"}><Icon name="proof" size={12} />{ing.frameRoots ? "Frame roots posted on chain" : "Frame roots kept by the proof worker"}</Chip></>}
           </div>
         </div>
         <p className="mt-3 flex items-start gap-1.5 text-[12px] text-fg-3"><Icon name="info" size={13} className="mt-px shrink-0" />Playing a supported game? Connect it for signed-feed (Grade F) calls.</p>

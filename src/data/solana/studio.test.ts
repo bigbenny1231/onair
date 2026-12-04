@@ -116,13 +116,13 @@ function memStorage() {
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 }
 
-function setup(o: { calls?: Route; credit?: Route; config?: Route; text?: Route; relay?: Route; screen?: Route; mode?: Mode; audience?: string; agentsAudience?: string; indexer?: Route; storage?: ReturnType<typeof memStorage> } = {}) {
+function setup(o: { start?: Route; stop?: Route; calls?: Route; credit?: Route; config?: Route; text?: Route; relay?: Route; screen?: Route; mode?: Mode; audience?: string; agentsAudience?: string; indexer?: Route; storage?: ReturnType<typeof memStorage> } = {}) {
   const port = fakePort();
   let md: Mode = o.mode ?? "play";
   const http = fakeHttp({
     "/studio/config": o.config ?? (() => ({ body: { feedKeys: [WORKER_KEY], ingest: "rtmp" } })),
-    "/studio/streams/stop": () => ({ body: { stopped: true } }),
-    "/studio/streams$": () => ({ body: { streamKey: "key-abc-123456", ingestUrl: "rtmp://127.0.0.1:1955/live", kind: "rtmp", streamId: "studio-1" } }),
+    "/studio/streams/stop": o.stop ?? (() => ({ body: { stopped: true } })),
+    "/studio/streams$": o.start ?? (() => ({ body: { streamKey: "key-abc-123456", ingestUrl: "rtmp://127.0.0.1:1955/live", kind: "rtmp", streamId: "studio-1" } })),
     "/studio/streams/key-abc-123456": () => ({ body: { running: true, frames: 4, lastFrameAt: T0 * 1000 } }),
     "/studio/calls": o.calls ?? ((b) => ({ body: { callId: JSON.parse(b.message).payload.callId } })),
     ...(o.credit ? { "/studio/credit": o.credit } : {}),
@@ -203,6 +203,38 @@ describe("Go live", () => {
     await studio.endLive();
     expect(http.calls.some((c) => c.url.endsWith("/studio/streams/stop") && JSON.parse(c.body.message).payload.streamKey === "key-abc-123456")).toBe(true);
     expect(studio.state()).toMatchObject({ live: false, streamKey: undefined, ingest: { proof: "off" } });
+  });
+
+  it("ends the session here even when the worker answers 502 (restarting): the key and on-air state are cleared, the error is clear", async () => {
+    const { http, studio } = setup({ stop: () => ({ status: 502, body: { error: "bad gateway" } }) });
+    await studio.goLive();
+    expect(studio.state().streamKey).toBe("key-abc-123456");
+    await expect(studio.endLive()).rejects.toThrow(/off air here, but the proof worker didn't confirm the stop/);
+    expect(studio.state()).toMatchObject({ live: false, streamKey: undefined, ingest: { proof: "off" } });
+    // nothing is left to stop: a second End sends no request with the old key
+    const stops = http.calls.filter((c) => c.url.endsWith("/studio/streams/stop")).length;
+    await studio.endLive();
+    expect(http.calls.filter((c) => c.url.endsWith("/studio/streams/stop")).length).toBe(stops);
+  });
+
+  it("MediaMTX: knows WHIP before going live, then keeps the WHIP token, the HLS URL and the OBS fields of the session", async () => {
+    const server = `rtmp://203.0.113.5:1955/${STREAM_PLAY}?user=publisher&pass=k3yk3yk3yk3yk3yk3yk3yk3y`;
+    const { port, studio } = setup({
+      config: () => ({ body: { feedKeys: [WORKER_KEY], ingest: "mediamtx", whip: true } }),
+      start: () => ({ body: { streamKey: "k3yk3yk3yk3yk3yk3yk3yk3y", ingestUrl: server, obs: { server, streamKey: "" }, whipUrl: `https://box.test/whip/${STREAM_PLAY}/whip`, whipToken: "publisher:k3yk3yk3yk3yk3yk3yk3yk3y", hlsUrl: `https://box.test/hls/${STREAM_PLAY}/index.m3u8`, kind: "mediamtx", streamId: "studio-2" } }),
+    });
+    await port.connect();
+    studio.subscribe(() => {});
+    await new Promise((r) => setTimeout(r, 50));
+    expect(studio.state().ingest).toMatchObject({ kind: "mediamtx", whip: true, proof: "off" });
+    await studio.goLive();
+    expect(studio.state()).toMatchObject({
+      streamKey: "k3yk3yk3yk3yk3yk3yk3yk3y", ingestUrl: server,
+      ingest: { kind: "mediamtx", whip: true, whipUrl: `https://box.test/whip/${STREAM_PLAY}/whip`, whipToken: "publisher:k3yk3yk3yk3yk3yk3yk3yk3y", hlsUrl: `https://box.test/hls/${STREAM_PLAY}/index.m3u8`, obs: { server, streamKey: "" }, proof: "running" },
+    });
+    await studio.endLive();
+    expect(studio.state().ingest).toMatchObject({ kind: "mediamtx", proof: "off" });
+    expect(studio.state().ingest?.whipToken).toBeUndefined();
   });
 
   it("says plainly when the proof worker is down", async () => {

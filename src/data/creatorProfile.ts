@@ -3,6 +3,7 @@
  */
 import type { Category, Coin, Creator, CreatorKind, CreatorProfile, ProfileInput, Stream } from "./types";
 import { fnv } from "./math";
+import { hlsUrlFor } from "@/lib/hls";
 
 export const HANDLE_RE = /^[a-z0-9_]{3,20}$/;
 export const AVATAR_MAX_CHARS = 24_576;
@@ -45,7 +46,8 @@ export function profileToCreator(p: CreatorProfile, bond: number, exposure: numb
   };
 }
 
-export function profileToStream(p: CreatorProfile, coin?: Coin): Stream {
+/** `streamAddress`: the creator's on-chain stream; viewers play its HLS playlist (lib/hls.ts), empty until it is known. */
+export function profileToStream(p: CreatorProfile, coin?: Coin, streamAddress?: string): Stream {
   const grade = p.kind === "IRL" ? "M" : p.kind === "Game show" ? "C" : "F";
   return {
     id: streamIdFor(p.handle),
@@ -54,7 +56,7 @@ export function profileToStream(p: CreatorProfile, coin?: Coin): Stream {
     category: streamCategory(p.kind),
     kind: "creator",
     renderer: "livekit",
-    video: "",
+    video: hlsUrlFor(streamAddress),
     poster: `${import.meta.env.BASE_URL}media/night-market.jpg`,
     viewers: 0,
     coin: coin?.sym,
