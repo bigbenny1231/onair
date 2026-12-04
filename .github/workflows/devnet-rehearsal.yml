@@ -134,7 +134,7 @@ jobs:
             id=$(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json); sol "$L" program dump "$id" "/t/after-$p.so" >/dev/null
             n=$(stat -c %s "target/deploy/$p.so"); want=$(sha256sum < "target/deploy/$p.so" | cut -d' ' -f1)
             # Devnet already runs this exact build (an earlier devnet-deploy): unchanged, nothing for devnet-deploy to upgrade or pay for.
-            if [ "$(head -c "$n" "$RUNNER_TEMP/so/$p.so" | sha256sum | cut -d' ' -f1)" = "$want" ] && cmp -s "$RUNNER_TEMP/after-$p.so" "$RUNNER_TEMP/so/$p.so"; then :
+            if [ "$(head -c "$n" "$RUNNER_TEMP/so/$p.so" | sha256sum | cut -d' ' -f1)" = "$want" ] && [ "$(head -c "$n" "$RUNNER_TEMP/after-$p.so" | sha256sum | cut -d' ' -f1)" = "$want" ]; then :
             elif [ "$(head -c "$n" "$RUNNER_TEMP/after-$p.so" | sha256sum | cut -d' ' -f1)" = "$want" ]; then upgraded="$upgraded $p"
             elif cmp -s "$RUNNER_TEMP/after-$p.so" "$RUNNER_TEMP/so/$p.so"; then :
             else echo "::error::$p on chain is neither the new build nor what devnet runs"; exit 1; fi
