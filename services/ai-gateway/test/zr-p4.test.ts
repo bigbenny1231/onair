@@ -342,3 +342,17 @@ describe("ZR5 M2: the signature covers the decision-log record, the game's hash 
     expect(verifyAtt(at.publicKeyHex, CONFIG_ROOT, again)).toBe(true);
   });
 });
+
+describe("headline chess: a long viewer comment", () => {
+  it("is cut to 80 characters and the move is kept, not thrown away as invalid output", async () => {
+    let calls = 0;
+    const g = makeGateway({ anthropic: (req) => { calls += 1; return answer({ move: "e2e4", comment: "A".repeat(140) })(req); } });
+    const r = (await g.gateway.run("headline_chess", { gameId: "g", fen: FEN, side: "white", legalMoves: LEGAL, history: [] }, { requestId: "long-comment" })) as unknown as { status: string; model: string | null; output: { move: string; comment: string } };
+    expect(r.status).toBe("ok");
+    expect(r.model).toBe("haiku-5-5");
+    expect(r.output.move).toBe("e2e4");
+    expect([...r.output.comment].length).toBe(80);
+    expect(r.output.comment.endsWith("…")).toBe(true);
+    expect(calls).toBe(1);
+  });
+});
