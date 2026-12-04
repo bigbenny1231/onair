@@ -136,3 +136,26 @@ describe("HttpGatewayClient reads the gateway", () => {
     expect(await client.health()).toBeUndefined();
   });
 });
+
+describe("AI spend in the public status", () => {
+  let server: Server | undefined;
+  afterEach(() => new Promise<void>((r) => (server ? server.close(() => r()) : r())));
+
+  it("health() reads the month's spend by job and drops malformed rows", async () => {
+    server = createServer((_req, res) => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: true, providers: { anthropic: true, gemini: false }, lastFailure: null, lastOkAt: 1, month: "2026-12", capUsd: 5, spentUsd: 1.23456789, remainingUsd: 3.7, byJob: { coin_screening: { calls: 4, costUsd: 0.5 }, "bad job!": { calls: 1, costUsd: 1 }, coach: { calls: -1, costUsd: 1 }, chess: { calls: 2, costUsd: 0.7345 } } }));
+    });
+    await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+    const h = await new HttpGatewayClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, "t").health();
+    expect(h?.spend).toEqual({ month: "2026-12", capUsd: 5, spentUsd: 1.2346, remainingUsd: 3.7, byJob: { coin_screening: { calls: 4, costUsd: 0.5 }, chess: { calls: 2, costUsd: 0.7345 } } });
+  });
+
+  it("the public status carries the spend when the gateway reports it", async () => {
+    const spend = { month: "2026-12", capUsd: 5, spentUsd: 1.2, remainingUsd: 3.8, byJob: { coin_screening: { calls: 4, costUsd: 0.5 } } };
+    server = createAgentsServer({} as any, null, undefined, { origins: ["https://app.example"], aiStatus: async () => ({ providers: { anthropic: true, gemini: false }, lastFailure: null, lastOkAt: 1, spend }) });
+    await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+    const body = (await (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/studio/ai-status`)).json()) as any;
+    expect(body.spend).toEqual(spend);
+  });
+});

@@ -82,7 +82,9 @@ export function createGatewayServer(opts: ServerOptions): Server {
       if (req.method === "GET" && url.pathname === "/healthz") {
         // Internal only (Caddy never proxies the gateway). Reports which keys are set, the last failed model attempt (sanitized) and the last ok answer.
         const u = opts.gateway.ledger.summary();
-        return send(res, 200, { ok: true, dryRun: opts.gateway.dryRun, month: u.month, remainingUsd: u.remainingUsd, ...opts.gateway.health() });
+        // The month's spend against the cap, by job (totals only, no inputs): read by the agents' public /studio/ai-status.
+        const byJob = Object.fromEntries(Object.entries(u.byJob).map(([j, v]) => [j, { calls: v.calls, costUsd: v.costUsd }]));
+        return send(res, 200, { ok: true, dryRun: opts.gateway.dryRun, month: u.month, capUsd: u.capUsd, spentUsd: u.spentUsd, remainingUsd: u.remainingUsd, byJob, ...opts.gateway.health() });
       }
       const caller = callerFor(req, opts.token, opts.callers ?? []);
       if (!caller) return send(res, 401, { error: "unauthorized" });

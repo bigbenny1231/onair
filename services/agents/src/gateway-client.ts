@@ -24,6 +24,8 @@ export interface GatewayHealth {
   providers: { anthropic: boolean; gemini: boolean };
   lastFailure: { job: string; model: string; outcome: string; detail: string; at: number } | null;
   lastOkAt: number | null;
+  /** This month's AI spend against the cap (USD), by gateway job; undefined when the gateway does not report it. */
+  spend?: { month: string; capUsd: number; spentUsd: number; remainingUsd: number; byJob: Record<string, { calls: number; costUsd: number }> };
 }
 
 export interface AiGateway {
@@ -77,6 +79,7 @@ export class HttpGatewayClient implements AiGateway {
       providers: { anthropic: b.providers?.anthropic === true, gemini: b.providers?.gemini === true },
       lastFailure: f ? { job: sanitizeDetail(f.job, 60), model: sanitizeDetail(f.model, 60), outcome: sanitizeDetail(f.outcome, 30), detail: sanitizeDetail(f.detail), at: Number(f.at) || 0 } : null,
       lastOkAt: typeof b.lastOkAt === "number" ? b.lastOkAt : null,
+      ...(spendOf(b) ? { spend: spendOf(b) } : {}),
     };
   }
 
@@ -134,4 +137,17 @@ export function unavailable<T>(error: string): GatewayResult<T> {
  */
 export function dryRunForRealChain(chain: { writesChain?: boolean }, ...results: GatewayResult<unknown>[]): boolean {
   return chain.writesChain !== false && results.some((r) => r.dryRun === true);
+}
+
+const usd = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v * 1e4) / 1e4 : undefined);
+/** The spend part of /healthz, checked field by field: job names are short identifiers, amounts finite and not negative. */
+function spendOf(b: Record<string, any>): GatewayHealth["spend"] {
+  const capUsd = usd(b.capUsd), spentUsd = usd(b.spentUsd), remainingUsd = usd(b.remainingUsd);
+  if (capUsd === undefined || spentUsd === undefined || remainingUsd === undefined || typeof b.month !== "string" || !/^\d{4}-\d{2}$/.test(b.month)) return undefined;
+  const byJob: Record<string, { calls: number; costUsd: number }> = {};
+  for (const [j, v] of Object.entries(b.byJob && typeof b.byJob === "object" ? b.byJob : {})) {
+    const c = usd((v as any)?.costUsd), n = (v as any)?.calls;
+    if (/^[a-z_]{1,40}$/.test(j) && c !== undefined && Number.isInteger(n) && n >= 0) byJob[j] = { calls: n, costUsd: c };
+  }
+  return { month: b.month, capUsd, spentUsd, remainingUsd, byJob };
 }
