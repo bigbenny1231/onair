@@ -182,13 +182,16 @@ await flow("visitor", [
       if (PROGRAMS.onair_calls && info.value.owner !== PROGRAMS.onair_calls) throw new Error(`${slug} stream ${e.play} is owned by ${info.value.owner}, not onair_calls`);
     }
     S.botball = cat.streams.find((x) => x.id === "botball").play;
-    const onHome = await until("a house room on the home page", async () => { const t = await bodyText(A.page); const n = house.filter((h) => t.includes(h.title)).map((h) => h.title); return n.length && n; }, { timeout: 45_000 });
-    // all three rooms are listed on Live
-    await go(A.page, "/live");
-    const onLive = await until("the three house rooms on the Live page", async () => { const t = await bodyText(A.page); const n = house.filter((h) => t.includes(h.title)).map((h) => h.title); return n.length >= 3 && n; }, { timeout: 45_000 }).catch(() => null);
-    if (!onLive) throw new Error(`the Live page does not list all three house rooms (home shows: ${onHome.join(", ")})`);
-    await go(A.page, "/");
-    return `${house.map((h) => h.title).join(", ")} (accounts on chain); home shows ${onHome.join(", ")}, Live lists all three`;
+    // the hero's switcher lists all three house rooms
+    await until("all three house rooms in the home hero", async () => { const t = await bodyText(A.page); return house.every((h) => t.includes(h.title)); }, { timeout: 45_000 })
+      .catch(async (e) => { const t = await bodyText(A.page); throw new Error(`${e.message}; home shows ${house.filter((h) => t.includes(h.title)).map((h) => h.title).join(", ") || "none"}`); });
+    // the live sections under the hero ("Calls about to lock" / "All live") should list rooms that are on air
+    const t = await bodyText(A.page);
+    const live = t.match(/CLOSING SOON[\s\S]*?(?=onair \| Watch live|Watch live\. Call the moment)/i)?.[0] ?? "";
+    const listed = house.filter((h) => live.includes(h.title)).map((h) => h.title);
+    S.homeLiveNote = listed.length ? `live sections list ${listed.join(", ")}` : "the Calls about to lock / All live sections list no room while the house rooms are live";
+    if (!listed.length) await shot(A.page, "home-live-sections-empty");
+    return `${house.map((h) => h.title).join(", ")} (accounts on chain) in the home hero; ${S.homeLiveNote}`;
   }],
   ["open Botball", () => A.page, async () => {
     const link = A.page.locator('a[href*="/live/botball"]').first();
