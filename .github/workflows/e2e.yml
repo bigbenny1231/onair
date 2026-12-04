@@ -84,7 +84,7 @@ jobs:
             cd deploy
             docker compose --env-file "$RUNNER_TEMP/build.env" -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 build caddy indexer house-runner relay agents ai-gateway proof-worker
             docker pull -q postgres:17.6-bookworm
-            docker pull -q bluenviron/mediamtx:1.12.3
+            docker pull -q bluenviron/mediamtx:1.12.3-ffmpeg
           ' > "$RUNNER_TEMP/build-images.log" 2>&1; echo $? > "$RUNNER_TEMP/build-images.rc" ) >/dev/null 2>&1 &
           echo "started"
       - name: "Background: install the web app's and the test's dependencies, and Chrome's"
@@ -177,7 +177,13 @@ jobs:
           admin=$("$RUNNER_TEMP/agave/solana-release/bin/solana-keygen" pubkey "$RUNNER_TEMP/admin.json")
           jq --arg a "$admin" '.deployer = $a' ../../devnet/pubkeys.json > "$RUNNER_TEMP/pubkeys.json"
           export DEVNET_RPC_URL=http://127.0.0.1:8899 DEVNET_DEPLOYER_KEYPAIR="$RUNNER_TEMP/admin.json" DEVNET_PUBKEYS="$RUNNER_TEMP/pubkeys.json" BOOTSTRAP_KEYS_DIR="$RUNNER_TEMP/ops"
-          BOOTSTRAP_OUT_JSON="$RUNNER_TEMP/bootstrap.json" node src/devnet/bootstrap-devnet.ts --allow-local-test --seed-markets --seed-resolvers | tee "$RUNNER_TEMP/bootstrap.log"
+          if ! BOOTSTRAP_OUT_JSON="$RUNNER_TEMP/bootstrap.json" node src/devnet/bootstrap-devnet.ts --allow-local-test --seed-markets --seed-resolvers 2>&1 | tee "$RUNNER_TEMP/bootstrap.log"; then
+            # The seeded market and perp need the partner programs (pm-AMM, token metadata) as devnet runs them; when that part fails the run
+            # goes on with the rest of the setup (idempotent: a second run only adds what is missing) and the markets checks say why.
+            echo "::warning::bootstrap --seed-markets failed: $(grep -m1 -E '^Error' "$RUNNER_TEMP/bootstrap.log" | cut -c1-300). Continuing with --seed-resolvers only."
+            echo "SEED_MARKETS_ERROR=$(grep -m1 -E '^Error' "$RUNNER_TEMP/bootstrap.log" | cut -c1-200 | tr -d '\n')" >> "$GITHUB_ENV"
+            BOOTSTRAP_OUT_JSON="$RUNNER_TEMP/bootstrap.json" node src/devnet/bootstrap-devnet.ts --allow-local-test --seed-resolvers | tee -a "$RUNNER_TEMP/bootstrap.log"
+          fi
           jq '{created: (.accounts.created | length), seeded}' "$RUNNER_TEMP/bootstrap.json"
           if jq -e '.seeded.market.link' "$RUNNER_TEMP/bootstrap.json" >/dev/null; then echo "SEEDED_MARKET=1" >> "$GITHUB_ENV"; else echo "::warning::no house market was seeded (see seeded.skipped above): the markets checks will be marked pending"; fi
       - name: Throwaway service keys from that setup (stage-keys.mjs, as indexer-deploy stages them) and a placeholder AI key

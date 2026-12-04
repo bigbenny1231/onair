@@ -333,9 +333,11 @@ await flow("creator", [
     if (!S.streamAddr) throw new Error(`no stream for @${HANDLE} in the indexer catalog`);
     const acct = await rpc("getAccountInfo", [S.streamAddr, { encoding: "base64" }]);
     if (!acct.value) throw new Error(`stream ${S.streamAddr} is not on chain`);
-    const m3u8 = await until("MediaMTX's HLS playlist", async () => { const r = await fetch(`${SERVICES}/hls/${S.streamAddr}/index.m3u8`); if (!r.ok) return false; const t = await r.text(); return /#EXT-X-STREAM-INF|#EXTINF/.test(t) && t; }, { timeout: 60_000, every: 2000 });
+    // the viewers' path carries the phone video republished with AAC audio (MediaMTX's FFmpeg): the playlist's CODECS name mp4a
+    const m3u8 = await until("MediaMTX's HLS playlist with H.264 and AAC (CODECS avc1 + mp4a)", async () => { const r = await fetch(`${SERVICES}/hls/${S.streamAddr}/index.m3u8`); if (!r.ok) return false; const t = await r.text(); const codecs = (t.match(/CODECS="([^"]+)"/) ?? [])[1] ?? ""; return /avc1/.test(codecs) && /mp4a/.test(codecs) && t; }, { timeout: 90_000, every: 2000 });
+    S.codecs = (m3u8.match(/CODECS="([^"]+)"/) ?? [])[1];
     await waitText(B.page, /Video is arriving/, { timeout: 60_000 }).catch(() => {});
-    return `stream ${S.streamAddr} on chain; HLS playlist up (${m3u8.split("\n").length} lines)`;
+    return `stream ${S.streamAddr} on chain; HLS playlist up, CODECS ${S.codecs}`;
   }],
   ["a viewer sees the HLS video playing", () => C.page, async () => {
     await go(C.page, `/live/${S.streamId}`);
@@ -377,7 +379,7 @@ await flow("creator", [
 // ================================================================ markets
 await flow("markets", [
   ["Markets and the perp page list the seeded market and perp with chain values", () => C.page, async () => {
-    if (!BOOT.seeded?.market?.link) pending(`no seeded house market on this chain (bootstrap seeded: ${JSON.stringify(BOOT.seeded ?? "none").slice(0, 240)}); pm-AMM or token metadata was not cloned from devnet`);
+    if (!BOOT.seeded?.market?.link) pending(`no seeded house market on this chain (bootstrap seeded: ${JSON.stringify(BOOT.seeded ?? "none").slice(0, 240)}); ${process.env.SEED_MARKETS_ERROR ? `bootstrap --seed-markets failed: ${process.env.SEED_MARKETS_ERROR}` : "pm-AMM or token metadata was not cloned from devnet"}`);
     const perps = await until("the seeded perp in the indexer", async () => { const p = await api("/v1/perps"); return p.length && p; }, { timeout: 60_000 });
     const perp = perps.find((p) => p.sym === "BOTS-SWEEP") ?? perps[0];
     const markets = await api("/v1/markets");
