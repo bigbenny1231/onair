@@ -6,7 +6,8 @@
 #   always:            Caddy (TLS + the same route rules as the full stack), Postgres and the indexer, plus the house streams' labels
 #   with service keys: the house runner (opens and settles the house calls), the relay (live feed and chat for browsers),
 #                      the keeper (time-driven cranks), the settler and the proof worker (Studio: creator registration, bonds,
-#                      going live over RTMP on ports 1955-1962)
+#                      going live), with MediaMTX for the video: OBS over RTMP on port 1955, a phone over WHIP (/whip, ICE on 8189),
+#                      viewers over HLS (/hls)
 #   with an AI key:    the AI gateway and the agents, serving only Studio coin screening (no Ollama, no vault or verdict feeder)
 #
 # Inputs (environment, set by the workflow):
@@ -62,8 +63,12 @@ ufw allow 22/tcp >/dev/null
 ufw allow 80/tcp >/dev/null
 ufw allow 443/tcp >/dev/null
 ufw allow 443/udp >/dev/null
-# The proof worker's Studio RTMP ingest (one port per live creator stream; each listener accepts only its signed stream key).
+# Studio RTMP ingest: MediaMTX takes OBS on 1955 (a publish needs a live session's key, checked by the proof worker); the rest of the
+# range stays open for the proof worker's own listeners should MediaMTX be switched off.
 ufw allow 1955:1962/tcp >/dev/null
+# MediaMTX WebRTC ICE for the phone camera (WHIP): media over UDP, TCP when UDP is blocked.
+ufw allow 8189/udp >/dev/null
+ufw allow 8189/tcp >/dev/null
 ufw show added | grep -q 'allow 22/tcp' || { echo "no SSH rule in ufw, not enabling it" >&2; exit 1; }
 ufw --force enable >/dev/null
 
@@ -235,8 +240,23 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   # Devnet: the payer covers frame fees for every bonded creator, Play (points) bonds included; PROOF_PAYER_DAILY_LAMPORTS caps the day.
   echo "PROOF_PAYER_MIN_BOND_LAMPORTS=0"
   echo "PROOF_PAYER_BOND_MULTIPLE=0"
-  echo "PROOF_STUDIO_RTMP_BIND=0.0.0.0"
+  # Creators' video goes through MediaMTX (deploy/mediamtx.yml): OBS dials rtmp://<this box>:1955/<stream address>?user=publisher&pass=<key>,
+  # the phone posts WHIP to https://<domain>/whip, viewers play https://<domain>/hls/<stream address>/index.m3u8, and the proof worker
+  # reads each session's frames over RTSP inside the compose network. The worker's own Studio listeners move off the public ports.
+  echo "PROOF_STUDIO_RTMP_BIND=127.0.0.1"
+  echo "PROOF_STUDIO_RTMP_HOST_PORTS=21955-21962"
   echo "PROOF_STUDIO_RTMP_PUBLIC=rtmp://$IP:{port}/live"
+  echo "PROOF_MEDIAMTX_RTSP=rtsp://mediamtx:8554"
+  echo "PROOF_MEDIAMTX_API=http://mediamtx:9997"
+  echo "PROOF_PUBLIC_RTMP=rtmp://$IP:1955"
+  echo "PROOF_PUBLIC_WHIP=https://$DOMAIN/whip"
+  echo "PROOF_PUBLIC_HLS=https://$DOMAIN/hls"
+  echo "MEDIAMTX_RTMP_BIND=0.0.0.0"
+  echo "MEDIAMTX_RTMP_PORT=1955"
+  echo "MEDIAMTX_ICE_BIND=0.0.0.0"
+  echo "MEDIAMTX_PUBLIC_HOST=$IP"
+  # Caddy's CORS answer on /whip and /hls: the web app's origin (one origin, not a list).
+  echo "MEDIA_CORS_ORIGIN=${INDEXER_CORS_ORIGIN:-https://bigbenny1231.github.io}"
 } > "$APP/deploy/.env"
 # The house runner and the relay build from the repository root: keep the settings and the keys out of that build context.
 printf 'deploy/.env\ndeploy/keys\ndeploy/keys/**\n' > "$APP/.dockerignore"
@@ -285,6 +305,12 @@ if [ "$HAVE_HOUSE" = 1 ]; then
   wait_healthy house-runner 36
   dc up -d --build --no-deps relay
   wait_healthy relay 36
+  # MediaMTX first (the worker reads from it), recreated so it reads the new mediamtx.yml. Its image has no shell, so no healthcheck:
+  # it must simply be running and not restarting.
+  dc up -d --force-recreate --no-deps mediamtx
+  sleep 3
+  st=$(health mediamtx)
+  [ "$st" = running ] || { dc logs --tail 60 mediamtx; echo "mediamtx is not running ($st)" >&2; LATE_FAIL=1; }
   dc up -d --build --force-recreate --no-deps proof-worker
   wait_healthy proof-worker 36
   dc up -d --build --force-recreate --no-deps keeper settler faucet
@@ -298,7 +324,7 @@ if [ "$HAVE_HOUSE" = 1 ]; then
   done
 else
   log "no service keys: house runner, relay, keeper, settler and proof worker stay off"
-  dc rm -sf house-runner relay keeper settler proof-worker faucet >/dev/null 2>&1 || true
+  dc rm -sf house-runner relay keeper settler proof-worker mediamtx faucet >/dev/null 2>&1 || true
 fi
 
 if [ "$HAVE_AI" = 1 ] && [ "$HAVE_HOUSE" = 1 ]; then

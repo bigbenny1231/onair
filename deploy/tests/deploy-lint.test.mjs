@@ -34,7 +34,7 @@ test("P5-05 the Caddy per-address defaults carry a venue or campus NAT (raised t
 
 test("P5-05 every zone is keyed by the /64-reduced key, never the raw client address", () => {
   const keys = [...caddy.matchAll(/key (\{[^}]+\})/g)].map((m) => m[1]);
-  assert.equal(keys.length, 14); // eleven route families (incl. /studio/ai-status and /api/v1/creator-meta) plus the devnet box's /rpc, /faucet and /faucet/status
+  assert.equal(keys.length, 16); // eleven route families (incl. /studio/ai-status and /api/v1/creator-meta), MediaMTX's /whip and /hls, plus the devnet box's /rpc, /faucet and /faucet/status
   assert.ok(keys.every((k) => k === "{rl_key}"), `zone keys: ${keys.join(",")}`);
   assert.match(caddy, /map \{client_ip\} \{rl_key\} \{/);
 });
@@ -231,6 +231,14 @@ const WEB_ROUTES = [
   ["POST", "/proof/studio/credit", "proof-worker:8791"],
   ["POST", "/api/v1/creator-meta", "indexer:8080"],
   ["OPTIONS", "/api/v1/creator-meta", "indexer:8080"],
+  // MediaMTX: the phone's WHIP publish (offer, ICE PATCH and DELETE on the session resource) and the viewers' HLS
+  ["POST", `/whip/${MINT}/whip`, "mediamtx:8889"],
+  ["OPTIONS", `/whip/${MINT}/whip`, "mediamtx:8889"],
+  ["PATCH", `/whip/${MINT}/whip/3f2a9c1e-0b7d-4e55-9a10-77c2d1e0f4ab`, "mediamtx:8889"],
+  ["DELETE", `/whip/${MINT}/whip/3f2a9c1e-0b7d-4e55-9a10-77c2d1e0f4ab`, "mediamtx:8889"],
+  ["GET", `/hls/${MINT}/index.m3u8`, "mediamtx:8888"],
+  ["GET", `/hls/${MINT}/video1_stream.m3u8`, "mediamtx:8888"],
+  ["GET", `/hls/${MINT}/9b1d_video1_seg12.mp4`, "mediamtx:8888"],
 ];
 test("house-runner: its stop grace period outlasts the runner's drain cap, so a deploy never kills it mid-window (STOP_DRAIN_MS 110 s + 10 s to close), on the box too", () => {
   const box = read("deploy/indexer/compose.box.yml");
@@ -291,6 +299,9 @@ test("routing: internal routes and the agents' other routes are never reachable 
     ["POST", "/api/v1/admin/meta"], ["POST", "/api/v1/feed-values"], ["GET", "/api/v1/vault-state"], ["GET", "/api/v1/events?kind=feed_checks"], ["GET", "/relay/settlers"],
     ["POST", "/events"], ["GET", "/log"], ["GET", "/signers"], ["GET", "/studio/text"], ["POST", `/text/${HASH}`], ["GET", "/text/short"], ["POST", `/studio/screening/${MINT}`],
     ["POST", "/proof/streams"], ["POST", "/proof/calls"], ["POST", "/studio/ai-status"], ["GET", "/studio/ai-status/x"],
+    // MediaMTX's publish check is the proof worker's internal route; MediaMTX's API, other paths and methods stay internal
+    ["POST", "/proof/mediamtx/auth"], ["GET", "/whip/v3/paths/list"], ["GET", `/whip/${MINT}/whip`], ["POST", `/hls/${MINT}/index.m3u8`],
+    ["GET", "/hls/v3/paths/list"], ["GET", "/hls/not-an-address/index.m3u8"], ["GET", `/hls/${MINT}/../../v3/paths/list`], ["POST", "/whip/short/whip"],
   ]) assert.equal(route(method, path).upstream, null, `${method} ${path} must not be proxied`);
 });
 test("routing: every agents / proof studio path the web source calls has a row in the routing table above", () => {
@@ -324,4 +335,38 @@ test("fin-off2: the edge attaches no immutable Cache-Control to /text/<hash> (th
   assert.ok(block, "the @textread handle exists");
   assert.doesNotMatch(block[0], /Cache-Control/i);
   assert.match(read("services/agents/src/server.ts"), /public, max-age=31536000, immutable/);
+});
+
+test("MediaMTX: pinned image, small memory cap, config mounted, publish auth asked of the proof worker, ports opened on the box only", () => {
+  const svc = (text, name) => { const i = text.indexOf(`\n  ${name}:`); const rest = text.slice(i + 1); const k = rest.slice(1).search(/\n  [a-z][\w-]*:/m); return k < 0 ? rest : rest.slice(0, k + 2); };
+  const m = svc(compose, "mediamtx");
+  assert.match(m, /image: bluenviron\/mediamtx:\d+\.\d+\.\d+\n/, "pinned to an exact version");
+  assert.match(m, /mem_limit: 128m/);
+  assert.match(m, /- \.\/mediamtx\.yml:\/mediamtx\.yml:ro/);
+  assert.match(m, /"\$\{MEDIAMTX_RTMP_BIND:-127\.0\.0\.1\}:\$\{MEDIAMTX_RTMP_PORT:-1963\}:1935"/);
+  assert.match(m, /8189:8189\/udp/);
+  assert.match(m, /8189:8189\/tcp/);
+  assert.match(m, /MTX_WEBRTCADDITIONALHOSTS: \$\{MEDIAMTX_PUBLIC_HOST:-\}/);
+  const cfg = read("deploy/mediamtx.yml");
+  assert.match(cfg, /^authMethod: http$/m);
+  assert.match(cfg, /^authHTTPAddress: http:\/\/proof-worker:8791\/mediamtx\/auth$/m);
+  assert.match(cfg, /^hlsVariant: fmp4$/m);
+  assert.match(cfg, /^hlsSegmentDuration: 2s$/m);
+  assert.match(cfg, /^webrtcLocalTCPAddress: :8189$/m);
+  assert.match(cfg, /^rtmpAddress: :1935$/m);
+  assert.match(cfg, /^rtspAddress: :8554$/m);
+  assert.ok(!/all_others/.test(cfg.replace(/#.*$/gm, "")), "only base58 paths exist");
+  const pw = svc(compose, "proof-worker");
+  for (const v of ["PROOF_MEDIAMTX_RTSP", "PROOF_MEDIAMTX_API", "PROOF_PUBLIC_RTMP", "PROOF_PUBLIC_WHIP", "PROOF_PUBLIC_HLS"]) assert.ok(pw.includes(`${v}: \${${v}:-}`), `${v} reaches the proof worker`);
+  const sh = read("deploy/indexer/remote-setup.sh");
+  assert.match(sh, /ufw allow 8189\/udp/);
+  assert.match(sh, /ufw allow 8189\/tcp/);
+  assert.match(sh, /ufw allow 1955:1962\/tcp/);
+  assert.match(sh, /echo "PROOF_MEDIAMTX_RTSP=rtsp:\/\/mediamtx:8554"/);
+  assert.match(sh, /echo "MEDIAMTX_RTMP_PORT=1955"/);
+  // the proof worker's own Studio range moves off 1955 so MediaMTX can publish it
+  assert.match(sh, /echo "PROOF_STUDIO_RTMP_BIND=127\.0\.0\.1"/);
+  assert.match(sh, /echo "PROOF_STUDIO_RTMP_HOST_PORTS=21955-21962"/);
+  const box = read("deploy/indexer/compose.box.yml");
+  assert.match(box, /proof-worker:\n(?:    #.*\n)*    depends_on:\n      mediamtx:/);
 });
