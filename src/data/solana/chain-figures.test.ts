@@ -107,6 +107,8 @@ describe("perp page mark words", () => {
     expect(markFeedLabel({ markEverySecs: 5, lastMarkAt: now - 4 * 60_000 }, now)).toEqual({ live: false, text: "Last mark 4m ago" });
     expect(markFeedLabel({ markEverySecs: 30, lastMarkAt: now - 150_000 }, now)).toEqual({ live: true, text: "Live · 30s marks" }); // within six gaps
     expect(markFeedLabel({ markEverySecs: null, lastMarkAt: now - 2000 }, now)).toEqual({ live: true, text: "Live" });
+    expect(markFeedLabel({ markEverySecs: 900, lastMarkAt: now - 60_000 }, now)).toEqual({ live: true, text: "Live · 15m marks" }); // long gaps read like "ago"
+    expect(markFeedLabel({ markEverySecs: 7200 }, now)).toEqual({ live: true, text: "Live · 2h marks" });
     expect(markFeedLabel({}, now)).toEqual({ live: false, text: "Waiting for marks" });
   });
 

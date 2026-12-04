@@ -27,19 +27,25 @@
  *
  * Refresh. One pass every `everyMs` (60 s): all pools in one getMultipleAccounts per 100. A coin's holders are read again
  * when its pool's sqrt price moved since the last read (a swap: the indexer does not follow the DBC program, so this is how
- * it sees one), when an onair_coins vote / veto event touched it, or when the last read is `holdersMaxAgeS` old. A failing
- * read backs off per mint (doubling from one pass up to 30 min).
+ * it sees one), when an onair_coins vote / veto event touched it, or when the last read is `holdersMaxAgeS` old. RPC load is
+ * bounded: no mint is read twice within `minHoldersGapS` (60 s; a move or event waits for the next pass after that), a pass
+ * reads at most `maxHolderReads` mints (10, the longest unread first), an event wakes the loop no sooner than `minWakeGapMs`
+ * (15 s) after the last pass ended, and a failing read backs off per mint (doubling from one pass up to 30 min). Holders are
+ * only read with the pool and its config in hand (the base vault to leave out, the decimals to scale by).
+ * Vote locks are read from the indexed VoteLock / VetoStake rows: when one of them is newer than the token-account read (a
+ * lock or veto that landed after it), the count could book the same tokens twice, so it is not stored and the coin is read
+ * again once; the second read is stored whatever.
  */
-import { address, getAddressDecoder, getAddressEncoder, isOffCurveAddress } from "@solana/kit";
+import { address, getAddressDecoder, isOffCurveAddress } from "@solana/kit";
 import type { Db, EventRow, Json } from "./db.ts";
 import { DBC_PROGRAM } from "./pool-fees.ts";
 
 export const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 export const TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
-/** SPL token account: mint 0..32, owner 32..64, amount u64 at 64, state u8 at 108; Token-2022 appends the account type (2) at 165. */
+/** SPL token account: mint 0..32, owner 32..64, amount u64 at 64, state u8 at 108 (Token-2022 may append extensions after 165). */
 export const TOKEN_ACCOUNT_LEN = 165;
-const STATE_OFFSET = 108;
-const ACCOUNT_TYPE_ACCOUNT = 2;
+/** What the holder scan fetches of each account: owner, amount and state (bytes 32..109); the mint is the memcmp filter. */
+export const TOKEN_SLICE = { offset: 32, length: 77 } as const;
 
 /** VirtualPool (idls/dbc.json PoolState after the 8 byte discriminator): base_vault, sqrt_price (u128), is_migrated. */
 export const DBC_POOL_BASE_VAULT_OFFSET = 168;
@@ -64,14 +70,14 @@ const u128 = (b: Buffer, o: number) => b.readBigUInt64LE(o) + (b.readBigUInt64LE
 
 export interface TokenAcct { address: string; owner: string; amount: bigint }
 
-/** A token account of `mint` from raw bytes, or null when the bytes are not one (a mint, uninitialized, another mint). */
-export function parseTokenAccount(addr: string, data: Uint8Array, mint: Uint8Array, owner: (b: Uint8Array) => string): TokenAcct | null {
-  if (data.length < TOKEN_ACCOUNT_LEN) return null;
-  if (data.length > TOKEN_ACCOUNT_LEN && data[TOKEN_ACCOUNT_LEN] !== ACCOUNT_TYPE_ACCOUNT) return null;
-  for (let i = 0; i < 32; i++) if (data[i] !== mint[i]) return null;
-  if (data[STATE_OFFSET] === 0) return null;
-  const b = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-  return { address: addr, owner: owner(data.subarray(32, 64)), amount: b.readBigUInt64LE(64) };
+/**
+ * A token account from its TOKEN_SLICE bytes (owner 0..32, amount at 32, state at 76), or null when the slice is short or the
+ * account is uninitialized. The scan's memcmp on the mint at offset 0 already rules out other mints and non-account data.
+ */
+export function parseTokenSlice(addr: string, slice: Uint8Array, owner: (b: Uint8Array) => string): TokenAcct | null {
+  if (slice.length < TOKEN_SLICE.length || slice[TOKEN_SLICE.length - 1] === 0) return null;
+  const b = Buffer.from(slice.buffer, slice.byteOffset, slice.byteLength);
+  return { address: addr, owner: owner(slice.subarray(0, 32)), amount: b.readBigUInt64LE(32) };
 }
 
 /** Whether a token-account owner is a person's wallet: an on-curve key (program addresses are off-curve). */
@@ -165,6 +171,9 @@ export interface CoinStatsOptions {
   everyMs?: number;
   sampleEverySecs?: number;
   holdersMaxAgeS?: number;
+  minHoldersGapS?: number;
+  maxHolderReads?: number;
+  minWakeGapMs?: number;
 }
 
 export class CoinStats {
@@ -175,14 +184,22 @@ export class CoinStats {
   readonly everyMs: number;
   readonly sampleEverySecs: number;
   readonly holdersMaxAgeS: number;
-  /** per mint: the sqrt price at the last holders read, when it was, and the next allowed try after failures */
+  readonly minHoldersGapS: number;
+  readonly maxHolderReads: number;
+  readonly minWakeGapMs: number;
+  /** per mint: the sqrt price at the last stored holders read and when that read was */
   private readonly seen = new Map<string, { sqrt: bigint | null; at: number }>();
+  /** per mint: when its token accounts were last read (stored or not), for the minimum gap */
+  private readonly lastRead = new Map<string, number>();
+  /** coins whose last read was dropped for a newer vote lock (read again once, then stored) */
+  private readonly lockRetry = new Set<string>();
+  /** vote addresses from events whose Vote row is not indexed yet, with the passes they waited */
+  private readonly voteWaits = new Map<string, number>();
   private readonly backoff = new Map<string, { fails: number; until: number }>();
   private readonly lastSample = new Map<string, number>();
   private readonly configs = new Map<string, ConfigRead>();
   private readonly mintProgram = new Map<string, string>();
   private readonly dirty = new Set<string>();
-  private readonly dirtyVotes = new Set<string>();
   private lastPrune = 0;
   private wake: (() => void) | null = null;
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -191,6 +208,7 @@ export class CoinStats {
     this.db = o.db; this.chain = o.chain; this.log = o.log ?? (() => undefined);
     this.now = o.now ?? (() => Math.floor(Date.now() / 1000));
     this.everyMs = o.everyMs ?? 60_000; this.sampleEverySecs = o.sampleEverySecs ?? 300; this.holdersMaxAgeS = o.holdersMaxAgeS ?? 300;
+    this.minHoldersGapS = o.minHoldersGapS ?? 60; this.maxHolderReads = o.maxHolderReads ?? 10; this.minWakeGapMs = o.minWakeGapMs ?? 15_000;
   }
 
   /** An onair_coins event that moves tokens into or out of a vote escrow, or a new coin: read that coin's holders soon. */
@@ -198,7 +216,7 @@ export class CoinStats {
     if (e.program !== "onair_coins" || !VOTE_EVENTS.has(e.name)) return;
     const d = e.data as Json;
     if (typeof d.coin === "string") this.dirty.add(d.coin);
-    else if (typeof d.vote === "string") this.dirtyVotes.add(d.vote);
+    else if (typeof d.vote === "string") { if (!this.voteWaits.has(d.vote)) this.voteWaits.set(d.vote, 0); }
     else return;
     if (!this.wakeTimer) this.wakeTimer = setTimeout(() => { this.wakeTimer = null; this.wake?.(); }, 3000);
   }
@@ -220,12 +238,12 @@ export class CoinStats {
   }
 
   /** Tokens held for wallets in this coin's vote escrows (VoteLock per voter, VetoStake per vetoer). */
-  private async locks(coin: string): Promise<{ wallet: string; amount: bigint }[]> {
+  private async locks(coin: string): Promise<{ wallet: string; amount: bigint; slot: number }[]> {
     const big = (v: unknown) => { try { return BigInt(String(v ?? "0")); } catch { return 0n; } };
-    const out: { wallet: string; amount: bigint }[] = [];
-    for (const l of await this.db.accountsByName("VoteLock", "AND data->>'coin' = $2", [coin])) out.push({ wallet: String(l.data.voter), amount: big(l.data.amount) });
+    const out: { wallet: string; amount: bigint; slot: number }[] = [];
+    for (const l of await this.db.accountsByName("VoteLock", "AND data->>'coin' = $2", [coin])) out.push({ wallet: String(l.data.voter), amount: big(l.data.amount), slot: Number(l.slot) || 0 });
     const votes = (await this.db.accountsByName("Vote", "AND data->>'coin' = $2", [coin])).map((v) => v.address);
-    if (votes.length) for (const v of await this.db.accountsByName("VetoStake", "AND data->>'vote' = ANY($2)", [votes])) out.push({ wallet: String(v.data.vetoer), amount: big(v.data.amount) });
+    if (votes.length) for (const v of await this.db.accountsByName("VetoStake", "AND data->>'vote' = ANY($2)", [votes])) out.push({ wallet: String(v.data.vetoer), amount: big(v.data.amount), slot: Number(v.slot) || 0 });
     return out;
   }
 
@@ -239,10 +257,16 @@ export class CoinStats {
     return a.owner;
   }
 
-  /** Reads one coin's holders now and stores them. */
-  async refreshHolders(c: CoinRef, exclude: string[], decimals: number): Promise<HolderFigures> {
+  /**
+   * Reads one coin's holders now and stores them; null (nothing stored) when a vote lock row is newer than the token-account
+   * read and this coin has not been read again for that yet.
+   */
+  async refreshHolders(c: CoinRef, exclude: string[], decimals: number): Promise<HolderFigures | null> {
     const { slot, accounts } = await this.chain.tokenAccounts(c.mint, await this.program(c.mint));
-    const fig = countHolders(accounts, { exclude: [...exclude, ...(c.dammVault ? [c.dammVault] : [])], locks: await this.locks(c.coin), decimals });
+    const locks = await this.locks(c.coin);
+    if (locks.some((l) => l.slot > slot) && !this.lockRetry.has(c.coin)) { this.lockRetry.add(c.coin); return null; }
+    this.lockRetry.delete(c.coin);
+    const fig = countHolders(accounts, { exclude: [...exclude, ...(c.dammVault ? [c.dammVault] : [])], locks, decimals });
     const at = this.now();
     await this.db.q(
       `INSERT INTO coin_stats (mint, holders, top, holders_at, holders_slot) VALUES ($1,$2,$3,$4,$5)
@@ -257,9 +281,12 @@ export class CoinStats {
     const now = this.now();
     const coins = await this.coins();
     if (!coins.length) return;
-    if (this.dirtyVotes.size) {
-      for (const v of [...this.dirtyVotes]) { const a = await this.db.account(v); if (a && typeof a.data.coin === "string") this.dirty.add(a.data.coin); }
-      this.dirtyVotes.clear();
+    // Votes named by events: their coin once the Vote row is indexed; an unresolved one waits (up to 30 passes) instead of being dropped.
+    for (const [v, waited] of [...this.voteWaits]) {
+      const a = await this.db.account(v);
+      if (a && typeof a.data.coin === "string") { this.dirty.add(a.data.coin); this.voteWaits.delete(v); }
+      else if (waited >= 30) this.voteWaits.delete(v);
+      else this.voteWaits.set(v, waited + 1);
     }
     let pools = new Map<string, RawAccount>();
     if (!this.backedOff("pools", now)) {
@@ -278,6 +305,7 @@ export class CoinStats {
         this.backoff.delete("configs");
       } catch (e) { this.failed("configs", now, e); }
     }
+    const due: { c: CoinRef; p: PoolRead; cfg: ConfigRead; last: number }[] = [];
     for (const c of coins) {
       const p = reads.get(c.coin);
       const cfg = p ? this.configs.get(p.config) : undefined;
@@ -296,17 +324,25 @@ export class CoinStats {
           this.lastSample.set(c.mint, now);
         }
       }
-      // Holders: after a swap (the pool's sqrt price moved), a vote / veto event, or when the last read is old.
+      // Holders: after a swap (the pool's sqrt price moved), a vote / veto event, or when the last read is old; only with the pool and
+      // its config read (no guessed decimals, the vault known), never twice within minHoldersGapS, and not while backing off.
+      if (!p || !cfg) continue;
       const s = this.seen.get(c.mint);
-      const moved = !!p && (!s || s.sqrt !== p.sqrtPrice);
-      const due = moved || this.dirty.has(c.coin) || !s || now - s.at >= this.holdersMaxAgeS;
-      if (!due || this.backedOff(c.mint, now)) continue;
+      const wanted = !s || s.sqrt !== p.sqrtPrice || this.dirty.has(c.coin) || this.lockRetry.has(c.coin) || now - s.at >= this.holdersMaxAgeS;
+      const last = this.lastRead.get(c.mint);
+      if (!wanted || this.backedOff(c.mint, now) || (last !== undefined && now - last < this.minHoldersGapS)) continue;
+      due.push({ c, p, cfg, last: last ?? -1 });
+    }
+    // At most maxHolderReads per pass, the longest unread first (never read before them all); the rest wait for the next pass.
+    due.sort((a, b) => a.last - b.last);
+    for (const { c, p, cfg } of due.slice(0, this.maxHolderReads)) {
+      this.lastRead.set(c.mint, now);
+      const wasDirty = this.dirty.delete(c.coin); // an event during the read marks it again
       try {
-        await this.refreshHolders(c, p ? [p.baseVault] : [], cfg?.decimals ?? 6);
-        this.seen.set(c.mint, { sqrt: p?.sqrtPrice ?? s?.sqrt ?? null, at: now });
-        this.dirty.delete(c.coin);
+        const fig = await this.refreshHolders(c, [p.baseVault], cfg.decimals);
+        if (fig) this.seen.set(c.mint, { sqrt: p.sqrtPrice, at: now });
         this.backoff.delete(c.mint);
-      } catch (e) { this.failed(c.mint, now, e); }
+      } catch (e) { if (wasDirty) this.dirty.add(c.coin); this.failed(c.mint, now, e); }
     }
     if (now - this.lastPrune >= 3600) { this.lastPrune = now; await this.db.q("DELETE FROM coin_prices WHERE at < $1", [now - 8 * DAY_S]); }
   }
@@ -322,10 +358,16 @@ export class CoinStats {
   async run(signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
       try { await this.tick(); } catch (e) { this.log("coin stats pass failed", { error: String((e as Error)?.message ?? e).slice(0, 300) }); }
+      const ended = Date.now();
       await new Promise<void>((r) => {
-        const t = setTimeout(done, this.everyMs);
+        let t = setTimeout(done, this.everyMs);
         function done() { clearTimeout(t); signal.removeEventListener("abort", done); r(); }
-        this.wake = done;
+        // An event wakes the loop early, but never sooner than minWakeGapMs after the last pass ended.
+        this.wake = () => {
+          const left = this.minWakeGapMs - (Date.now() - ended);
+          if (left <= 0) done();
+          else { clearTimeout(t); t = setTimeout(done, Math.min(left, Math.max(0, this.everyMs - (Date.now() - ended)))); }
+        };
         signal.addEventListener("abort", done, { once: true });
       });
       this.wake = null;
@@ -359,18 +401,14 @@ export function rpcCoinChain(rpc: RpcLike, commitment: "confirmed" | "finalized"
     async tokenAccounts(mint, tokenProgram) {
       const filters: unknown[] = [{ memcmp: { offset: 0n, bytes: mint, encoding: "base58" } }];
       if (tokenProgram === TOKEN_PROGRAM_ID) filters.unshift({ dataSize: BigInt(TOKEN_ACCOUNT_LEN) });
-      const res = (await rpc.getProgramAccounts(address(tokenProgram), { encoding: "base64", commitment, withContext: true, filters }).send()) as
+      const res = (await rpc.getProgramAccounts(address(tokenProgram), { encoding: "base64", commitment, withContext: true, dataSlice: TOKEN_SLICE, filters }).send()) as
         { context: { slot: bigint | number }; value: { pubkey: string; account: { data: [string, string] } }[] };
-      const mintBytes = Uint8Array.from(getAddressEncoderBytes(mint));
       const accounts: TokenAcct[] = [];
       for (const r of res.value) {
-        const t = parseTokenAccount(String(r.pubkey), Uint8Array.from(Buffer.from(r.account.data[0], "base64")), mintBytes, addrOf);
+        const t = parseTokenSlice(String(r.pubkey), Uint8Array.from(Buffer.from(r.account.data[0], "base64")), addrOf);
         if (t) accounts.push(t);
       }
       return { slot: Number(res.context.slot), accounts };
     },
   };
 }
-
-const addrEnc = getAddressEncoder();
-export const getAddressEncoderBytes = (a: string): Uint8Array => Uint8Array.from(addrEnc.encode(address(a)));
