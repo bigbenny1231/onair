@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { services as mock } from "../mock";
 import type { Mode } from "../types";
-import { catalogVersion } from "../dynamic";
+import { catalogMemo, catalogVersion } from "../dynamic";
 import { Indexer, type Catalog } from "./indexer";
 import type { ChainPort, CoinCurveView } from "./port";
 import { createSolanaServices } from "./services";
@@ -72,5 +72,16 @@ describe("a coin launched after the page loaded", () => {
     pool = { quoteReserve: 0n, curve };
     await vi.advanceTimersByTimeAsync(4_100);
     expect(api.coins.quote("ZED", 1).tokens).toBeGreaterThan(0);
+  });
+  it("the buy box's quote follows the pool in, with the same amount and no remount", async () => {
+    let cat = empty();
+    const api = build({ first: empty(), next: () => cat, pool: () => ({ quoteReserve: 0n, curve }) });
+    const quoteOf = catalogMemo((s: string, x: number) => api.coins.quote(s, x)); // what CoinBuy keeps across renders
+    await settle();
+    expect(quoteOf("ZED", 5).tokens).toBe(0);
+    cat = withCoin();
+    await api.streams.refreshCatalog!();
+    await settle();
+    expect(quoteOf("ZED", 5).tokens).toBeGreaterThan(0); // a memo keyed on (sym, amount) alone kept the 0 and the buy disabled
   });
 });

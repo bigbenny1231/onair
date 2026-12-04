@@ -50,6 +50,18 @@ let version = 0;
 const subs = new Set<() => void>();
 export const catalogVersion = () => version;
 export const bumpCatalog = () => { version++; subs.forEach((f) => f()); };
+/**
+ * A cached read that is worked out again when its arguments change or the catalog moved (a coin's pool or mint arrived). A view that
+ * memoised only on its arguments kept the first answer: a coin opened before its pool was read quoted "+0" and its buy stayed disabled.
+ */
+export function catalogMemo<A extends unknown[], R>(fn: (...a: A) => R): (...a: A) => R {
+  let last: { key: string; at: number; out: R } | undefined;
+  return (...a: A) => {
+    const key = JSON.stringify(a), at = version;
+    if (!last || last.key !== key || last.at !== at) last = { key, at, out: fn(...a) };
+    return last.out;
+  };
+}
 /** Re-renders a component whenever the listed streams / creators / coins changed (a creator went live, a coin appeared, a channel paused). */
 export function useCatalogVersion(): number {
   return useSyncExternalStore((cb) => { subs.add(cb); return () => { subs.delete(cb); }; }, catalogVersion, catalogVersion);

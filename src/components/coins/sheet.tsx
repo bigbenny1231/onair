@@ -1,9 +1,9 @@
 /** Show Coin buy flow + sheet. Lives in the lazily-loaded overlay chunk (and the coin page). */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, coinPx, coinPxFmt, coins, compact, fmt, money, pxPer1K, realModeLine, useWallet } from "@/data";
+import { api, catalogMemo, coinPx, coinPxFmt, coins, compact, fmt, money, pxPer1K, realModeLine, useWallet } from "@/data";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
@@ -31,7 +31,9 @@ export function CoinBuy({ sym, focus, onBought, className }: { sym: string; focu
   const amt = pick === "custom" ? custom : (targets.find((t) => t.i === pick)?.cost ?? 0);
   const roundAmt = amt;
   const sol = mode === "play" ? roundAmt / 100 : roundAmt;
-  const q = useMemo(() => api.coins.quote(c.sym, sol), [c.sym, sol]);
+  // Worked out again when the coin's pool arrives (useShowCoin re-renders on that), not only when the amount changes.
+  const [quoteOf] = useState(() => catalogMemo((s: string, x: number) => api.coins.quote(s, x)));
+  const q = quoteOf(c.sym, sol);
   const after = held + q.tokens; const lvlAfter = levelOf(c, after);
   const newly = c.perks.filter((_, i) => i > lvl.idx && i <= lvlAfter.idx);
   const short = w.balance[mode] < roundAmt;
@@ -87,7 +89,8 @@ export function CoinSell({ sym, className }: { sym: string; className?: string }
   const [share, setShare] = useState(50);
   const [st, setSt] = useState<"idle" | "pending" | "done">("idle");
   const tokens = Math.floor((held * share) / 100);
-  const q = useMemo(() => api.coins.sellQuote(c.sym, tokens), [c.sym, tokens]);
+  const [quoteOf] = useState(() => catalogMemo((s: string, n: number) => api.coins.sellQuote(s, n)));
+  const q = quoteOf(c.sym, tokens);
   const out = mode === "play" ? q.sol * 100 : q.sol;
   const lvlAfter = levelOf(c, held - tokens);
   const lost = c.perks.filter((_, i) => i <= lvl.idx && i > lvlAfter.idx);

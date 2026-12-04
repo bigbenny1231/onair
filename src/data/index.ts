@@ -20,7 +20,7 @@ import { creators as fxCreators, streams as fxStreams } from "./fixtures";
 import { loadOnAir, onAirStreams } from "./onAir";
 import { applyGates, bumpCatalog, dropSampleCoins, dropSampleStreamCoins, mergeIndexed } from "./dynamic";
 import { coins as fxCoins } from "./fixtures";
-export { useCatalogVersion } from "./dynamic";
+export { catalogMemo, useCatalogVersion } from "./dynamic";
 // What the lists show (Home, Live, search). Solana mode lists only the streams the indexer's catalog names (see onAir.ts) and their
 // creators, plus the streams and Show Coins that exist only on the indexer (dynamic.ts, refreshed about every 10 s so a creator's stream and coin
 // appear for everyone); `streams` and `creators` stay the full fixtures for lookups by id. Mock mode: the fixtures as they are.
