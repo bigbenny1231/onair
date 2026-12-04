@@ -93,6 +93,15 @@ export const POKE_BLOCKHASH_MS = 20_000;
 export const POKE_BLOCKHASH_MAX_MS = 50_000;
 /** Poke loop: each poke is sent once more, through the main RPC, this long after the first send (ms): a dropped send costs a sample. */
 export const POKE_RESEND_MS = 1_000;
+/** Poke loop: a send or a background read that has not answered in this long is given up (the HTTP transport has no timeout of its own). */
+export const POKE_RPC_TIMEOUT_MS = 5_000;
+export const PERP_LIST_TIMEOUT_MS = 20_000;
+/** Rejects once `ms` pass without an answer (the request itself is left to finish or fail on its own). */
+const within = <T,>(p: Promise<T>, ms: number, what: string): Promise<T> => new Promise<T>((ok, no) => {
+  const t = setTimeout(() => no(new Error(`${what}: no answer in ${ms} ms`)), ms);
+  (t as { unref?: () => void }).unref?.();
+  p.then((v) => { clearTimeout(t); ok(v); }, (e: unknown) => { clearTimeout(t); no(e); });
+});
 /** Poke loop: compute limit of a poke_mark (plus a counter under 1000, see firePoke), and how often the RPC node itself may re-send it. */
 const POKE_COMPUTE_UNITS = 60_000; // a poke_mark uses about 14k (devnet, full ring)
 const POKE_MAX_RETRIES = 2n;
@@ -1153,8 +1162,12 @@ export class Keeper {
   private perpListRead: Promise<void> | null = null;
   private perpListTriedAt = 0;
   private async readPerpList(wall: number): Promise<void> {
-    const rows = (await this.client.accounts<PerpMarketAccount>("onair_perps", "PerpMarket")).filter((r) => r.data.settle_kind === 0);
-    this.perpList = { at: wall, rows, pm: await this.pmMarkets(rows.map((r) => r.data.pm_market)) };
+    const read = async () => {
+      const rows = (await this.client.accounts<PerpMarketAccount>("onair_perps", "PerpMarket")).filter((r) => r.data.settle_kind === 0);
+      return { rows, pm: await this.pmMarkets(rows.map((r) => r.data.pm_market)) };
+    };
+    const { rows, pm } = await within(read(), PERP_LIST_TIMEOUT_MS, "perp list read");
+    this.perpList = { at: wall, rows, pm };
   }
   /** Wall-clock ms of the last poke sent per perp (sent, not necessarily landed). */
   private readonly pokeSentAt = new Map<string, number>();
@@ -1199,7 +1212,7 @@ export class Keeper {
     } else if (wall - this.skew.at >= POKE_SKEW_MS && !this.skewRead) {
       const skew = this.skew;
       skew.at = wall; // read again in POKE_SKEW_MS whatever this read does
-      this.skewRead = this.clock()
+      this.skewRead = within(this.clock(), PERP_LIST_TIMEOUT_MS, "clock read")
         .then((t) => { this.skew = { secs: t - wall / 1000, at: wall }; })
         .catch((e) => this.log("keeper poke clock read failed; keeping the last skew", { error: String(e) }))
         .finally(() => { this.skewRead = null; });
@@ -1219,9 +1232,11 @@ export class Keeper {
    */
   private async firePoke(market: string, pmMarket: string): Promise<KeeperAction> {
     const action = "poke_mark";
+    let usedHash: string | undefined;
     try {
       const ix = await this.ixs.pokeMark(market, pmMarket);
       const bh = await this.pokeBlockhash();
+      usedHash = bh.blockhash;
       this.pokeSeq = (this.pokeSeq + 1) % 1000;
       const cu: Instruction = { programAddress: COMPUTE_BUDGET_PROGRAM, accounts: [], data: Uint8Array.from([2, ...u32le(POKE_COMPUTE_UNITS + this.pokeSeq)]) } as Instruction;
       const msg = pipe(
@@ -1234,24 +1249,29 @@ export class Keeper {
       const signature = getSignatureFromTransaction(tx);
       const wire = getBase64EncodedWireTransaction(tx);
       const opts = { encoding: "base64", skipPreflight: true, maxRetries: POKE_MAX_RETRIES } as const;
-      const extra = this.pokeRpcs.map((r) => r.sendTransaction(wire, opts).send().then(() => true, (e: unknown) => {
+      const sendVia = (r: Pick<OnairClient["rpc"], "sendTransaction">, what: string) => within(r.sendTransaction(wire, opts).send(), POKE_RPC_TIMEOUT_MS, what);
+      // Every send is bounded (POKE_RPC_TIMEOUT_MS): a stalled connection must not hold the pass, or runPokes stops starting new ones.
+      // The poke RPCs' sends are not waited for unless the main RPC refuses; a refusal there is logged without its URL.
+      const extra = this.pokeRpcs.map((r) => sendVia(r, "poke RPC send").then(() => true, (e: unknown) => {
         this.log("keeper poke not taken by a poke RPC", { target: market, error: redactUrls((e as Error)?.message ?? String(e)) });
         return false;
       }));
-      const main = this.client.rpc.sendTransaction(wire, opts).send();
-      const [mainOk, ...extraOk] = await Promise.allSettled([main, ...extra]);
-      const taken = mainOk!.status === "fulfilled" || extraOk.some((r) => r.status === "fulfilled" && r.value);
-      // The same transaction once more, a second later, through the client's RPC (a send it dropped or refused under load is the usual
-      // reason a poke does not land). Not awaited; errors are ignored (the next poke follows anyway).
-      const resend = setTimeout(() => { this.client.rpc.sendTransaction(wire, opts).send().catch(() => undefined); }, POKE_RESEND_MS);
+      // The same transaction once more, a second later (a send dropped under load is the usual reason a poke does not land), through the
+      // first poke RPC when there is one (the public RPC is the busy one), else the main RPC. Not awaited; errors are ignored.
+      const again = this.pokeRpcs[0] ?? this.client.rpc;
+      const resend = setTimeout(() => { sendVia(again, "poke resend").catch(() => undefined); }, POKE_RESEND_MS);
       (resend as { unref?: () => void }).unref?.();
-      if (!taken) throw (mainOk as PromiseRejectedResult).reason;
+      try {
+        await sendVia(this.client.rpc, "poke send");
+      } catch (e) {
+        if (!(await Promise.all(extra)).some(Boolean)) throw e;
+      }
       this.log("keeper action", { action, target: market, signature });
       return { action, target: market, ok: true, signature };
     } catch (e) {
       // An expired or unknown blockhash: the next poke reads a fresh one. Anything else (a 429 storm) keeps the cached one, so a
       // rate-limited RPC is not also asked for a blockhash per poke.
-      if (blockhashError(e)) this.pokeHash = null;
+      if (blockhashError(e) && this.pokeHash?.value.blockhash === usedHash) this.pokeHash = null; // not a newer one read meanwhile
       this.log("keeper action refused", { action, target: market, error: (e as Error).message });
       return { action, target: market, ok: false, error: (e as Error).message };
     }
@@ -1267,7 +1287,7 @@ export class Keeper {
     const have = this.pokeHash;
     if (have && wall - have.at < POKE_BLOCKHASH_MS) return have.value;
     if (!this.pokeHashRead) {
-      const read = this.client.rpc.getLatestBlockhash({ commitment: this.client.commitment }).send().then((r) => {
+      const read = within(this.client.rpc.getLatestBlockhash({ commitment: this.client.commitment }).send(), POKE_RPC_TIMEOUT_MS, "blockhash read").then((r) => {
         this.pokeHash = { at: Date.now(), value: r.value };
         return r.value;
       });

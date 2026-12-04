@@ -623,7 +623,7 @@ describe("perp mark pokes on a slow chain", () => {
       expect([st.sends.length, st.blockhashes]).toEqual([27, reads]); // the fresh one is cached again
     } finally { Date.now = realNow; }
   });
-  it("sends each poke through the poke RPC too and once more through the main RPC a second later; one taker is enough; no URL in the log", async () => {
+  it("sends each poke through the poke RPC too and once more through it a second later; one taker is enough; no URL in the log", async () => {
     const { c, keeper, st } = await pokeWorld();
     c.lists.PerpMarket = [perp(PerpA)];
     const extra: string[] = [];
@@ -634,8 +634,8 @@ describe("perp mark pokes on a slow chain", () => {
     expect([st.sends.length, extra.length]).toEqual([1, 1]);
     expect(extra[0]).toBe(st.sends[0]!.wire);
     await new Promise((r) => setTimeout(r, 1_100));
-    expect(st.sends).toHaveLength(2);
-    expect(st.sends[1]!.wire).toBe(st.sends[0]!.wire); // the same signed transaction: lands once, one fee
+    expect([st.sends.length, extra.length]).toEqual([1, 2]); // the resend goes through the poke RPC, not the busy public one
+    expect(extra[1]).toBe(st.sends[0]!.wire); // the same signed transaction: lands once, one fee
     // the main RPC refuses (429), the poke RPC takes it: sent
     (c as any).rpc.sendTransaction = () => ({ send: async () => { throw new Error("HTTP error (429): Too Many Requests"); } });
     (keeper as any).pokeSentAt.clear();
@@ -647,6 +647,24 @@ describe("perp mark pokes on a slow chain", () => {
     expect(logs.join("\n")).not.toContain("SECRET123");
     expect(logs.join("\n")).toContain("https://devnet.private-rpc.example/…");
   });
+  it("a stalled poke RPC does not hold the pass; a stalled main RPC holds it at most 5 s, and the poke RPC's answer counts", async () => {
+    const { c, keeper, st } = await pokeWorld();
+    c.lists.PerpMarket = [perp(PerpA)];
+    let extraOk = 0;
+    const hang = { send: () => new Promise(() => undefined) };
+    (keeper as any).pokeRpcs = [{ sendTransaction: () => hang }];
+    let t0 = Date.now();
+    expect((await keeper.pokeMarks(NOW)).map((a) => a.ok)).toEqual([true]);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(st.sends).toHaveLength(1);
+    (keeper as any).pokeRpcs = [{ sendTransaction: () => ({ send: async () => { extraOk++; return "sig"; } }) }];
+    (c as any).rpc.sendTransaction = () => hang;
+    (keeper as any).pokeSentAt.clear();
+    t0 = Date.now();
+    expect((await keeper.pokeMarks(NOW)).map((a) => a.ok)).toEqual([true]);
+    expect(Date.now() - t0).toBeLessThan(6_500);
+    expect(extraOk).toBe(2); // the send and, while the main RPC hung, the resend a second later
+  }, 15_000);
   it("starts passes on the clock even when one is slow", async () => {
     let started = 0;
     const k = { pokeMarks: async () => { started++; await new Promise((r) => setTimeout(r, 300)); return []; } } as unknown as Keeper;

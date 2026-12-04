@@ -350,9 +350,13 @@ export class Ingestor extends EventEmitter<IngestEvents> {
       if (!fresh) return;
       this.stored++;
       for (const e of d.events) this.emit("event", { ...e, signature, slot: d.slot, block_time: d.blockTime, status: "confirmed" });
-    })().finally(() => this.inflight.delete(signature));
+    })().then(
+      () => { this.inflight.delete(signature); },
+      // Not stored from the logs (a database error, no event decoded): fetched as usual (ingest queues a retry if that fails too).
+      () => { this.inflight.delete(signature); return this.ingest(signature); },
+    );
     this.inflight.set(signature, p);
-    return p.catch(() => this.ingest(signature));
+    return p;
   }
 
   private async ingestNow(signature: string): Promise<void> {
