@@ -346,7 +346,7 @@ test("MediaMTX: pinned image, small memory cap, config mounted, publish auth ask
   assert.match(m, /"\$\{MEDIAMTX_RTMP_BIND:-127\.0\.0\.1\}:\$\{MEDIAMTX_RTMP_PORT:-1963\}:1935"/);
   assert.match(m, /8189:8189\/udp/);
   assert.match(m, /8189:8189\/tcp/);
-  assert.match(m, /MTX_WEBRTCADDITIONALHOSTS: \$\{MEDIAMTX_PUBLIC_HOST:-\}/);
+  assert.match(m, /MTX_WEBRTCADDITIONALHOSTS: \$\{MEDIAMTX_PUBLIC_HOST:-127\.0\.0\.1\}/);
   const cfg = read("deploy/mediamtx.yml");
   assert.match(cfg, /^authMethod: http$/m);
   assert.match(cfg, /^authHTTPAddress: http:\/\/proof-worker:8791\/mediamtx\/auth$/m);

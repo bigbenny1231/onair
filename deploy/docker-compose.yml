@@ -587,7 +587,7 @@ services:
     restart: unless-stopped
     environment:
       # MediaMTX reads MTX_<KEY> as an override of mediamtx.yml (a list is comma-separated).
-      MTX_WEBRTCADDITIONALHOSTS: ${MEDIAMTX_PUBLIC_HOST:-}
+      MTX_WEBRTCADDITIONALHOSTS: ${MEDIAMTX_PUBLIC_HOST:-127.0.0.1}
     volumes:
       - ./mediamtx.yml:/mediamtx.yml:ro
     ports:
