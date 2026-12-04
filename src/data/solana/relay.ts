@@ -97,10 +97,34 @@ export class HouseFeed {
   trust(channel: string): string | undefined { return this.trusts.get(channel); }
   hello?: { drandChain?: { hash: string; publicKey: string; genesis: number; period: number }; feedKey?: string; [k: string]: unknown };
 
+  /** Channels a page has on screen now (tick or coach subscribers), counted. Only these are asked of the relay, so the house runner sees
+   * a viewer only on the rooms people actually watch, and pauses the rest (the relay subscribes a new socket to every channel until told). */
+  private watched = new Map<Channel, number>();
+  private startedAt = -Infinity;
+
   constructor(readonly url: string, private readonly Impl: WS = WebSocket, private readonly now: () => number = Date.now) {}
 
-  /** Live = a message arrived in the last 4 s (the feed batches every 100 ms). */
-  live(): boolean { return this.now() - this.lastMsg < 4000; }
+  /** Live = a message arrived in the last 4 s (the feed batches every 100 ms). For the first 6 s after the socket opens and before
+   * the first message, the feed counts as live too, so a room does not flash "offline" while it connects. */
+  live(): boolean { const t = this.now(); return t - this.lastMsg < 4000 || (this.lastMsg === -Infinity && t - this.startedAt < 6000); }
+
+  /** The channels the relay is asked for (exported for tests). */
+  wanted(): Channel[] { return [...this.watched.keys()]; }
+  private sendSub() { const ws = this.ws; if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "sub", channels: this.wanted() })); }
+  private watch(ch: Channel, off: Unsub): Unsub {
+    const was = this.watched.has(ch);
+    this.watched.set(ch, (this.watched.get(ch) ?? 0) + 1);
+    if (!was) this.sendSub();
+    let done = false;
+    return () => {
+      off();
+      if (done) return;
+      done = true;
+      const n = (this.watched.get(ch) ?? 1) - 1;
+      if (n > 0) this.watched.set(ch, n);
+      else { this.watched.delete(ch); this.sendSub(); }
+    };
+  }
 
   private em<T>(m: Map<Channel, Emitter<T>>, ch: Channel): Emitter<T> {
     let e = m.get(ch); if (!e) m.set(ch, (e = new Emitter<T>())); return e;
@@ -109,6 +133,7 @@ export class HouseFeed {
   private start() {
     if (this.started || !this.url) return;
     this.started = true;
+    this.startedAt = this.now();
     this.connect();
     this.showTimer = setInterval(() => { if (this.live()) this.emitShow(); }, 500);
   }
@@ -117,7 +142,7 @@ export class HouseFeed {
     let ws: WebSocket;
     try { ws = new this.Impl(`${this.url.replace(/^http/, "ws").replace(/\/$/, "")}/house`); } catch { return this.retry(); }
     this.ws = ws;
-    ws.onopen = () => { this.backoff = 500; };
+    ws.onopen = () => { this.backoff = 500; this.sendSub(); };
     ws.onmessage = (m) => this.onMessage(String(m.data));
     ws.onclose = () => { if (this.ws === ws) this.retry(); };
     ws.onerror = () => ws.close();
@@ -205,9 +230,9 @@ export class HouseFeed {
   private emitChess() { this.em(this.ticks, "engine-room").emit({ ...this.chess, t: this.now(), board: this.chess.board.slice() }); }
   private emitShow() { if (this.show.prompt) this.em(this.ticks, "hilo").emit({ ...this.show, t: this.now() }); }
 
-  subscribeTicks(ch: Channel, cb: (t: BotballTick | ChessTick | ShowTick) => void): Unsub { this.start(); return this.em(this.ticks, ch).on(cb); }
+  subscribeTicks(ch: Channel, cb: (t: BotballTick | ChessTick | ShowTick) => void): Unsub { this.start(); return this.watch(ch, this.em(this.ticks, ch).on(cb)); }
   coaches(ch: Channel): CoachCard[] { this.start(); return this.cards.get(ch) ?? []; }
-  subscribeCoaches(ch: Channel, cb: (c: CoachCard[]) => void): Unsub { this.start(); return this.em(this.coachEm, ch).on(cb); }
+  subscribeCoaches(ch: Channel, cb: (c: CoachCard[]) => void): Unsub { this.start(); return this.watch(ch, this.em(this.coachEm, ch).on(cb)); }
   stop() { this.started = false; clearInterval(this.showTimer); const ws = this.ws; this.ws = undefined; ws?.close(); }
 }
 

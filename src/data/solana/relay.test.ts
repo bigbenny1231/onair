@@ -11,6 +11,51 @@ import { botballTick, ChatClient, chatAuthMessage, coachCards, fenBoard, HouseFe
 
 const flush = () => new Promise((r) => setTimeout(r, 20));
 
+describe("house feed: only rooms on screen count as watched", () => {
+  class FakeWs {
+    static last: FakeWs | undefined;
+    readyState = 0; sent: string[] = [];
+    onopen?: () => void; onmessage?: (m: { data: string }) => void; onclose?: () => void; onerror?: () => void;
+    constructor(readonly url: string) { FakeWs.last = this; }
+    send(s: string) { this.sent.push(s); }
+    close() { this.readyState = 3; }
+    openNow() { this.readyState = 1; this.onopen?.(); }
+  }
+  const subs = (ws: FakeWs) => ws.sent.map((s) => JSON.parse(s) as { type: string; channels: string[] }).filter((m) => m.type === "sub").map((m) => m.channels);
+
+  it("asks the relay for the watched channels on open and as rooms come and go, and for none once every room is left", () => {
+    let t = 0;
+    const feed = new HouseFeed("https://relay.test", FakeWs as unknown as typeof WebSocket, () => t);
+    const offTick = feed.subscribeTicks("botball", () => undefined);
+    const offCoach = feed.subscribeCoaches("botball", () => undefined);
+    const ws = FakeWs.last!;
+    expect(ws.url).toBe("wss://relay.test/house");
+    ws.openNow();
+    expect(subs(ws)).toEqual([["botball"]]);
+    const offChess = feed.subscribeTicks("engine-room", () => undefined);
+    expect(subs(ws).at(-1)).toEqual(["botball", "engine-room"]);
+    offTick();
+    expect(subs(ws).length).toBe(2); // botball still has its coach subscriber
+    offCoach(); offCoach(); // a second call changes nothing
+    expect(subs(ws).at(-1)).toEqual(["engine-room"]);
+    offChess();
+    expect(subs(ws).at(-1)).toEqual([]);
+    expect(feed.wanted()).toEqual([]);
+  });
+
+  it("counts as live for 6 s while connecting, then offline until a message arrives", () => {
+    let t = 1000;
+    const feed = new HouseFeed("https://relay.test", FakeWs as unknown as typeof WebSocket, () => t);
+    feed.subscribeTicks("hilo", () => undefined);
+    expect(feed.live()).toBe(true);
+    t += 5_900; expect(feed.live()).toBe(true);
+    t += 200; expect(feed.live()).toBe(false);
+    feed.onMessage(JSON.stringify({ type: "batch", events: [] }));
+    expect(feed.live()).toBe(true);
+    t += 4_100; expect(feed.live()).toBe(false);
+  });
+});
+
 describe("house feed mapping", () => {
   it("maps Botball frames from arena metres to the pitch (red attacks +x, y flipped)", () => {
     const t = botballTick({ tick: 9, ball: { x: 20, y: 12, a: 0 }, cars: [{ x: -20, y: -12, a: 1 }, { x: 0, y: 0, a: 0 }, { x: 10, y: 6, a: -1 }, { x: 0, y: 0, a: 0 }], score: [2, 1] });
