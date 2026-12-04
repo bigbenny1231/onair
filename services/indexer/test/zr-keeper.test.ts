@@ -622,3 +622,22 @@ describe("refused actions back off (not re-sent every pass forever)", () => {
     expect(reads).toBe(2);
   });
 });
+
+describe("KEEPER_CLOSE_SCAN reaches the keeper", () => {
+  it("main.ts reads it, the compose file passes it, the devnet box sets 40", async () => {
+    const { readFileSync } = await import("node:fs");
+    const root = new URL("../../../", import.meta.url);
+    const read = (p: string) => readFileSync(new URL(p, root), "utf8");
+    expect(read("services/indexer/src/keeper/main.ts")).toMatch(/closeScan: num\(env\.KEEPER_CLOSE_SCAN, 200\)/);
+    expect(read("deploy/docker-compose.yml")).toMatch(/KEEPER_CLOSE_SCAN: \$\{KEEPER_CLOSE_SCAN:-200\}/);
+    expect(read("deploy/indexer/remote-setup.sh")).toMatch(/echo "KEEPER_CLOSE_SCAN=\$\{KEEPER_CLOSE_SCAN:-40\}"/);
+  });
+  it("closeScan bounds the calls read per closeouts pass", async () => {
+    const { c, stream } = await world();
+    const k = new Keeper({ client: c, signer: await generateKeyPairSigner(), now: async () => NOW, closeScan: 40 });
+    c.lists.Call = await Promise.all(Array.from({ length: 100 }, async () => ({ address: (await generateKeyPairSigner()).address, data: call(stream, { settled_at: BigInt(NOW - 60), open_positions: 1 }) })));
+    let reads = 0; const orig = c.account.bind(c); (c as any).account = async (p: any, a: string, n?: string) => { if (n === "Call") reads++; return orig(p, a, n); };
+    await k.closeouts(NOW);
+    expect(reads).toBe(40);
+  });
+});
