@@ -188,8 +188,6 @@ export function GoLive() {
         {!noPhoneVideo && <div className="surface rounded-[24px] p-5 md:p-6">
           <Micro>Go live from this phone</Micro>
           <p className="mt-2 text-[13px] leading-relaxed text-fg-3">Use your phone's camera as the feed. Start the camera, then go live.</p>
-          {/* Phone video carries Opus audio, which Safari before iOS 17 can't play in HLS. */}
-          <p className="mt-1 text-[12px] text-fg-3">iPhone viewers need iOS 17 or later to watch phone video.</p>
           {!cameraSupported() ? (
             <p className="mt-4 text-[13px] text-fg-3">This browser can't open the camera. Use OBS above.</p>
           ) : (

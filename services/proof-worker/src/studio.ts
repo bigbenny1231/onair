@@ -246,11 +246,26 @@ export function mediamtxApi(base: string, pass?: string, fetchImpl: typeof fetch
 
 /** The user name a MediaMTX publisher presents; the password is the session's stream key. */
 export const MEDIAMTX_USER = "publisher";
+/** The user name of MediaMTX's own FFmpeg (deploy/mediamtx-aac.sh), which republishes a phone's video with AAC audio; its password is PROOF_MEDIAMTX_TRANSCODER_PASS. */
+export const MEDIAMTX_TRANSCODER_USER = "transcoder";
+/** A phone publishes over WHIP to this hidden path in front of the stream address (src/<address>); viewers and the worker read <address>. */
+export const MEDIAMTX_SRC_PREFIX = "src/";
+/**
+ * The stream a MediaMTX path belongs to: <address> (OBS, or the transcoder) and src/<address> (the phone) are one session's two paths.
+ * undefined for any other name.
+ */
+export function mediaPathStream(path: string): { stream: string; src: boolean } | undefined {
+  const src = path.startsWith(MEDIAMTX_SRC_PREFIX);
+  const stream = src ? path.slice(MEDIAMTX_SRC_PREFIX.length) : path;
+  return B58_RE.test(stream) ? { stream, src } : undefined;
+}
 
 /**
- * MediaMTX ingest: the creator publishes to MediaMTX at the path named after the stream's on-chain address, OBS over RTMP or the phone over
- * WHIP, with the session's secret key as the password (MediaMTX asks POST /mediamtx/auth, see StudioSessions.authorizeMedia). Viewers read the
- * path's HLS; the worker reads the same path back over RTSP (inside the compose network) with the URL source's restart loop.
+ * MediaMTX ingest: OBS publishes over RTMP to the path named after the stream's on-chain address; the phone publishes over WHIP to the hidden
+ * path src/<address>, whose H.264 + Opus MediaMTX's own FFmpeg republishes to <address> with the video copied and the audio in AAC (deploy/
+ * mediamtx-aac.sh), so viewers on any iPhone can play it. The creator's password is the session's secret key (MediaMTX asks POST /mediamtx/auth,
+ * see StudioSessions.authorizeMedia). Viewers read <address>'s HLS; the worker reads <address> back over RTSP (inside the compose network) with
+ * the URL source's restart loop, so its frames are what viewers see.
  * OBS: Server = rtmp://<host>:<port>/<stream address>?user=publisher&pass=<key>, Stream key empty (MediaMTX's documented OBS form).
  */
 export function mediamtxIngress(o: { rtspBase: string; publicRtmp: string; publicWhip?: string; publicHls?: string; api?: MediaMtxApi }): StudioIngress {
@@ -261,7 +276,7 @@ export function mediamtxIngress(o: { rtspBase: string; publicRtmp: string; publi
       streamKey: key,
       ingestUrl: server,
       obs: { server, streamKey: "" },
-      ...(o.publicWhip ? { whipUrl: `${o.publicWhip}/${path}/whip`, whipToken: `${MEDIAMTX_USER}:${key}` } : {}),
+      ...(o.publicWhip ? { whipUrl: `${o.publicWhip}/${MEDIAMTX_SRC_PREFIX}${path}/whip`, whipToken: `${MEDIAMTX_USER}:${key}` } : {}),
       ...(o.publicHls ? { hlsUrl: `${o.publicHls}/${path}/index.m3u8` } : {}),
       // the path may have no publisher yet (OBS not started): retried every few seconds rather than backing off to a minute
       source: { kind: "url", url: `${o.rtspBase}/${path}`, retryMaxMs: 5000 },
@@ -269,13 +284,21 @@ export function mediamtxIngress(o: { rtspBase: string; publicRtmp: string; publi
       close: async () => undefined,
       // the publisher was let in while the session lived: once it ends, it is kicked (it cannot come back: its key no longer matches a session).
       // StudioSessions.end() decides whether to (not when the path already belongs to a newer session) and logs a failure.
-      ...(o.api ? { kick: () => o.api!.kickPublisher(path) } : {}),
+      ...(o.api ? { kick: () => kickStream(path) } : {}),
     };
+  };
+  // A stream address names both of the session's paths: the phone's src/<address> first (its FFmpeg stops with it), then <address> (OBS or the
+  // transcoder, which cannot come back: the auth hook refuses it once the session is gone). A src/ path is kicked alone.
+  const kickStream = async (path: string) => {
+    if (path.startsWith(MEDIAMTX_SRC_PREFIX)) return o.api!.kickPublisher(path);
+    let err: unknown;
+    for (const p of [MEDIAMTX_SRC_PREFIX + path, path]) await o.api!.kickPublisher(p).catch((e) => { err ??= e; });
+    if (err) throw err;
   };
   return {
     kind: "mediamtx",
     whip: !!o.publicWhip,
-    ...(o.api ? { kickPath: (path: string) => o.api!.kickPublisher(path) } : {}),
+    ...(o.api ? { kickPath: kickStream } : {}),
     ...(o.api?.listPublishing ? { publishingPaths: () => o.api!.listPublishing!() } : {}),
     async open(_streamId, opts) {
       if (!opts?.path) throw new InputError("a MediaMTX session needs the stream address");
@@ -311,6 +334,12 @@ export function livekitIngress(api: LiveKitIngressApi, input: "rtmp" | "whip" = 
   };
 }
 
+/** A loopback address as MediaMTX reports a client's IP (127.0.0.0/8, ::1, or IPv4-mapped 127.x). */
+function isLoopback(ip: unknown): boolean {
+  if (typeof ip !== "string") return false;
+  const v4 = ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+  return v4 === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v4);
+}
 function safeEqual(a: string, b: string): boolean {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
@@ -397,6 +426,8 @@ export interface StudioOptions {
   sessionFile?: string;
   /** PROOF_MEDIAMTX_API_PASS: MediaMTX's control API is allowed (action "api") only for user "worker" with this password; absent: the API is refused */
   mediaApiPass?: string;
+  /** PROOF_MEDIAMTX_TRANSCODER_PASS: an RTSP publish to a live session's <address> is allowed only from loopback, as user "transcoder" with this password (MediaMTX's own FFmpeg); absent: refused */
+  transcoderPass?: string;
   /** warnings (a failed save, a failed kick) */
   log?: (level: "info" | "warn" | "error", msg: string, fields?: Record<string, unknown>) => void;
 }
@@ -479,7 +510,8 @@ export class StudioSessions {
     try { paths = await publishingPaths(); } catch (e) { this.warn("could not list MediaMTX publishers", e); return 0; }
     let n = 0;
     for (const p of paths) {
-      if (this.byStream.has(p)) continue;
+      // src/<address> (a phone) belongs to the session of <address>
+      if (this.byStream.has(mediaPathStream(p)?.stream ?? p)) continue;
       try { await kickPath(p); n++; this.o.log?.("info", "kicked a publisher with no live session", { path: p }); } catch (e) { this.warn("could not kick a publisher with no live session", e, { path: p }); }
     }
     return n;
@@ -614,9 +646,11 @@ export class StudioSessions {
   }
 
   /**
-   * MediaMTX's authHTTPAddress (POST /mediamtx/auth). Publishing is allowed only over RTMP or WHIP, only to the path of a live session, and only
-   * with that session's key (as the password, a "publisher:<key>" or bare bearer token, or a pass= query parameter). Reading is public over HLS
-   * and WebRTC (viewers) and RTSP (the worker, internal only); RTMP/SRT reads, playback and every other action are refused.
+   * MediaMTX's authHTTPAddress (POST /mediamtx/auth). Publishing is allowed only to a live session's paths: OBS over RTMP to <address> and the
+   * phone over WHIP (WebRTC) to src/<address>, each with that session's key (as the password, a "publisher:<key>" or bare bearer token, or a pass=
+   * query parameter); and MediaMTX's own FFmpeg over RTSP to <address>, from loopback, as user "transcoder" with PROOF_MEDIAMTX_TRANSCODER_PASS.
+   * Reading is public over HLS and WebRTC (viewers) and RTSP (the worker and the transcoder, internal only); RTMP/SRT reads, playback and every
+   * other action are refused.
    */
   authorizeMedia(req: MediaAuthRequest): boolean {
     const action = String(req.action ?? "");
@@ -625,10 +659,17 @@ export class StudioSessions {
     if (action === "api") return !!this.o.mediaApiPass && req.user === MEDIAMTX_API_USER && typeof req.password === "string" && safeEqual(req.password, this.o.mediaApiPass);
     // reads are excluded from the hook in deploy/mediamtx.yml (HLS keeps playing while the worker restarts); this answers when they are not
     if (action === "read") return protocol === "hls" || protocol === "webrtc" || protocol === "rtsp";
-    if (action !== "publish" || (protocol !== "rtmp" && protocol !== "webrtc")) return false;
-    const path = String(req.path ?? "");
-    const s = B58_RE.test(path) ? this.byStream.get(path) : undefined;
-    if (!s) return false;
+    if (action !== "publish") return false;
+    const p = mediaPathStream(String(req.path ?? ""));
+    const s = p ? this.byStream.get(p.stream) : undefined;
+    if (!p || !s) return false;
+    // the transcoder: RTSP to <address> only, from MediaMTX's own loopback (other containers reach 8554 from their network address), with its password
+    if (protocol === "rtsp") {
+      return !p.src && !!this.o.transcoderPass && isLoopback(req.ip) && req.user === MEDIAMTX_TRANSCODER_USER && typeof req.password === "string" && safeEqual(req.password, this.o.transcoderPass);
+    }
+    // the creator: OBS over RTMP to <address>, the phone over WHIP to src/<address> (a WHIP publish to <address> would skip the AAC transcode)
+    const creatorPath = (protocol === "rtmp" && !p.src) || (protocol === "webrtc" && p.src);
+    if (!creatorPath) return false;
     const want = s.ingest.streamKey;
     const q = new URLSearchParams(String(req.query ?? ""));
     const token = String(req.token ?? "");

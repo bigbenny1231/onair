@@ -52,7 +52,8 @@ describe("MediaMTX ingest: the session response", () => {
       streamKey: key,
       ingestUrl: `rtmp://203.0.113.5:1955/${stream}?user=publisher&pass=${key}`,
       obs: { server: `rtmp://203.0.113.5:1955/${stream}?user=publisher&pass=${key}`, streamKey: "" },
-      whipUrl: `https://box.test/whip/${stream}/whip`,
+      // the phone publishes to the hidden path src/<address>, whose Opus audio MediaMTX's FFmpeg re-encodes to AAC on <address>
+      whipUrl: `https://box.test/whip/src/${stream}/whip`,
       whipToken: `publisher:${key}`,
       hlsUrl: `https://box.test/hls/${stream}/index.m3u8`,
       kind: "mediamtx",
@@ -65,17 +66,22 @@ describe("MediaMTX ingest: the session response", () => {
   });
 
   it("config: PROOF_MEDIAMTX_RTSP switches the Studio to MediaMTX and needs the public RTMP server", () => {
-    const base = { PROOF_STUDIO: "on", PROOF_DATA_DIR: "/tmp/x", PROOF_MEDIAMTX_RTSP: "rtsp://mediamtx:8554/", PROOF_PUBLIC_RTMP: "rtmp://1.2.3.4:1955", PROOF_PUBLIC_WHIP: "https://h/whip/", PROOF_PUBLIC_HLS: "https://h/hls" };
+    const base = { PROOF_STUDIO: "on", PROOF_DATA_DIR: "/tmp/x", PROOF_MEDIAMTX_RTSP: "rtsp://mediamtx:8554/", PROOF_PUBLIC_RTMP: "rtmp://1.2.3.4:1955", PROOF_PUBLIC_WHIP: "https://h/whip/", PROOF_PUBLIC_HLS: "https://h/hls", PROOF_MEDIAMTX_TRANSCODER_PASS: "transcoder-pass-0123456789" };
     const c = loadConfig(base);
     expect(c.studio!.ingest).toBe("mediamtx");
-    expect(c.studio!.mediamtx).toMatchObject({ rtspBase: "rtsp://mediamtx:8554", publicRtmp: "rtmp://1.2.3.4:1955", publicWhip: "https://h/whip", publicHls: "https://h/hls" });
+    expect(c.studio!.mediamtx).toMatchObject({ rtspBase: "rtsp://mediamtx:8554", publicRtmp: "rtmp://1.2.3.4:1955", publicWhip: "https://h/whip", publicHls: "https://h/hls", transcoderPass: "transcoder-pass-0123456789" });
     expect(c.studio!.sessionFile).toBe("/tmp/x/studio-sessions.json");
     expect(() => loadConfig({ ...base, PROOF_PUBLIC_RTMP: "" })).toThrow(/PROOF_PUBLIC_RTMP/);
+    // a phone's publish reaches viewers only through the AAC transcoder, so WHIP needs its password (and a long one)
+    expect(() => loadConfig({ ...base, PROOF_MEDIAMTX_TRANSCODER_PASS: "" })).toThrow(/PROOF_MEDIAMTX_TRANSCODER_PASS/);
+    expect(() => loadConfig({ ...base, PROOF_MEDIAMTX_TRANSCODER_PASS: "short" })).toThrow(/at least 16/);
+    // RTMP only (no WHIP): no transcoder, no password needed
+    expect(loadConfig({ ...base, PROOF_PUBLIC_WHIP: "", PROOF_MEDIAMTX_TRANSCODER_PASS: "" }).studio!.mediamtx).toMatchObject({ publicWhip: undefined, transcoderPass: undefined });
     // without it, the worker's own RTMP gate stays the ingest (the old path)
     expect(loadConfig({ PROOF_STUDIO: "on" }).studio).toMatchObject({ ingest: "rtmp", mediamtx: null });
   });
 
-  it("kicks the publisher when the session ends", async () => {
+  it("kicks the publishers of both of the session's paths when it ends (the phone's src/<address> first, then <address>)", async () => {
     const kicked: string[] = [];
     const { worker } = fakeWorker();
     const sessions = new StudioSessions({ worker, ingress: mediamtxIngress({ ...MTX, api: { kickPublisher: async (p) => { kicked.push(p); } } }), feedKeys: [], coreProgram: CORE });
@@ -83,7 +89,7 @@ describe("MediaMTX ingest: the session response", () => {
     const stream = await subject("mtx-kick");
     const r = await sessions.start(signed(w, "start_stream", { stream, mode: "play" }));
     await sessions.stop(signed(w, "stop_stream", { streamKey: r.streamKey }));
-    expect(kicked).toEqual([stream]);
+    expect(kicked).toEqual([`src/${stream}`, stream]);
   });
 });
 
@@ -137,7 +143,8 @@ describe("MediaMTX: publishers without a session are kicked", () => {
     const { api, kicked } = fakeApi();
     const sessions = new StudioSessions({ worker: fakeWorker().worker, ingress: mediamtxIngress({ ...MTX, api }), feedKeys: [], coreProgram: CORE, sessionFile });
     expect(await sessions.restore()).toBe(1);
-    expect(kicked.sort()).toEqual([old, "not-a-path"].sort());
+    // both paths of each stream that was not restored (the phone's src/ path too); none of the live stream's
+    expect(kicked.sort()).toEqual([old, `src/${old}`, "not-a-path", "src/not-a-path"].sort());
   });
 
   it("the idle sweep kicks every publishing path with no live session (a corrupt sessions file, a kick that failed earlier)", async () => {
@@ -146,7 +153,9 @@ describe("MediaMTX: publishers without a session are kicked", () => {
     writeFileSync(sessionFile, "{ not json");
     const mine = await subject("orph-mine");
     const stray = await subject("orph-stray");
-    const { api, kicked } = fakeApi([mine, stray]);
+    const phone = await subject("orph-phone");
+    // a live session's phone path (src/<mine>) is the session's; a phone path with no session is an orphan like any other
+    const { api, kicked } = fakeApi([mine, `src/${mine}`, stray, `src/${phone}`]);
     const warns: string[] = [];
     const sessions = new StudioSessions({ worker: fakeWorker().worker, ingress: mediamtxIngress({ ...MTX, api }), feedKeys: [], coreProgram: CORE, sessionFile, log: (l, m) => { if (l === "warn") warns.push(m); } });
     expect(await sessions.restore()).toBe(0);
@@ -154,7 +163,8 @@ describe("MediaMTX: publishers without a session are kicked", () => {
     await sessions.start(signed(wallet(), "start_stream", { stream: mine, mode: "play" }));
     expect(kicked).toEqual([]); // a start does not wait on the orphan check
     expect(await sessions.sweep()).toBe(0);
-    expect(kicked).toEqual([stray]);
+    // a bare address is kicked on both of its paths; a src/ path alone
+    expect(kicked).toEqual([`src/${stray}`, stray, `src/${phone}`]);
   });
 
   it("end() does not kick a path that a newer session took meanwhile, and logs a kick that failed", async () => {
@@ -201,7 +211,8 @@ describe("MediaMTX: publishers without a session are kicked", () => {
 describe("POST /mediamtx/auth", () => {
   const { worker } = fakeWorker();
   const API_PASS = "api-pass-0123456789abcdef";
-  const sessions = new StudioSessions({ worker, ingress: mediamtxIngress(MTX), feedKeys: [], coreProgram: CORE, mediaApiPass: API_PASS });
+  const TRANSCODER_PASS = "transcoder-pass-0123456789abcdef";
+  const sessions = new StudioSessions({ worker, ingress: mediamtxIngress(MTX), feedKeys: [], coreProgram: CORE, mediaApiPass: API_PASS, transcoderPass: TRANSCODER_PASS });
   const server = createProofServer({} as ProofWorker, new LocalDiskBlobStore(tmp()), "tok-123456", undefined, { studio: sessions });
   let base = "";
   const w = wallet();
@@ -221,15 +232,46 @@ describe("POST /mediamtx/auth", () => {
     // OBS over RTMP: user/pass in the query (MediaMTX also fills user/password)
     expect(await auth({ action: "publish", protocol: "rtmp", path: stream, query: `user=publisher&pass=${key}` })).toBe(200);
     expect(await auth({ action: "publish", protocol: "rtmp", path: stream, user: "publisher", password: key })).toBe(200);
-    // the phone over WHIP: Bearer publisher:<key> (as user/password, or as the raw token)
-    expect(await auth({ action: "publish", protocol: "webrtc", path: stream, token: `publisher:${key}` })).toBe(200);
-    expect(await auth({ action: "publish", protocol: "webrtc", path: stream, user: "publisher", password: key })).toBe(200);
+    // the phone over WHIP, to the hidden path src/<address>: Bearer publisher:<key> (as user/password, or as the raw token)
+    expect(await auth({ action: "publish", protocol: "webrtc", path: `src/${stream}`, token: `publisher:${key}` })).toBe(200);
+    expect(await auth({ action: "publish", protocol: "webrtc", path: `src/${stream}`, user: "publisher", password: key })).toBe(200);
+    // WHIP straight to <address> would skip the AAC transcode, and RTMP to src/ would feed the transcoder: both refused, even with the key
+    expect(await auth({ action: "publish", protocol: "webrtc", path: stream, token: `publisher:${key}` })).toBe(401);
+    expect(await auth({ action: "publish", protocol: "rtmp", path: `src/${stream}`, query: `user=publisher&pass=${key}` })).toBe(401);
+    expect(await auth({ action: "publish", protocol: "webrtc", path: `src/${await subject("mtx-other")}`, token: `publisher:${key}` })).toBe(401);
+    expect(await auth({ action: "publish", protocol: "webrtc", path: `src/src/${stream}`, token: `publisher:${key}` })).toBe(401);
+    expect(await auth({ action: "publish", protocol: "webrtc", path: `src/${stream}`, token: `publisher:${key}x` })).toBe(401);
     // wrong or missing key, another path, a protocol creators do not use
     expect(await auth({ action: "publish", protocol: "rtmp", path: stream, query: `user=publisher&pass=${key}x` })).toBe(401);
     expect(await auth({ action: "publish", protocol: "rtmp", path: stream })).toBe(401);
     expect(await auth({ action: "publish", protocol: "rtmp", path: await subject("mtx-other"), password: key })).toBe(401);
     expect(await auth({ action: "publish", protocol: "rtsp", path: stream, password: key })).toBe(401);
     expect(await auth({ action: "publish", protocol: "srt", path: stream, password: key })).toBe(401);
+  });
+
+  it("allows MediaMTX's FFmpeg to publish <address> over RTSP only from loopback, as transcoder, with PROOF_MEDIAMTX_TRANSCODER_PASS", async () => {
+    const t = { action: "publish", protocol: "rtsp", path: stream, user: "transcoder", password: TRANSCODER_PASS, ip: "127.0.0.1" };
+    expect(await auth(t)).toBe(200);
+    expect(await auth({ ...t, ip: "::1" })).toBe(200);
+    expect(await auth({ ...t, ip: "::ffff:127.0.0.1" })).toBe(200);
+    // another container on the internal network (or anyone else) with the right password: refused
+    expect(await auth({ ...t, ip: "172.18.0.9" })).toBe(401);
+    expect(await auth({ ...t, ip: "" })).toBe(401);
+    // wrong, empty or truncated password, another user, the session key instead of the password
+    expect(await auth({ ...t, password: TRANSCODER_PASS + "x" })).toBe(401);
+    expect(await auth({ ...t, password: TRANSCODER_PASS.slice(0, -1) })).toBe(401);
+    expect(await auth({ ...t, password: "" })).toBe(401);
+    expect(await auth({ ...t, user: "publisher" })).toBe(401);
+    expect(await auth({ ...t, password: key })).toBe(401);
+    expect(await auth({ ...t, user: "publisher", password: key })).toBe(401);
+    expect(await auth({ ...t, user: "", password: "", token: `transcoder:${TRANSCODER_PASS}` })).toBe(401);
+    // only to <address> of a live session: never the phone's src/ path, a stream with no session, or a non-address
+    expect(await auth({ ...t, path: `src/${stream}` })).toBe(401);
+    expect(await auth({ ...t, path: await subject("mtx-nosession") })).toBe(401);
+    expect(await auth({ ...t, path: "all_others" })).toBe(401);
+    // a worker without the password refuses the transcoder
+    const bare = new StudioSessions({ worker, ingress: mediamtxIngress(MTX), feedKeys: [], coreProgram: CORE });
+    expect(bare.authorizeMedia({ ...t, password: "" })).toBe(false);
   });
 
   it("allows public reads over HLS and WebRTC and the worker's RTSP read; refuses RTMP reads, playback and the API without the worker's password", async () => {
@@ -259,9 +301,11 @@ describe("POST /mediamtx/auth", () => {
     expect(await auth({ action: "read", protocol: "hls", path: stream }, { "x-forwarded-for": "198.51.100.7" })).toBe(403);
   });
 
-  it("refuses the key once the session has ended", async () => {
+  it("refuses the key (and the transcoder) once the session has ended", async () => {
     await sessions.stop(signed(w, "stop_stream", { streamKey: key }));
     expect(await auth({ action: "publish", protocol: "rtmp", path: stream, password: key })).toBe(401);
+    expect(await auth({ action: "publish", protocol: "webrtc", path: `src/${stream}`, password: key })).toBe(401);
+    expect(await auth({ action: "publish", protocol: "rtsp", path: stream, user: "transcoder", password: TRANSCODER_PASS, ip: "127.0.0.1" })).toBe(401);
   });
 });
 
