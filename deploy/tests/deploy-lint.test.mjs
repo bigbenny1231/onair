@@ -427,6 +427,9 @@ test("MediaMTX: pinned image, bounded memory, config mounted, publish auth asked
   assert.match(m, /image: bluenviron\/mediamtx:\d+\.\d+\.\d+-ffmpeg\n/, "pinned to an exact version, FFmpeg variant");
   assert.match(m, /mem_limit: 768m/);
   assert.match(m, /cpus: 1\.0/);
+  // an init as PID 1 reaps the transcode scripts' children; threads and processes are bounded
+  assert.match(m, /\n    init: true\n/);
+  assert.match(m, /\n    pids_limit: \d+\n/);
   assert.match(m, /- \.\/mediamtx\.yml:\/mediamtx\.yml:ro/);
   assert.match(m, /- \.\/mediamtx-aac\.sh:\/onair\/mediamtx-aac\.sh:ro/);
   assert.match(m, /ONAIR_TRANSCODER_PASS: \$\{MEDIAMTX_TRANSCODER_PASS:-\}/);
@@ -461,10 +464,16 @@ test("MediaMTX: pinned image, bounded memory, config mounted, publish auth asked
   // the transcode script: video copied, audio to AAC, published to G1 over loopback RTSP as transcoder, its password blanked in the log
   const aac = read("deploy/mediamtx-aac.sh");
   assert.match(aac, /-c:v copy -c:a aac -b:a 96k/);
-  assert.match(aac, /-rtsp_transport tcp -i "rtsp:\/\/127\.0\.0\.1:\$port\/\$src"/);
+  // a stalled RTSP read ends FFmpeg after 10 s
+  assert.match(aac, /-rtsp_transport tcp -timeout 10000000 -i "rtsp:\/\/127\.0\.0\.1:\$port\/\$src"/);
   assert.match(aac, /"rtsp:\/\/transcoder:\$pass@127\.0\.0\.1:\$port\/\$addr"/);
   assert.match(aac, /-loglevel warning/);
-  assert.match(aac, /\$\{line\/\/\$pass\/\*\*\*\}/);
+  // POSIX sh only: the log filter is sed (the password is letters and digits), it keeps a last line without a newline, the traps come first
+  assert.match(aac, /while IFS= read -r line \|\| \[ -n "\$line" \]; do printf '%s\\n' "\$line" \| sed "s\/\$pass\/\*\*\*\/g" >&2; done/);
+  assert.doesNotMatch(aac, /\$\{\w+\/\//, "no bash-only ${var//...} substitution");
+  assert.match(aac, /case "\$pass" in \*\[!0-9A-Za-z\]\*/, "the password is checked to be letters and digits before it becomes a sed pattern");
+  assert.match(aac, /trap 'rm -rf "\$dir"' EXIT/);
+  assert.ok(aac.indexOf("trap 'stop=1;") > 0 && aac.indexOf("trap 'stop=1;") < aac.indexOf("\nffmpeg "), "the signal trap is set before ffmpeg starts");
   assert.match(aac, /\[ "\$src" != "src\/\$addr" \]/);
   assert.doesNotMatch(aac, /echo[^\n]*\$pass/, "the password is never echoed");
   // reads are public and never asked (HLS plays through a proof worker restart); the control API is asked (the worker allows only itself)
@@ -478,6 +487,9 @@ test("MediaMTX: pinned image, bounded memory, config mounted, publish auth asked
   for (const v of ["PROOF_MEDIAMTX_RTSP", "PROOF_MEDIAMTX_API", "PROOF_MEDIAMTX_API_PASS", "PROOF_PUBLIC_RTMP", "PROOF_PUBLIC_WHIP", "PROOF_PUBLIC_HLS"]) assert.ok(pw.includes(`${v}: \${${v}:-}`), `${v} reaches the proof worker`);
   // one .env value is the transcoder's password on both sides
   assert.ok(pw.includes("PROOF_MEDIAMTX_TRANSCODER_PASS: ${MEDIAMTX_TRANSCODER_PASS:-}"), "the transcoder password reaches the proof worker");
+  // the cap on live phones (one AAC FFmpeg each), sized to the mediamtx mem_limit
+  assert.ok(pw.includes("PROOF_MAX_LIVE_WHIP: ${PROOF_MAX_LIVE_WHIP:-10}"));
+  assert.match(envExample, /^PROOF_MAX_LIVE_WHIP=10$/m);
   assert.match(envExample, /^MEDIAMTX_TRANSCODER_PASS=$/m);
   const sh = read("deploy/indexer/remote-setup.sh");
   assert.match(sh, /ufw allow 8189\/udp/);

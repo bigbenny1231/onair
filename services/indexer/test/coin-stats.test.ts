@@ -3,12 +3,13 @@
 import { describe, expect, it } from "vitest";
 import { generateKeyPairSigner, getAddressEncoder, getProgramDerivedAddress, type Address } from "@solana/kit";
 import {
-  CoinStats, DAY_S, TOKEN_2022_PROGRAM_ID, addrOf, coinChange, countHolders, parseConfig, parsePool, parseTokenAccount, priceAtSqrt,
+  CoinStats, DAY_S, TOKEN_2022_PROGRAM_ID, addrOf, coinChange, countHolders, parseConfig, parsePool, parseTokenSlice, priceAtSqrt, rpcCoinChain, TOKEN_PROGRAM_ID, TOKEN_SLICE,
   DBC_CONFIG_SQRT_START_PRICE_OFFSET, DBC_CONFIG_TOKEN_DECIMAL_OFFSET, DBC_POOL_BASE_VAULT_OFFSET, DBC_POOL_IS_MIGRATED_OFFSET, DBC_POOL_SQRT_PRICE_OFFSET,
   type CoinChain, type RawAccount, type TokenAcct,
 } from "../src/coin-stats.ts";
 import { DBC_PROGRAM } from "../src/pool-fees.ts";
-import { Views, coinFigures, markCadenceSecs, type CoinStatsRow } from "../src/views.ts";
+import { Views, coinFigures, markCadenceSecs, HOLDERS_FRESH_S, type CoinStatsRow } from "../src/views.ts";
+import { coinStatsMs } from "../src/config.ts";
 import type { AccountRow, Db, Json } from "../src/db.ts";
 
 const enc = getAddressEncoder();
@@ -38,17 +39,35 @@ function configBytes(decimals: number, sqrtStart: bigint): Uint8Array {
   return Uint8Array.from(b);
 }
 
+const slice = (data: Uint8Array) => data.subarray(TOKEN_SLICE.offset, TOKEN_SLICE.offset + TOKEN_SLICE.length);
+
 describe("token accounts of a Show Coin mint", () => {
-  it("parses classic and Token-2022 (with extensions) accounts of the mint and refuses the rest", async () => {
-    const mint = await wallet(), other = await wallet(), owner = await wallet();
-    const m = bytes(mint);
-    expect(parseTokenAccount("A", tokenBytes(mint, owner, 5n), m, addrOf)).toEqual({ address: "A", owner, amount: 5n });
-    expect(parseTokenAccount("B", tokenBytes(mint, owner, 7n, { ext: true }), m, addrOf)).toEqual({ address: "B", owner, amount: 7n });
-    expect(parseTokenAccount("C", tokenBytes(mint, owner, 7n, { ext: true, accountType: 1 }), m, addrOf)).toBeNull(); // a mint with extensions
-    expect(parseTokenAccount("D", tokenBytes(other, owner, 7n), m, addrOf)).toBeNull();
-    expect(parseTokenAccount("E", tokenBytes(mint, owner, 7n, { state: 0 }), m, addrOf)).toBeNull(); // uninitialized
-    expect(parseTokenAccount("F", tokenBytes(mint, owner, 7n, { state: 2 }), m, addrOf)?.amount).toBe(7n); // frozen still holds
-    expect(parseTokenAccount("G", new Uint8Array(82), m, addrOf)).toBeNull(); // a classic mint
+  it("parses owner, amount and state from the 77-byte slice of classic and Token-2022 accounts", async () => {
+    const mint = await wallet(), owner = await wallet();
+    expect(parseTokenSlice("A", slice(tokenBytes(mint, owner, 5n)), addrOf)).toEqual({ address: "A", owner, amount: 5n });
+    expect(parseTokenSlice("B", slice(tokenBytes(mint, owner, 7n, { ext: true })), addrOf)).toEqual({ address: "B", owner, amount: 7n });
+    expect(parseTokenSlice("E", slice(tokenBytes(mint, owner, 7n, { state: 0 })), addrOf)).toBeNull(); // uninitialized
+    expect(parseTokenSlice("F", slice(tokenBytes(mint, owner, 7n, { state: 2 })), addrOf)?.amount).toBe(7n); // frozen still holds
+    expect(parseTokenSlice("G", new Uint8Array(40), addrOf)).toBeNull(); // short
+  });
+
+  it("asks the RPC for the slice only, filtered on the mint (and dataSize 165 for the classic program)", async () => {
+    const mint = await wallet(), owner = await wallet();
+    const calls: { program: string; o: { dataSlice: unknown; filters: unknown[]; withContext: boolean } }[] = [];
+    const rpc = {
+      getMultipleAccounts: () => ({ send: async () => ({ value: [] }) }),
+      getProgramAccounts: (program: unknown, o: unknown) => ({
+        send: async () => {
+          calls.push({ program: String(program), o: o as never });
+          return { context: { slot: 42n }, value: [{ pubkey: "T1", account: { data: [Buffer.from(slice(tokenBytes(mint, owner, 9n))).toString("base64"), "base64"] } }] };
+        },
+      }),
+    };
+    const chain = rpcCoinChain(rpc);
+    expect(await chain.tokenAccounts(mint, TOKEN_2022_PROGRAM_ID)).toEqual({ slot: 42, accounts: [{ address: "T1", owner, amount: 9n }] });
+    expect(calls[0]!.o).toMatchObject({ withContext: true, dataSlice: { offset: 32, length: 77 }, filters: [{ memcmp: { offset: 0n, bytes: mint, encoding: "base58" } }] });
+    await chain.tokenAccounts(mint, TOKEN_PROGRAM_ID);
+    expect(calls[1]!.o.filters).toEqual([{ dataSize: 165n }, { memcmp: { offset: 0n, bytes: mint, encoding: "base58" } }]);
   });
 });
 
@@ -205,11 +224,95 @@ describe("coin stats loop", () => {
     now += 100; await s.tick(); expect(w.state.reads).toBe(2);
     now += 21; await s.tick(); expect(w.state.reads).toBe(3); expect(f.stats.get(w.mint)!.holders).toBe(4);
     expect(logs.filter((l) => l === "coin stats read failed")).toHaveLength(2);
-    // nothing due; a CoinVoteCast on this coin's vote marks it for the next pass
+    // nothing due; a CoinVoteCast on this coin's vote marks it, read once the 60 s minimum gap since the last read has passed
     now += 10; await s.tick(); expect(w.state.reads).toBe(3);
     s.noteEvent({ program: "onair_coins", name: "CoinVoteCast", data: { vote: w.vote, voter: w.voter } });
     s.noteEvent({ program: "onair_perps", name: "MarkPoked", data: { coin: w.coin } }); // not a coin event
-    now += 10; await s.tick(); expect(w.state.reads).toBe(4);
+    now += 10; await s.tick(); expect(w.state.reads).toBe(3); // 20 s after the last read
+    now += 40; await s.tick(); expect(w.state.reads).toBe(4);
+  });
+
+  it("never reads a mint twice within 60 s, even after a swap; the move is not forgotten", async () => {
+    const w = await world();
+    const f = fakeDb(w.rows);
+    let now = w.T0;
+    const s = new CoinStats({ db: f.db, chain: w.chain, now: () => now });
+    await s.tick(); expect(w.state.reads).toBe(1);
+    w.state.sqrt = Q64 * 3n;
+    now += 20; await s.tick(); expect(w.state.reads).toBe(1);
+    expect(f.stats.get(w.mint)!.price).toBeCloseTo(0.09, 12); // the price itself still follows every pass
+    now += 40; await s.tick(); expect(w.state.reads).toBe(2);
+  });
+
+  it("keeps a vote event whose Vote row is not indexed yet until it is", async () => {
+    const w = await world();
+    const rows = w.rows.filter((r) => r.name !== "Vote");
+    const f = fakeDb(rows);
+    let now = w.T0;
+    const s = new CoinStats({ db: f.db, chain: w.chain, now: () => now });
+    await s.tick(); expect(w.state.reads).toBe(1);
+    s.noteEvent({ program: "onair_coins", name: "VoteUnlocked", data: { vote: w.vote, voter: w.voter } });
+    now += 60; await s.tick(); expect(w.state.reads).toBe(1); // unresolved: kept
+    rows.push(w.rows.find((r) => r.name === "Vote")!);
+    now += 60; await s.tick(); expect(w.state.reads).toBe(2);
+  });
+
+  it("does not read holders without the pool config (no guessed decimals)", async () => {
+    const w = await world();
+    const f = fakeDb(w.rows);
+    const chain: CoinChain = { ...w.chain, async accounts(a) { const m = await w.chain.accounts(a); for (const k of [...m.keys()]) if (m.get(k)!.data.length > 600) m.delete(k); return m; } };
+    await new CoinStats({ db: f.db, chain, now: () => w.T0 }).tick();
+    expect(w.state.reads).toBe(0);
+    expect(f.stats.get(w.mint)).toBeUndefined();
+  });
+
+  it("drops a read older than a vote lock row and stores the next one", async () => {
+    const w = await world();
+    w.rows.find((r) => r.name === "VoteLock")!.slot = 100; // indexed after the token-account read at slot 77
+    const f = fakeDb(w.rows);
+    let now = w.T0;
+    const s = new CoinStats({ db: f.db, chain: w.chain, now: () => now });
+    await s.tick();
+    expect(w.state.reads).toBe(1); expect(f.stats.get(w.mint)?.holders).toBeUndefined();
+    now += 60; await s.tick();
+    expect(w.state.reads).toBe(2); expect(f.stats.get(w.mint)?.holders).toBe(4);
+  });
+
+  it("reads at most maxHolderReads mints a pass, the longest unread first", async () => {
+    const w = await world();
+    const extra = await Promise.all([0, 1, 2, 3].map(async () => ({ coin: await wallet(), mint: await wallet() })));
+    const rows = [...w.rows, ...extra.map((x): AccountRow => ({ address: x.coin, program: "onair_coins", name: "Coin", lamports: 1, slot: 1, data: { ...w.rows[0]!.data, base_mint: x.mint } }))];
+    const order: string[] = [];
+    const chain: CoinChain = {
+      async accounts(a) { const m = await w.chain.accounts(a); for (const k of a) if (extra.some((x) => x.mint === k)) m.set(k, { owner: TOKEN_2022_PROGRAM_ID, data: new Uint8Array(82) }); return m; },
+      async tokenAccounts(mn) { order.push(mn); return { slot: 1, accounts: [] }; },
+    };
+    const f = fakeDb(rows);
+    let now = w.T0;
+    const s = new CoinStats({ db: f.db, chain, now: () => now, maxHolderReads: 3 });
+    const mints = [w.mint, ...extra.map((x) => x.mint)];
+    await s.tick(); expect(order).toEqual(mints.slice(0, 3));
+    now += 60; await s.tick(); expect(order).toEqual(mints); // the two never read
+    for (const c of [w.coin, ...extra.map((x) => x.coin)]) s.noteEvent({ program: "onair_coins", name: "VetoStaked", data: { coin: c } });
+    now += 60; await s.tick(); expect(order.slice(5)).toEqual(mints.slice(0, 3)); // read longest ago first
+  });
+
+  it("an event wakes the loop no sooner than minWakeGapMs after the last pass", async () => {
+    const w = await world();
+    const f = fakeDb(w.rows);
+    let passes = 0;
+    const s = new CoinStats({ db: f.db, chain: w.chain, now: () => w.T0 + passes * 100, everyMs: 60_000, minWakeGapMs: 400 });
+    const orig = s.tick.bind(s); s.tick = async () => { passes++; await orig(); };
+    const ac = new AbortController();
+    const done = s.run(ac.signal);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(passes).toBe(1);
+    (s as unknown as { wake: () => void }).wake(); // as the debounced event timer would
+    await new Promise((r) => setTimeout(r, 150));
+    expect(passes).toBe(1); // held back
+    await new Promise((r) => setTimeout(r, 400));
+    expect(passes).toBe(2);
+    ac.abort(); await done;
   });
 
   it("does not sample a migrated pool", async () => {
@@ -223,12 +326,22 @@ describe("coin stats loop", () => {
 });
 
 describe("/v1/coins rows", () => {
-  const base: CoinStatsRow = { mint: "M", holders: 0, top: [], holders_at: 100, price: 0.012, price_at: 10 * DAY_S - 20, start_price: 0.01, launched_at: 5 * DAY_S, migrated: false, now: 10 * DAY_S };
+  const base: CoinStatsRow = { mint: "M", holders: 0, top: [], holders_at: 10 * DAY_S - 100, price: 0.012, price_at: 10 * DAY_S - 20, start_price: 0.01, launched_at: 5 * DAY_S, migrated: false, now: 10 * DAY_S };
   it("serves a chain count of 0 as 0, an unread coin as null, and the meta numbers only as a fallback", () => {
-    expect(coinFigures(base, { holders: 999 })).toMatchObject({ holders: 0, holdersSource: "chain", topHolders: [], holdersAt: 100_000 });
+    expect(coinFigures(base, { holders: 999 })).toMatchObject({ holders: 0, holdersSource: "chain", topHolders: [], holdersAt: (10 * DAY_S - 100) * 1000 });
     expect(coinFigures(undefined, undefined)).toMatchObject({ holders: null, change24h: null, topHolders: [] });
     expect(coinFigures(undefined, undefined).holdersSource).toBeUndefined();
     expect(coinFigures(undefined, { holders: 12, topHolders: [{ name: "x", amount: 1 }] })).toMatchObject({ holders: 12, holdersSource: "meta", topHolders: [{ name: "x", amount: 1 }] });
+  });
+  it("does not serve a holder count the loop has not refreshed for an hour", () => {
+    const stale = { ...base, holders: 5, holders_at: 10 * DAY_S - HOLDERS_FRESH_S - 1 };
+    expect(coinFigures(stale, undefined)).toMatchObject({ holders: null, topHolders: [] });
+    expect(coinFigures(stale, undefined).holdersSource).toBeUndefined();
+    expect(coinFigures(stale, { holders: 7 })).toMatchObject({ holders: 7, holdersSource: "meta" });
+    expect(coinFigures({ ...stale, holders_at: 10 * DAY_S - HOLDERS_FRESH_S }, undefined)).toMatchObject({ holders: 5, holdersSource: "chain" });
+  });
+  it("INDEXER_COIN_STATS_MS is off at 0 or at least 5 s", () => {
+    expect([coinStatsMs(undefined), coinStatsMs("0"), coinStatsMs("-1"), coinStatsMs("abc"), coinStatsMs("100"), coinStatsMs("5000"), coinStatsMs("90000")]).toEqual([60_000, 0, 0, 0, 5000, 5000, 90_000]);
   });
   it("labels the change with its basis: 24 h against a day-old sample, since launch for a young coin", () => {
     expect(coinFigures({ ...base, ref: { at: 9 * DAY_S, price: 0.01 } }, undefined)).toMatchObject({ change24h: 20, changeBasis: "24h", changeSince: 9 * DAY_S * 1000, price: 0.012 });

@@ -534,9 +534,12 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     quietRefresh();
     if (streamKey) {
       try {
-        const s = await json<{ running: boolean; frames: number; lastFrameAt: number | null }>(`${d.proofUrl}/studio/streams/${streamKey}`);
+        const s = await json<{ running: boolean; frames: number; lastFrameAt: number | null; blockedBy?: unknown }>(`${d.proofUrl}/studio/streams/${streamKey}`);
         const live = s.running && s.lastFrameAt !== null && now() - s.lastFrameAt < 15_000;
         if (live !== st.live) set({ live });
+        // one encoder at a time: the worker says for 30 s which one held the stream when the other was refused
+        const blocked = s.blockedBy === "obs" || s.blockedBy === "phone" ? s.blockedBy : undefined;
+        if (blocked !== st.encoderBlockedBy) set({ encoderBlockedBy: blocked });
       } catch (e) {
         // The worker no longer knows this key (it restarted, or closed an idle session): the session is over, so the page stops showing "on air".
         if (e instanceof HttpFail && e.status === 404) {

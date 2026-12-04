@@ -7,7 +7,7 @@ import { HoldButton } from "@/components/ui/HoldButton";
 import { Lamp } from "@/components/brand/Logo";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
-import { cameraSupported, keepScreenOn, letScreenSleep, phoneHold, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopPhoneSession, swapPhoneStream, whipConfigured, type Facing, type PhoneSession } from "@/lib/phoneCamera";
+import { cameraSupported, keepScreenOn, letScreenSleep, phoneHold, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopPhoneSession, swapPhoneStream, whipConfigured, WhipRefused, type Facing, type PhoneSession } from "@/lib/phoneCamera";
 import { Field, StepRows } from "./shared";
 
 /** Go live: encoder details (OBS or Streamlabs), the game feed, the phone camera, and the on-air switch. */
@@ -106,7 +106,8 @@ export function GoLive() {
       keepScreenOn();
       return true;
     } catch (e) {
-      setCamError(`The phone couldn't start sending video: ${(e as Error).message}`);
+      // OBS already live, or too many phones: the server's own words say what to do
+      setCamError(e instanceof WhipRefused ? e.message : `The phone couldn't start sending video: ${(e as Error).message}`);
       return false;
     } finally {
       setSending(false);
@@ -169,6 +170,7 @@ export function GoLive() {
             {obs ? <p className="text-[12.5px] leading-relaxed text-fg-3">Stream key: leave it empty. Your key is already in the server URL, so keep that URL private. It's new every session.</p>
               : st.streamKey ? <Field label="Stream key" value={st.streamKey} mono secret /> : <div className="rounded-[14px] border border-dashed border-line-2 p-4 text-[13px] text-fg-3">{st.ingestUrl ? "Your stream key appears here when you go live. It's new every session." : "Your server URL and stream key appear here when you go live. The key is new every session."}</div>}
           </div>
+          {st.encoderBlockedBy === "phone" && <p role="alert" className="mt-4 rounded-[14px] bg-no/10 p-3.5 text-[13px] leading-relaxed text-fg-1 ring-1 ring-no/25">Your phone is live; stop it to stream from OBS.</p>}
           <p className="mt-3 text-[12.5px] leading-relaxed text-fg-3">In OBS: Settings &gt; Stream &gt; Service: Custom{ing?.whipUrl || ing?.whip || ing?.kind === "livekit" ? " (RTMP) or WHIP" : ""}. Nothing is on air until your encoder is sending.</p>
           <Micro className="mt-7">2 · Then</Micro>
           <div className="mt-3"><StepRows steps={steps} done={st.live && st.streamKey ? 3 : st.streamKey ? 1 : 0} /></div>
@@ -208,6 +210,7 @@ export function GoLive() {
             </div>
           )}
           {phone && phoneLive && <p className="mt-2 text-[12px] text-fg-3">Flip the camera after you end the stream.</p>}
+          {!camError && st.encoderBlockedBy === "obs" && <p role="alert" className="mt-4 rounded-[14px] bg-no/10 p-3.5 text-[13px] leading-relaxed text-fg-1 ring-1 ring-no/25">Your OBS stream is live; stop it to go live from the phone.</p>}
           {camError && <p role="alert" className="mt-4 rounded-[14px] bg-no/10 p-3.5 text-[13px] leading-relaxed text-fg-1 ring-1 ring-no/25">{camError}</p>}
         </div>}
 

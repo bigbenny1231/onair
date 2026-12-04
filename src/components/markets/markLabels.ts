@@ -23,7 +23,7 @@ export function markFeedLabel(p: Pick<Perp, "markEverySecs" | "lastMarkAt">, now
   const every = typeof p.markEverySecs === "number" && p.markEverySecs > 0 ? p.markEverySecs : undefined;
   const last = typeof p.lastMarkAt === "number" && p.lastMarkAt > 0 ? p.lastMarkAt : undefined;
   if (last !== undefined && nowMs - last > Math.max(60_000, (every ?? 0) * 6000)) return { live: false, text: `Last mark ${ago(nowMs - last)} ago` };
-  if (every !== undefined) return { live: true, text: `Live · ${every}s marks` };
+  if (every !== undefined) return { live: true, text: `Live · ${ago(every * 1000)} marks` };
   if (last !== undefined) return { live: true, text: "Live" };
   return { live: false, text: "Waiting for marks" };
 }

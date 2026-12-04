@@ -39,6 +39,11 @@ export function defaultWsUrl(rpcUrl: string): string {
   return u.toString();
 }
 
+/** INDEXER_COIN_STATS_MS: 0 (or anything not positive) turns the loop off; otherwise at least 5 s (default 60 s), so a typo cannot hammer the RPC. */
+export const coinStatsMs = (v: string | undefined): number => {
+  const n = Number(v ?? 60_000);
+  return Number.isFinite(n) && n > 0 ? Math.max(5000, Math.floor(n)) : 0;
+};
 const posInt = (v: string | undefined, d: number): number => {
   const x = Number(v);
   return v && Number.isFinite(x) && x >= 1 ? Math.floor(x) : d;
@@ -69,7 +74,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): IndexerConfig 
     backfillLimit: Number(env.INDEXER_BACKFILL_LIMIT ?? 20000),
     finalityMs: Number(env.INDEXER_FINALITY_MS ?? 4000),
     /** Show Coin stats pass (holders, price samples); 0 turns the loop off. */
-    coinStatsMs: Math.max(0, Number(env.INDEXER_COIN_STATS_MS ?? 60_000) || 0),
+    coinStatsMs: coinStatsMs(env.INDEXER_COIN_STATS_MS),
     /** Seconds between stored price samples of a coin (the 24 h change reads them). */
     coinSampleSecs: posInt(env.INDEXER_COIN_SAMPLE_SECS, 300),
     wsMaxPerIp: Number(env.INDEXER_WS_MAX_PER_IP ?? 20),

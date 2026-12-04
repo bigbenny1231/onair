@@ -113,7 +113,10 @@ coin-stats loop (`src/coin-stats.ts`, table `coin_stats` / `coin_prices`; `INDEX
   (numbers an admin published, only when the chain has not been read); `holders: null` = unknown, `0` = nobody holds any.
   `topHolders`: the ten largest, `{ wallet, name, amount }` with `amount` in millions of tokens. A coin's holders are read again
   when its pool's sqrt price moved (a swap; the DBC program itself is not followed), on an onair_coins vote / veto event, and at
-  least every 5 minutes; a failing read backs off per mint (doubling from one pass up to 30 minutes).
+  least every 5 minutes, but never twice within 60 s, at most 10 mints a pass (longest unread first), and only with the pool and
+  its config read; the scan fetches a 77-byte slice per account (owner, amount, state). A failing read backs off per mint
+  (doubling from one pass up to 30 minutes). A count older than an hour is served as unknown (or the meta numbers).
+  `INDEXER_COIN_STATS_MS` is 0 (off) or at least 5000.
 - `price`: SOL-equivalent per whole token from the DBC pool's sqrt price, `(sqrtPrice / 2^64)^2 x 10^decimals / quotePerSol`
   (Play 1e8, Real 1e9: the app's `coinCurve.ts priceAtSqrt`); absent once the pool migrated.
 - `change24h` (percent): `(price now - price then) / price then`. `changeBasis: "24h"` measures against the stored sample

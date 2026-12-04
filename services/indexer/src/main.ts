@@ -40,13 +40,14 @@ log("ingester running");
 const coinStatsStop = new AbortController();
 const coinStats = new CoinStats({ db, chain: rpcCoinChain(client.rpc as never), log, everyMs: cfg.coinStatsMs, sampleEverySecs: cfg.coinSampleSecs });
 ingestor.on("event", (e) => coinStats.noteEvent(e));
-if (cfg.coinStatsMs > 0) void coinStats.run(coinStatsStop.signal);
+const coinStatsDone = cfg.coinStatsMs > 0 ? coinStats.run(coinStatsStop.signal) : Promise.resolve();
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, async () => {
     coinStatsStop.abort();
     await ingestor.stop();
     server.close();
+    await coinStatsDone; // the pass in flight finishes its writes before the pool closes
     await db.close();
     process.exit(0);
   });

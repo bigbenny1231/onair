@@ -75,17 +75,23 @@ export interface CoinStatsRow {
   ref?: { at: number; price: number } | null; now?: number;
 }
 
+/** A stored holder count older than this (s) is stale: served as unknown (or the meta numbers), never as current. */
+export const HOLDERS_FRESH_S = 3600;
+
 /**
  * A coin row's holders, top holders, price and change. Holders and top holders: the chain count (holdersSource "chain"), else
- * numbers an admin published in meta ("meta"), else null (unknown; 0 is a real count). change24h is a percent: against the
+ * numbers an admin published in meta ("meta"), else null (unknown; 0 is a real count). A chain count older than
+ * HOLDERS_FRESH_S (the loop has not managed to read the coin for an hour) is not served as current. change24h is a percent: against the
  * price ~24 h ago (changeBasis "24h") or, for a coin younger than 24 h, since launch ("since_launch"); null when unknown.
  */
 export function coinFigures(st: CoinStatsRow | undefined, m: Json | undefined): Json {
   const out: Json = {};
-  if (st && st.holders != null) Object.assign(out, { holders: Number(st.holders), holdersSource: "chain", holdersAt: n(st.holders_at) * 1000, topHolders: Array.isArray(st.top) ? st.top : [] });
+  const nowS = st?.now ?? Math.floor(Date.now() / 1000);
+  const fresh = !!st && st.holders != null && st.holders_at != null && nowS - Number(st.holders_at) <= HOLDERS_FRESH_S;
+  if (st && fresh) Object.assign(out, { holders: Number(st.holders), holdersSource: "chain", holdersAt: n(st.holders_at) * 1000, topHolders: Array.isArray(st.top) ? st.top : [] });
   else if (typeof m?.holders === "number") Object.assign(out, { holders: m.holders, holdersSource: "meta", topHolders: (m.topHolders as unknown[]) ?? [] });
   else Object.assign(out, { holders: null, topHolders: (m?.topHolders as unknown[]) ?? [] });
-  const ch = st ? coinChange({ price: st.price == null ? null : Number(st.price), priceAt: st.price_at == null ? null : Number(st.price_at), startPrice: st.start_price == null ? null : Number(st.start_price), launchedAt: st.launched_at == null ? null : Number(st.launched_at), migrated: !!st.migrated }, st.ref ?? null, st.now ?? Math.floor(Date.now() / 1000)) : null;
+  const ch = st ? coinChange({ price: st.price == null ? null : Number(st.price), priceAt: st.price_at == null ? null : Number(st.price_at), startPrice: st.start_price == null ? null : Number(st.start_price), launchedAt: st.launched_at == null ? null : Number(st.launched_at), migrated: !!st.migrated }, st.ref ?? null, nowS) : null;
   if (ch) Object.assign(out, { change24h: +(ch.change * 100).toFixed(2), changeBasis: ch.basis, changeSince: ch.since * 1000 });
   else if (typeof m?.change24h === "number") Object.assign(out, { change24h: m.change24h, changeBasis: "24h" });
   else out.change24h = null;

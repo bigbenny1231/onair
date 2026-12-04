@@ -11,7 +11,9 @@
 #
 # A path is the stream's public on-chain address. Who may publish is decided by the proof worker (POST /mediamtx/auth): RTMP to <addr> and
 # WHIP to src/<addr> only while that stream has a live Studio session, with that session's secret key; RTSP to <addr> only from loopback as
-# user "transcoder" with ONAIR_TRANSCODER_PASS. Reading is public and not asked (HLS, WebRTC; RTSP is internal).
+# user "transcoder" with ONAIR_TRANSCODER_PASS (visible to host users via ps, hence the loopback rule). One encoder at a time: an RTMP publish
+# is refused while the phone is live and a WHIP publish while OBS is, and at most PROOF_MAX_LIVE_WHIP phones are live at once.
+# Reading is public and not asked (HLS, WebRTC; RTSP is internal).
 # Any key can also be set from the environment as MTX_<KEY IN CAPITALS> (MediaMTX's own override): compose sets
 # MTX_WEBRTCADDITIONALHOSTS to the box's public address.
 # Keys checked against MediaMTX v1.12.3's sample mediamtx.yml and README.
@@ -90,7 +92,8 @@ srt: no
 # ---- paths: only a base58 address (and the phone's src/<address>) is a path; anything else is refused (no all_others entry)
 pathDefaults:
   source: publisher
-  # a phone or OBS that dropped and reconnects with the same key takes its path back at once (and the transcoder takes <addr> back after a restart)
+  # a phone or OBS that dropped and reconnects with the same key takes its path back at once (and the transcoder takes <addr> back after a restart).
+  # OBS and the phone never take <addr> from each other: the proof worker refuses either one while the other is live (one encoder at a time).
   overridePublisher: yes
   record: no
   # readers of one path at a time (HLS muxer, WebRTC viewers, RTMP/RTSP readers, the proof worker): reads are public, so they are capped

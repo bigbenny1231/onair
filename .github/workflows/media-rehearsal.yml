@@ -15,6 +15,8 @@
 #   8. AAC for phones: a werift WHIP client sends real H.264 + Opus (FFmpeg test pattern and tone over RTP) to src/<addr>; MediaMTX's runOnReady
 #      FFmpeg republishes it to <addr> (video copied, audio AAC); /hls/<addr>/ through Caddy has avc1 + mp4a (AAC-LC) init sections and no Opus
 #      (ffprobe); the proof worker gets frames from <addr>; when the publisher stops, the FFmpeg exits.
+#  11. One encoder at a time: OBS is refused while the phone is live and the phone while OBS is (the refusal carries the words the app shows);
+#      the live one keeps <addr> with no flapping.
 #   9. The transcoder's RTSP publish to <addr> is refused with a wrong password, and with the right one from another container; a WHIP publish
 #      straight to <addr> is refused even with the session's key.
 # Then the media review fixes: MediaMTX's control API is refused without the worker's own password; HLS keeps playing (no 401, no login
@@ -322,7 +324,7 @@ jobs:
           code=$(curl -sk -o /dev/null -w '%{http_code}' "https://localhost/hls/src/$ADDR/index.m3u8"); [ "$code" = 404 ] || { echo "FAIL: /hls/src/<addr>/ answered $code"; exit 1; }
           # cost of one phone: the container, and the FFmpeg alone (RSS, CPU over 10 s)
           docker stats --no-stream "$($DC ps -q mediamtx)"
-          $DC exec -T mediamtx sh -c 'p=$(pgrep ffmpeg | head -1); [ -n "$p" ] || exit 1; t() { awk "{print \$14+\$15}" /proc/$p/stat; }; a=$(t); sleep 10; b=$(t); echo "FFmpeg (one phone): $(grep VmRSS /proc/$p/status | tr -s " "), CPU $(( (b - a) )) ticks in 10 s = $(( (b - a) / 10 ))% of one core"; echo "mediamtx: $(grep VmRSS /proc/1/status | tr -s " ")"'
+          $DC exec -T mediamtx sh -c 'p=$(pgrep ffmpeg | head -1); [ -n "$p" ] || exit 1; t() { awk "{print \$14+\$15}" /proc/$p/stat; }; a=$(t); sleep 10; b=$(t); echo "FFmpeg (one phone): $(grep VmRSS /proc/$p/status | tr -s " "), CPU $(( (b - a) )) ticks in 10 s = $(( (b - a) / 10 ))% of one core"; echo "mediamtx: $(grep VmRSS /proc/$(pgrep -x mediamtx)/status | tr -s " ")"'
           # the proof worker reads <addr> (the transcoded stream) and gets new frames from it
           for _ in $(seq 1 20); do
             info=$(curl -skf "https://localhost/proof/studio/streams/$KEY")
@@ -340,7 +342,12 @@ jobs:
           for _ in $(seq 1 10); do [ -z "$($DC exec -T mediamtx sh -c 'pgrep ffmpeg || true')" ] && { gone=1; break; }; sleep 1; done
           [ -n "$gone" ] || { $DC exec -T mediamtx ps; echo "FAIL: FFmpeg still runs 10 s after the publisher stopped"; exit 1; }
           $DC logs --no-log-prefix --since 1m mediamtx | grep -E "\[path src/$ADDR\] runOnReady command stopped|aac: ffmpeg for src/$ADDR exited" || { echo "FAIL: runOnReady was not stopped"; exit 1; }
-          if $DC logs --no-log-prefix mediamtx | grep -E 'transcoder:[0-9a-f]{16}'; then echo "FAIL: the transcoder password reached the log"; exit 1; fi
+          # the raw password value never reaches a log
+          TPASS=$(sed -n 's/^MEDIAMTX_TRANSCODER_PASS=//p' deploy/.env); [ ${#TPASS} -ge 32 ] || { echo "FAIL: no transcoder password in deploy/.env"; exit 1; }
+          for svc in mediamtx proof-worker caddy; do
+            if $DC logs --no-log-prefix "$svc" 2>&1 | grep -qF "$TPASS"; then echo "FAIL: the transcoder password reached the $svc log"; exit 1; fi
+          done
+          if grep -qF "$TPASS" "$RUNNER_TEMP/whip-media.log"; then echo "FAIL: the transcoder password reached the client log"; exit 1; fi
           echo "CHECK 8 PASS"
 
       - name: "Check 9: the transcoder's RTSP publish needs its password and loopback; WHIP straight to <addr> is refused even with the key"
@@ -370,6 +377,67 @@ jobs:
             if (r.headers.get("location") || !(r.status === 401 || (r.status === 400 && /authentication failed/.test(b)))) process.exit(1);
           ' "$ADDR" "$KEY" "$(cat "$RUNNER_TEMP/offer.sdp")" || { echo "FAIL: WHIP to <addr> was not refused"; exit 1; }
           echo "CHECK 9 PASS"
+
+      - name: "Check 11: OBS and the phone never fight over <addr>: the second encoder is refused (with words the app shows), the first keeps the stream"
+        run: |
+          set -euo pipefail
+          npub() { $DC logs --no-log-prefix --since "$1" mediamtx 2>&1 | grep -cE "$2" || true; }
+          RTSP_PUB="\[RTSP\] \[session [0-9a-f]+\] is publishing to path '$ADDR'"
+          RTMP_PUB="\[RTMP\] \[conn [0-9.:]+\] is publishing to path '$ADDR'"
+          echo "=== A: the phone is live, then OBS tries"
+          sleep 2 # --since has whole seconds: keep check 9's last refusal out of this window
+          a=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          (set +e; cd "$RUNNER_TEMP/whip" && WHIP_URL="https://localhost/whip/src/$ADDR/whip" WHIP_TOKEN="publisher:$KEY" DURATION_S=60 FFMPEG="$RUNNER_TEMP/bin/ffmpeg" NODE_TLS_REJECT_UNAUTHORIZED=0 \
+            node whip-publish.mjs > "$RUNNER_TEMP/whip-fight.log" 2>&1; echo "exit $?" >> "$RUNNER_TEMP/whip-fight.log") &
+          for _ in $(seq 1 30); do [ "$(npub "$a" "$RTSP_PUB")" -ge 1 ] && break; sleep 1; done
+          [ "$(npub "$a" "$RTSP_PUB")" = 1 ] || { cat "$RUNNER_TEMP/whip-fight.log"; echo "FAIL: the phone's transcoder did not take <addr>"; exit 1; }
+          # OBS with the session's key, 10 s in real time: refused by the auth hook while the phone is live
+          if timeout 40 docker run --rm --network host --entrypoint ffmpeg onair/proof-worker:local -hide_banner -loglevel error -re \
+              -f lavfi -i testsrc=size=640x360:rate=30 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 10 \
+              -c:v libx264 -profile:v baseline -preset veryfast -pix_fmt yuv420p -g 30 -c:a aac -ar 48000 -f flv "$INGEST"; then
+            echo "FAIL: OBS was let publish over a live phone"; exit 1
+          fi
+          sleep 8 # long enough for MediaMTX's 5 s restart of a kicked transcoder to show up as a second publish
+          $DC logs --no-log-prefix --since "$a" mediamtx | grep -v 'no stream is available' | tail -15
+          [ "$(npub "$a" "$RTMP_PUB")" = 0 ] || { echo "FAIL: OBS published"; exit 1; }
+          [ "$(npub "$a" "$RTSP_PUB")" = 1 ] || { echo "FAIL: the transcoder lost <addr> and took it back (flapping)"; exit 1; }
+          [ "$(npub "$a" 'runOnReady command (started|stopped)')" = 1 ] || { echo "FAIL: the phone's FFmpeg was restarted"; exit 1; }
+          # the live phone's own session (a refused publish closes its session with "authentication failed")
+          ws=$($DC logs --no-log-prefix --since "$a" mediamtx | sed -n "s/.*\[WebRTC\] \[session \([0-9a-f]*\)\] is publishing to path 'src\/$ADDR'.*/\1/p" | sed -n 1p)
+          [ -n "$ws" ] && [ "$(npub "$a" "\[WebRTC\] \[session $ws\] closed")" = 0 ] || { echo "FAIL: the phone's WebRTC session ($ws) was closed"; exit 1; }
+          info=$(curl -skf "https://localhost/proof/studio/streams/$KEY"); echo "$info"
+          node -e 'if (JSON.parse(process.argv[1]).blockedBy !== "phone") { console.error("FAIL: the session does not say the phone held the stream"); process.exit(1) }' "$info"
+          pkill -TERM -f whip-publish.mjs || true
+          for _ in $(seq 1 15); do grep -q '^exit' "$RUNNER_TEMP/whip-fight.log" && break; sleep 1; done
+          cat "$RUNNER_TEMP/whip-fight.log"
+          for _ in $(seq 1 10); do [ -z "$($DC exec -T mediamtx sh -c 'pgrep ffmpeg || true')" ] && break; sleep 1; done
+          sleep 5 # the worker reads MediaMTX's publishers every 2 s
+          echo "=== B: OBS is live, then the phone tries"
+          b=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          docker run -d --name pub-obs --network host --entrypoint ffmpeg onair/proof-worker:local -hide_banner -loglevel warning -re \
+            -f lavfi -i testsrc=size=640x360:rate=30 -f lavfi -i sine=frequency=550:sample_rate=48000 -t 30 \
+            -c:v libx264 -profile:v baseline -preset veryfast -tune zerolatency -pix_fmt yuv420p -g 30 -c:a aac -ar 48000 -f flv "$INGEST"
+          for _ in $(seq 1 20); do [ "$(npub "$b" "$RTMP_PUB")" -ge 1 ] && break; sleep 1; done
+          [ "$(npub "$b" "$RTMP_PUB")" = 1 ] || { echo "FAIL: OBS did not publish"; exit 1; }
+          set +e
+          (cd "$RUNNER_TEMP/whip" && WHIP_URL="https://localhost/whip/src/$ADDR/whip" WHIP_TOKEN="publisher:$KEY" DURATION_S=10 FFMPEG="$RUNNER_TEMP/bin/ffmpeg" NODE_TLS_REJECT_UNAUTHORIZED=0 \
+            node whip-publish.mjs > "$RUNNER_TEMP/whip-refused.log" 2>&1)
+          rc=$?
+          set -e
+          grep -v NODE_TLS "$RUNNER_TEMP/whip-refused.log"
+          [ "$rc" != 0 ] || { echo "FAIL: the phone was let publish over a live OBS"; exit 1; }
+          # the app reads the reason and the words out of MediaMTX's answer (src/lib/phoneCamera.ts whipRefusal)
+          grep -qF 'obs_live: Your OBS stream is live; stop it to go live from the phone' "$RUNNER_TEMP/whip-refused.log" || { echo "FAIL: the refusal does not carry the words for the creator"; exit 1; }
+          sleep 6
+          [ "$(npub "$b" "$RTMP_PUB")" = 1 ] || { echo "FAIL: OBS lost <addr> (flapping)"; exit 1; }
+          [ "$(npub "$b" "$RTSP_PUB")" = 0 ] || { echo "FAIL: a transcoder published over OBS"; exit 1; }
+          [ "$(npub "$b" 'runOnReady command started')" = 0 ] || { echo "FAIL: the phone's path went live"; exit 1; }
+          info=$(curl -skf "https://localhost/proof/studio/streams/$KEY"); echo "$info"
+          node -e 'if (JSON.parse(process.argv[1]).blockedBy !== "obs") { console.error("FAIL: the session does not say OBS held the stream"); process.exit(1) }' "$info"
+          rc=$(timeout 40 docker wait pub-obs); docker logs pub-obs 2>&1 | tail -5
+          [ "$rc" = 0 ] || { echo "FAIL: OBS was cut off ($rc)"; exit 1; }
+          docker rm pub-obs >/dev/null
+          echo "CHECK 11 PASS"
 
       - name: "Review fix 2: MediaMTX's control API is refused to anyone but the proof worker's own credentials"
         run: |
@@ -401,16 +469,25 @@ jobs:
           NODE_TLS_REJECT_UNAUTHORIZED=0 HLS_BASE="https://localhost/hls/$ADDR" HLS_WAIT_S=20 node $MEDIA/hls-check.mjs > /dev/null 2>&1 || { echo "FAIL: no HLS before the worker stop"; exit 1; }
           $DC stop proof-worker
           [ "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/proof/healthz)" = 502 ] || { echo "FAIL: the proof worker still answers"; exit 1; }
+          # Progress is the index of the newest segment (EXT-X-MEDIA-SEQUENCE + the segments listed), not EXT-X-MEDIA-SEQUENCE alone: that is
+          # the first segment of the sliding window, which stays 0 until the muxer holds hlsSegmentCount (7) segments of 2 s, about 16 s after
+          # it starts, longer than this whole loop when the worker stops quickly. The stream itself never stalled when it read 0 0 0 0.
+          newest() {
+            local m
+            m=$(curl -sk "https://localhost/hls/$ADDR/index.m3u8" | grep -v '^#' | grep . | sed -n 1p)
+            curl -sk "https://localhost/hls/$ADDR/$m" | awk -F: '/^#EXT-X-MEDIA-SEQUENCE:/ {s = $2} /^#EXTINF/ {n++} END {print s + n}'
+          }
           seqs=""
           for i in 1 2 3 4; do
             NODE_TLS_REJECT_UNAUTHORIZED=0 HLS_BASE="https://localhost/hls/$ADDR" HLS_WAIT_S=1 ORIGIN="$CORS" EXPECT_CACHE="public, max-age=1" EXPECT_ACAO="$CORS" \
               node $MEDIA/hls-check.mjs > "$RUNNER_TEMP/hls-$i.txt" 2>&1 || { cat "$RUNNER_TEMP/hls-$i.txt"; echo "FAIL: HLS stopped playing with the proof worker down"; exit 1; }
             curl -sk -D - -o /dev/null "https://localhost/hls/$ADDR/index.m3u8" | grep -i '^www-authenticate' && { echo "FAIL: a viewer would be asked to log in"; exit 1; }
-            seqs="$seqs $(grep -o 'EXT-X-MEDIA-SEQUENCE:[0-9]*' "$RUNNER_TEMP/hls-$i.txt" | head -1 | cut -d: -f2)"
+            seqs="$seqs $(newest)"
             sleep 3
           done
-          echo "media sequence while the worker was down:$seqs"
-          set -- $seqs; [ "$4" -gt "$1" ] || { echo "FAIL: the playlist did not advance"; exit 1; }
+          echo "newest segment while the worker was down:$seqs"
+          # 4 reads about 4 s apart: at 2 s a segment, the newest segment moves by several
+          set -- $seqs; [ "$1" -ge 1 ] && [ "$4" -ge $(( $1 + 2 )) ] || { echo "FAIL: the playlist did not advance"; exit 1; }
           $DC start proof-worker
           for _ in $(seq 1 60); do curl -skf -o /dev/null https://localhost/proof/healthz && break; sleep 1; done
           sleep 3
@@ -473,11 +550,11 @@ jobs:
           for s in caddy mediamtx proof-worker; do echo "===== $s"; $DC logs --no-log-prefix --tail 400 $s || true; done
           docker logs pub-right 2>&1 | tail -50 || true
           docker logs pub-long 2>&1 | tail -50 || true
-          for f in whip-media whip-kick; do echo "===== $f"; cat "$RUNNER_TEMP/$f.log" 2>/dev/null || true; done
+          for f in whip-media whip-fight whip-refused whip-kick; do echo "===== $f"; cat "$RUNNER_TEMP/$f.log" 2>/dev/null || true; done
 
       - name: Tear down
         if: always()
         run: |
           $DC down -v --remove-orphans || true
-          docker rm -f pub-right pub-long >/dev/null 2>&1 || true
+          docker rm -f pub-right pub-long pub-obs >/dev/null 2>&1 || true
           rm -f deploy/.env
