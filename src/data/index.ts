@@ -300,7 +300,7 @@ export const pxPer1K = (solPerToken: number, mode: Mode) => { const v = solPerTo
 const smallPx = (v: number, below = 0.01) => (v > 0 && v < below ? v.toPrecision(2) : undefined);
 export const coinPxLabel = (sym: string, mode: Mode) => (api.coins.graduated?.(sym) ? "Graduated" : pxPer1K(api.coins.price(sym), mode));
 /** A price of 0 is one not read yet (Solana mode, before the pool): "—", never a price of zero. */
-export const coinPxFmt = (mode: Mode) => (v: number) => (!(v > 0) ? "—" : smallPx(v) ?? (mode === "play" ? fmt(v, v < 100 ? 1 : 0) : v.toFixed(3)));
+export const coinPxFmt = (mode: Mode) => (v: number) => (!(v > 0) ? "—" : smallPx(v, mode === "play" ? 1 : 0.01) ?? (mode === "play" ? fmt(v, v < 100 ? 1 : 0) : v.toFixed(3)));
 /** SOL needed (from the current curve) to end up holding `tokens` more. Binary search on the quote. */
 export const costForTokens = (sym: string, tokens: number) => {
   if (tokens <= 0) return 0;

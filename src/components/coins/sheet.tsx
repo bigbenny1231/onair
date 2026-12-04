@@ -63,7 +63,8 @@ export function CoinBuy({ sym, focus, onBought, className }: { sym: string; focu
         <div className="mt-2 flex items-center gap-3">
           <Coin sym={sym} size={34} />
           <div className="num min-w-0 flex-1 text-[19px] font-semibold leading-tight tracking-[-0.02em]">+{compact(Math.round(q.tokens))} <span className="text-[13px] font-medium text-fg-3">${sym}</span></div>
-          <AnimatePresence mode="popLayout"><motion.span key={lvlAfter.idx} initial={{ y: 8, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -8, opacity: 0 }} transition={spring.snappy}><LevelPill c={c} idx={lvlAfter.idx} size="sm" /></motion.span></AnimatePresence>
+          {/* No holder levels set: there is no level to show (it would read "Not a holder" after a buy). */}
+          {c.perks.length > 0 && <AnimatePresence mode="popLayout"><motion.span key={lvlAfter.idx} initial={{ y: 8, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -8, opacity: 0 }} transition={spring.snappy}><LevelPill c={c} idx={lvlAfter.idx} size="sm" /></motion.span></AnimatePresence>}
         </div>
         <div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>You'll hold {compact(Math.round(after))}</span><span>avg {pxPer1K(q.avg, mode)} / 1K</span></div>
         {newly.length > 0 && <ul className="mt-3 space-y-1.5 border-t border-line-1 pt-3">{newly.map((p) => <motion.li key={p.tier} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={spring.smooth} className="flex items-center gap-2 text-[12.5px]"><span className="grid h-5 w-5 place-items-center rounded-full text-ink-0" style={{ background: c.hue }}><Icon name="check" size={11} /></span><span className="font-semibold">{p.name}</span></motion.li>)}</ul>}
