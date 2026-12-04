@@ -44,7 +44,7 @@ export interface Config {
      * MediaMTX media server (PROOF_MEDIAMTX_RTSP): creators publish to MediaMTX (OBS over RTMP, a phone over WHIP), viewers watch its HLS,
      * and the worker reads each session's frames back over RTSP. Takes precedence over LiveKit and the worker's own RTMP gate.
      */
-    mediamtx: { rtspBase: string; publicRtmp: string; publicWhip?: string; publicHls?: string; apiUrl?: string; /** PROOF_MEDIAMTX_API_PASS: Basic worker:<pass> on MediaMTX's control API */ apiPass?: string; /** PROOF_MEDIAMTX_TRANSCODER_PASS: MediaMTX's FFmpeg (phone audio to AAC) publishes to <stream address> over RTSP as transcoder:<pass> */ transcoderPass?: string } | null;
+    mediamtx: { rtspBase: string; publicRtmp: string; publicWhip?: string; publicHls?: string; apiUrl?: string; /** PROOF_MEDIAMTX_API_PASS: Basic worker:<pass> on MediaMTX's control API */ apiPass?: string; /** PROOF_MEDIAMTX_TRANSCODER_PASS: MediaMTX's FFmpeg (phone audio to AAC) publishes to <stream address> over RTSP as transcoder:<pass> */ transcoderPass?: string; /** PROOF_MAX_LIVE_WHIP: phones live at once (each costs one AAC FFmpeg in the mediamtx container); 0 = no cap */ maxLiveWhip: number } | null;
     /** Live sessions are written here and reloaded at start, so a restart does not drop an open session (D). */
     sessionFile: string;
     livekitInput: "rtmp" | "whip";
@@ -126,6 +126,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
                 apiUrl: s(env.PROOF_MEDIAMTX_API)?.replace(/\/+$/, ""),
                 apiPass: s(env.PROOF_MEDIAMTX_API_PASS) ?? undefined,
                 transcoderPass: s(env.PROOF_MEDIAMTX_TRANSCODER_PASS) ?? undefined,
+                maxLiveWhip: num(env.PROOF_MAX_LIVE_WHIP, 10, "PROOF_MAX_LIVE_WHIP", 0),
               }
             : null,
           sessionFile: env.PROOF_STUDIO_SESSION_FILE ?? `${env.PROOF_DATA_DIR ?? "/data"}/studio-sessions.json`,

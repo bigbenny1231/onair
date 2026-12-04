@@ -142,7 +142,7 @@ async function main() {
     studio = new StudioSessions({
       worker, ingress, feedKeys, feedDeriver, coreProgram: address(cfg.studio.coreProgramId),
       audience: cfg.studio.audience, replayFile: cfg.studio.replayFile, limits: cfg.studio.limits, sessionFile: cfg.studio.sessionFile,
-      mediaApiPass: cfg.studio.mediamtx?.apiPass, transcoderPass: cfg.studio.mediamtx?.transcoderPass, log: (level, msg, fields) => logger.log(level, msg, fields),
+      mediaApiPass: cfg.studio.mediamtx?.apiPass, transcoderPass: cfg.studio.mediamtx?.transcoderPass, maxLiveWhip: cfg.studio.mediamtx?.maxLiveWhip, log: (level, msg, fields) => logger.log(level, msg, fields),
       budget: cfg.chain === "solana" ? new PayerBudget({ ...cfg.studio.budget, alert: (m) => logger.log("warn", m) }) : undefined,
       // the payer's address is where a creator without a bond prepays its frame fees; with no separate payer the first feed key pays
       ...(cfg.chain === "solana" ? { minBondLamports: cfg.studio.budget.minBondLamports, coverPlayBonds: cfg.studio.budget.bondMultiple === 0, callFeeLamports: cfg.studio.budget.lamportsPerCall, payerAddress: cfg.payerKeypair ? (await loadKeypairFile(cfg.payerKeypair)).address as string : feedKeys[0] } : {}),
@@ -152,6 +152,9 @@ async function main() {
 
   const sweeper = setInterval(() => { void studio?.sweep(); void worker.pruneFrames().catch(() => undefined); }, 60_000);
   sweeper.unref();
+  // MediaMTX's publishers, for the auth hook's one-encoder-at-a-time check and phone cap (the hook itself cannot ask MediaMTX)
+  const publishersWatch = setInterval(() => void studio?.refreshPublishers(), 2_000);
+  publishersWatch.unref();
   const server = createProofServer(worker, store, cfg.token, logger, {
     studio,
     trustProxy: cfg.trustProxy,
@@ -178,6 +181,7 @@ async function main() {
     logger.log("info", "proof worker stopping");
     if (repost) clearInterval(repost);
     clearInterval(sweeper);
+    clearInterval(publishersWatch);
     server.close();
     await studio?.shutdown();
     await worker.shutdown();
