@@ -199,6 +199,19 @@ export async function spend(b: Bucket, maxMs: number, sleep: (ms: number) => Pro
   return true;
 }
 
+/**
+ * Waits at most `maxMs` until every bucket has a token, then takes one from each: a bucket that has one is not spent while another
+ * still refuses (a send token is not lost when the shared budget then says no).
+ */
+export async function spendAll(bs: Bucket[], maxMs: number, sleep: (ms: number) => Promise<unknown> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<boolean> {
+  for (let waited = 0; ; ) {
+    const w = Math.max(...bs.map((b) => b.waitMs(1)));
+    if (w === 0) { for (const b of bs) b.take(1); return true; }
+    if (waited + w > maxMs) return false;
+    await sleep(w); waited += w;
+  }
+}
+
 export interface ForwardStats { upstream: number; upstream429: number; upstreamFailed: number; fallback: number; fallbackFailed: number; sendFallback: number; refusedBusy: number }
 export interface Forwarder {
   /** the whole gate's upstream budget, and the sends' own */ up: Bucket; sends: Bucket;
@@ -210,21 +223,23 @@ export interface Forwarder {
 
 /**
  * One call for the app: the private RPC within its shared budget (sends within their own as well). A read the private RPC cannot take
- * (out of budget, 429, down) goes to the fallback once, when one is set. So does a send: the app's client never retries a refused send, so
- * a send over the send budget, answered 429, or lost to a failing private RPC is handed to the public RPC rather than refused (one signed
- * transaction sent twice lands at most once). With a fallback a send waits only briefly for the private RPC's send budget; without one it
+ * (out of budget, 429, down) goes to the fallback once, when one is set. A send goes to the fallback only when the private RPC never saw it:
+ * no token in the send or shared budget, or an HTTP 429 (the app's client never retries a refused send). A send that timed out or got a
+ * 5xx / garbled answer may have been accepted: handing it to the public RPC could answer "already processed" or "blockhash not found" for a
+ * bet that landed, so the private RPC's error is the answer. With a fallback a send waits only briefly for its budgets; without one it
  * waits up to 3 s and is then answered busy.
  */
 export async function forward(c: RpcCall, f: Forwarder): Promise<Answer> {
   const isSend = c.method === "sendTransaction";
   const sendWait = f.fallback ? 250 : 3000;
   let why: unknown;
-  if ((!isSend || (await spend(f.sends, sendWait, f.sleep))) && (await spend(f.up, isSend ? sendWait : 1500, f.sleep))) {
+  // a send needs a token from both budgets; neither is spent unless both have one
+  if (isSend ? await spendAll([f.sends, f.up], sendWait, f.sleep) : await spend(f.up, 1500, f.sleep)) {
     f.stats.upstream++;
     try { return await f.primary(c); }
     catch (e) { if (e instanceof Busy) f.stats.upstream429++; else f.stats.upstreamFailed++; why = e; }
   } else why = new Busy();
-  if (f.fallback) {
+  if (f.fallback && (!isSend || why instanceof Busy)) {
     f.stats.fallback++;
     if (isSend) f.stats.sendFallback++;
     try { return await f.fallback(c); } catch (e) { f.stats.fallbackFailed++; why = e; }

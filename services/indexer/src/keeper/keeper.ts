@@ -242,6 +242,13 @@ export function refusedForGood(e: unknown): boolean {
   if (!e.errorName && e.code === undefined) return false;
   return !e.errorName || !TIMING_ERRORS.has(e.errorName);
 }
+/** A send refused for its blockhash (BlockhashNotFound, expired): the message or any cause in its chain says so. */
+export function blockhashError(e: unknown): boolean {
+  for (let x: unknown = e, d = 0; x && d < 6; x = (x as { cause?: unknown }).cause, d++) {
+    if (/blockhash ?not ?found|blockhash.*expired|expired.*blockhash/i.test(String((x as Error).message ?? x))) return true;
+  }
+  return false;
+}
 /** Something in these actions was sent (not merely a backed-off refusal repeated from memory). */
 const sentAny = (acts: readonly KeeperAction[]) => acts.some((a) => !a.backedOff);
 
@@ -1191,7 +1198,9 @@ export class Keeper {
       this.log("keeper action", { action, target: market, signature });
       return { action, target: market, ok: true, signature };
     } catch (e) {
-      this.pokeHash = null; // an expired or unknown blockhash is the likely cause: the next poke reads a fresh one
+      // An expired or unknown blockhash: the next poke reads a fresh one. Anything else (a 429 storm) keeps the cached one, so a
+      // rate-limited RPC is not also asked for a blockhash per poke.
+      if (blockhashError(e)) this.pokeHash = null;
       this.log("keeper action refused", { action, target: market, error: (e as Error).message });
       return { action, target: market, ok: false, error: (e as Error).message };
     }
