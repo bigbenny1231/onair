@@ -87,6 +87,8 @@ export interface PerpQuote { notional: number; openFee: number; knockOut: number
 export interface PerkTier { tier: string; name: string; hold: number; desc: string; icon: "chat" | "vote" | "spark" | "gift" | "studio" }
 export interface Vote {
   id: string; q: string; options: [string, string]; split: number; endsIn: string; spawnsMarket: boolean;
+  /** Solana mode: when the vote ends (unix ms, from the chain). */
+  endsAt?: number;
   /** Solana mode: the vote on chain (a holder's tokens are locked on a side until it ends). */
   chain?: { open: boolean; passed?: boolean; canExecute: boolean; /** A passed spend vote (holder fund or holder base): it can be paid out once its payee timelock ran, and a holder with 1% of the supply may veto it while it runs. */ spend?: { canPay: boolean; canVeto: boolean; timelockEndsAt?: number; /** the vote is still open: a veto staked now counts twice and decides when the vote is settled */ vetoWhileOpen?: boolean; /** while open: the stake still counts twice (false in the vote's last 5 minutes, when it counts once) */ vetoDoubles?: boolean; vetoed?: boolean; /** the wallet staked tokens against it (held in the vote's escrow) and whether the lock ran out so they can be taken back */ vetoStaked?: boolean; canReleaseVeto?: boolean }; /** the wallet's own lock: side, and whether it can take its tokens back */ mine?: { option: number; canUnlock: boolean }; /** yes and no tokens locked, whole tokens */ tally: [number, number] };
 }

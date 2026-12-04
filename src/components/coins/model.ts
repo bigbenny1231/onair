@@ -1,6 +1,6 @@
 /** Show Coin view-model: holder level, next level, costs and live holder moments, all derived from the data layer. */
 import { useEffect, useState } from "react";
-import { api, coins, costForTokens, questions, streams, useCatalogVersion, useWallet } from "@/data";
+import { api, coins, costForTokens, streams, useCatalogVersion, useWallet } from "@/data";
 import type { Coin, Mode, PerkTier, Position } from "@/data/types";
 import { useUI } from "@/state/ui";
 
@@ -35,25 +35,26 @@ export function useShowCoin(sym?: string) {
 }
 
 /* ---------- live holder moments (what holding does for you in THIS stream, right now) ---------- */
-const T0 = Date.now();
-const seedOf = (s: string) => { let h = 7; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) % 997; return h; };
-/** Seconds left on a looping holder window, so the countdown always reads as "live". */
-export function useLoopCountdown(key: string, period = 180) {
+/** Seconds left until `endsAt` (unix ms), ticking each second; undefined when there is no end time. */
+export function useSecondsLeft(endsAt: number | undefined) {
   const [now, set] = useState(Date.now());
-  useEffect(() => { const i = setInterval(() => { if (!document.hidden) set(Date.now()); }, 1000); return () => clearInterval(i); }, []);
-  const off = seedOf(key) % 60;
-  return Math.max(1, Math.round(period - (((now - T0) / 1000 + off) % period)));
+  useEffect(() => { if (!endsAt) return; const i = setInterval(() => { if (!document.hidden) set(Date.now()); }, 1000); return () => clearInterval(i); }, [endsAt]);
+  return endsAt ? Math.max(0, Math.round((endsAt - now) / 1000)) : undefined;
 }
-export const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+export const mmss = (s: number) => s >= 3600 ? `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
-export interface HolderMoment { id: string; level: number; icon: PerkTier["icon"]; kicker: string; title: string; options?: [string, string]; split?: number; period: number; perk: string }
-export function momentsFor(c: Coin, streamId?: string): HolderMoment[] {
-  const v = c.votes[0];
-  const q = (streamId && questions[streamId]?.[2]) || questions[streams.find((s) => s.creatorId === c.creatorId)?.id ?? ""]?.[2] || "Next big moment lands this minute?";
-  // A new Show Coin has no vote yet (votes: []): the vote moment is left out rather than read from nothing.
-  const vote: HolderMoment[] = v ? [{ id: `${c.sym}-vote`, level: 1, icon: "vote", kicker: "Holder vote", title: v.q, options: v.options, split: v.split, period: 180, perk: c.perks[1].tier }] : [];
-  return [
-    ...vote,
-    { id: `${c.sym}-call`, level: 2, icon: "spark", kicker: "Holder-only call · +10% payout", title: q, period: 95, perk: c.perks[2].tier },
-  ];
+/**
+ * A holder moment: an open holder vote on the coin. `level` is the perk level the creator set for voting (-1 when they set none: any holder votes).
+ * `endsAt` is the vote's real end (unix ms, Solana mode); otherwise `endsIn` says what the data layer knows.
+ */
+export interface HolderMoment { id: string; voteId: string; level: number; icon: PerkTier["icon"]; kicker: string; title: string; options: [string, string]; split: number; endsAt?: number; endsIn: string; perk?: string }
+export function momentsFor(c: Coin, _streamId?: string): HolderMoment[] {
+  const level = c.perks.findIndex((p) => p.icon === "vote");
+  // Only votes that are open (a vote the chain says ended is not a live moment); a coin with none shows none.
+  return c.votes.filter((v) => v.chain?.open !== false).map((v) => ({
+    id: `${c.sym}-vote-${v.id}`, voteId: v.id, level, icon: "vote" as const, kicker: "Holder vote", title: v.q, options: v.options, split: v.split,
+    ...(v.endsAt ? { endsAt: v.endsAt } : {}), endsIn: v.endsIn, ...(level >= 0 ? { perk: c.perks[level]!.tier } : {}),
+  }));
 }
+/** Whether a holder can act on a moment: holds the coin, at the level the creator set for it (if any). */
+export const canAct = (m: HolderMoment, held: number, idx: number) => held > 0 && idx >= m.level;

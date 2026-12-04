@@ -558,7 +558,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const open = v.status === VOTE_STATUS.OPEN;
       const left = Math.max(0, v.endsAt - t);
       return {
-        id: v.address, q, options: ["Yes", "No"] as [string, string], split: yes + no > 0 ? Math.round((yes / (yes + no)) * 100) : 50,
+        id: v.address, q, options: ["Yes", "No"] as [string, string], split: yes + no > 0 ? Math.round((yes / (yes + no)) * 100) : 50, endsAt: v.endsAt,
         endsIn: !open ? (v.status === VOTE_STATUS.PASSED ? "passed" : v.status === VOTE_STATUS.VETOED ? "vetoed" : "failed") : left > 3_600_000 ? `${Math.ceil(left / 3_600_000)} h` : `${Math.max(1, Math.ceil(left / 60_000))} min`, spawnsMarket: v.action === VOTE_ACTION.SPAWN_MARKET,
         chain: { open, passed: open ? undefined : v.status === VOTE_STATUS.PASSED, canExecute: open && t >= v.endsAt,
           ...(v.action === VOTE_ACTION.HOLDER_FUND_SPEND || v.action === VOTE_ACTION.HOLDER_BASE_SPEND
@@ -873,6 +873,12 @@ export function createSolanaServices(d: SolanaDeps): Services {
       creator: base.streams.creator,
       segmentMarkets: async (sid) => { await ready; const md = mode.get(); return (await Promise.all(fxMarkets.filter((m) => !sid || m.streamId === sid).map((m) => marketRow(m, md)))).filter((m): m is SegmentMarket => !!m); },
       subscribeCall,
+      async recentCall(sid) {
+        await ready;
+        const sAddr = streamAddr(sid, mode.get());
+        const c = sAddr ? await indexer.currentCall(sAddr) : undefined;
+        return c ? { open: c.status !== "resolved", at: Math.max(Number(c.opensAt) || 0, Number(c.watchEndsAt) || 0) } : null;
+      },
       async follow(sid) { await followMsg("follow", sid); },
       async unfollow(sid) { await followMsg("unfollow", sid); },
       async follows() { return followList(); },

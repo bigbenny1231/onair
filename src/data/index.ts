@@ -27,6 +27,12 @@ export { useCatalogVersion } from "./dynamic";
 const INDEXER = import.meta.env.VITE_INDEXER_URL as string | undefined;
 const onAir = DATA_SOURCE === "solana" ? await loadOnAir(INDEXER) : undefined;
 const fixtures = { streams: fxStreams, creators: fxCreators, coins: fxCoins };
+// Solana mode: nothing sample is shown as if it were on chain. The sample creators' bonds and the sample coins' perks, votes, holders and fund
+// are cleared before the indexer's numbers are merged in (a creator with no Creator account reads "No bond posted"; a coin shows only what its creator set).
+if (DATA_SOURCE === "solana") {
+  for (const c of fxCreators) Object.assign(c, { bond: 0, exposure: 0, exposureCap: 0 });
+  for (const c of fxCoins) { Object.assign(c, { perks: [], votes: [], topHolders: [], holders: 0, change24h: 0 }); delete c.fund; }
+}
 if (onAir?.catalog?.streams.length) { mergeIndexed(fixtures, onAir.catalog, onAir.rows ?? [], onAir.coinRows, onAir.creatorRows); applyGates(fxStreams, onAir.catalog, onAir.rows ?? []); }
 const listedNow = (o: NonNullable<typeof onAir>, reset: boolean) => onAirStreams(fxStreams, o, reset);
 const creatorsOf = (list: Stream[]) => fxCreators.filter((c) => list.some((s) => s.creatorId === c.id));
@@ -172,6 +178,67 @@ export function useHouseOnline(streamId: string | undefined) {
   const [on, set] = useState(read);
   useEffect(() => { set(read()); if (!streamId || !api.house.online) return; const i = setInterval(() => set(read()), 1000); return () => clearInterval(i); }, [streamId]); // eslint-disable-line react-hooks/exhaustive-deps
   return on;
+}
+
+/** How long after its newest call a creator stream still reads as on air (the indexer's own "went live" gap, LIVE_GAP_MS). */
+export const RECENT_CALL_MS = 10 * 60_000;
+const callSeen = new Map<string, { open: boolean; at: number; read: number }>();
+const callReads = new Map<string, Promise<void>>();
+/** Read a stream's newest call from the indexer (shared by every tile that shows the stream, at most every 10 s). */
+function readRecentCall(id: string): Promise<void> {
+  const seen = callSeen.get(id);
+  if (!api.streams.recentCall || (seen && Date.now() - seen.read < 10_000)) return Promise.resolve();
+  let p = callReads.get(id);
+  if (!p) {
+    p = api.streams.recentCall(id).then((c) => { callSeen.set(id, c ? { ...c, read: Date.now() } : { open: false, at: 0, read: Date.now() }); }, () => undefined).finally(() => callReads.delete(id));
+    callReads.set(id, p);
+  }
+  return p;
+}
+/** Whether a stream is on air right now, from what actually runs (pure: used by useOnAir and tests). */
+export function onAirNow(s: Pick<Stream, "id" | "kind">, at = Date.now()): boolean {
+  if (DATA_SOURCE !== "solana") return true; // the mock engine runs every stream
+  if (s.kind === "house" && api.house.online?.(s.id)) return true; // the house feed is flowing
+  const st = api.studio.state();
+  if (st.live && (st.streamId === s.id || api.studio.own()?.stream.id === s.id)) return true; // your own stream: the proof worker sees frames
+  const c = callSeen.get(s.id);
+  return !!c && (c.open || (c.at > 0 && at - c.at < RECENT_CALL_MS)); // an open call, or one in the last 10 minutes
+}
+/**
+ * Live status of a stream: in solana mode a house channel is on air while its house feed flows, a creator stream while the indexer shows an
+ * open or recent call (or, for your own stream, while the proof worker has your session). Everything else is off air. Mock: always on air.
+ */
+export function useOnAir(s: Pick<Stream, "id" | "kind"> | undefined): boolean {
+  const id = s?.id, kind = s?.kind;
+  const read = () => (id && kind ? onAirNow({ id, kind }) : false);
+  const [on, set] = useState(read);
+  useEffect(() => {
+    set(read());
+    if (!id || DATA_SOURCE !== "solana") return;
+    let live = true;
+    const poll = () => { if (typeof document !== "undefined" && document.hidden) return; void readRecentCall(id).then(() => live && set(read())); };
+    poll();
+    const tick = setInterval(() => set(read()), 1000);
+    const fetchT = setInterval(poll, 15_000);
+    return () => { live = false; clearInterval(tick); clearInterval(fetchT); };
+  }, [id, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  return on;
+}
+
+/** How many of `list` are on air now (the same test as useOnAir), for "N on air" counts. Mock: all of them. */
+export function useOnAirCount(list: Stream[]): number {
+  const count = () => (DATA_SOURCE === "solana" ? list.filter((s) => onAirNow(s)).length : list.length);
+  const [n, set] = useState(count);
+  useEffect(() => {
+    set(count());
+    if (DATA_SOURCE !== "solana") return;
+    const fetchAll = () => { if (!(typeof document !== "undefined" && document.hidden)) for (const s of list) void readRecentCall(s.id); };
+    fetchAll();
+    const tick = setInterval(() => set(count()), 2000);
+    const fetchT = setInterval(fetchAll, 15_000);
+    return () => { clearInterval(tick); clearInterval(fetchT); };
+  }, [list, list.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  return n;
 }
 
 /** While a house stream is on screen: ping the runner that someone watches, and return why it has no call yet (if it says). */

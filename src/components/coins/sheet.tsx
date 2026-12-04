@@ -13,7 +13,7 @@ import { Ticker } from "@/components/ui/Ticker";
 import { HoldButton } from "@/components/ui/HoldButton";
 import { Sheet } from "@/components/ui/Sheet";
 import { Segmented } from "@/components/ui";
-import { costIn, levelOf, momentsFor, useShowCoin } from "./model";
+import { canAct, costIn, levelOf, momentsFor, useShowCoin } from "./model";
 import { HolderMomentCard, LevelPill, RisksDisclosure, ShowCoinTip, TierLadder, tint } from "./index";
 
 /* ================= buy ================= */
@@ -161,18 +161,20 @@ function CoinSheetBody({ sym, streamId, focus }: { sym: string; streamId?: strin
   const lead = <p className="mt-4 text-[19px] font-semibold leading-snug tracking-[-0.02em] md:text-[21px]">Back {cr.name}. <span className="text-fg-2">Hold ${sym} to unlock perks in their streams.</span></p>;
   const status = (
     <div className="rounded-[16px] p-3.5 ring-1" style={{ background: tint(c.hue, 7), ["--tw-ring-color" as string]: tint(c.hue, 22) }}>
-      <div className="flex items-center justify-between gap-2"><span className="text-[12.5px] text-fg-3">You hold <b className="num font-semibold text-fg-1">{fmt(held)}</b> ${sym}</span><LevelPill c={c} idx={lvl.idx} size="sm" /></div>
-      <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[.08]"><motion.div className="h-full rounded-full" style={{ background: c.hue }} initial={{ width: 0 }} animate={{ width: `${lvl.prog}%` }} transition={spring.smooth} /></div>
-      <div className="mt-1.5 text-[12px] text-fg-3">{lvl.next ? <>{compact(lvl.toNext)} more to <b className="font-semibold text-fg-2">{lvl.next.tier}</b> · {lvl.next.name.toLowerCase()}</> : "Top level. Thanks for backing them."}</div>
+      <div className="flex items-center justify-between gap-2"><span className="text-[12.5px] text-fg-3">You hold <b className="num font-semibold text-fg-1">{fmt(held)}</b> ${sym}</span>{c.perks.length > 0 && <LevelPill c={c} idx={lvl.idx} size="sm" />}</div>
+      {c.perks.length > 0 && <>
+        <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[.08]"><motion.div className="h-full rounded-full" style={{ background: c.hue }} initial={{ width: 0 }} animate={{ width: `${lvl.prog}%` }} transition={spring.smooth} /></div>
+        <div className="mt-1.5 text-[12px] text-fg-3">{lvl.next ? <>{compact(lvl.toNext)} more to <b className="font-semibold text-fg-2">{lvl.next.tier}</b> · {lvl.next.name.toLowerCase()}</> : "Top level. Thanks for backing them."}</div>
+      </>}
     </div>
   );
-  const moments = (
+  const moments = ms.length ? (
     <div>
-      <div className="mb-2 flex items-center gap-2 text-[10.5px] font-bold uppercase tracking-[.12em] text-fg-3"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />{streamId ? "Live in this stream" : "Live for holders now"}</div>
-      <div className="space-y-2">{ms.map((m) => <HolderMomentCard key={m.id} c={c} m={m} unlocked={lvl.idx >= m.level} streamId={streamId} dense />)}</div>
+      <div className="mb-2 flex items-center gap-2 text-[10.5px] font-bold uppercase tracking-[.12em] text-fg-3"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Holder votes open now</div>
+      <div className="space-y-2">{ms.map((m) => <HolderMomentCard key={m.id} c={c} m={m} unlocked={canAct(m, held, lvl.idx)} streamId={streamId} dense />)}</div>
     </div>
-  );
-  const ladder = <div><div className="mb-2 flex items-center justify-between"><span className="text-[10.5px] font-bold uppercase tracking-[.12em] text-fg-3">Holder levels</span><span className="text-[11.5px] text-fg-4">Costs from the live price</span></div><TierLadder c={c} held={held} mode={mode} focus={focus} /></div>;
+  ) : null;
+  const ladder = !c.perks.length ? null : <div><div className="mb-2 flex items-center justify-between"><span className="text-[10.5px] font-bold uppercase tracking-[.12em] text-fg-3">Holder levels</span><span className="text-[11.5px] text-fg-4">Costs from the live price</span></div><TierLadder c={c} held={held} mode={mode} focus={focus} /></div>;
   const buy = <CoinTrade sym={sym} focus={focus} onBought={onBought} />;
   const footer = (
     <div className="mt-5 flex items-center justify-between gap-3 border-t border-line-1 pt-4">

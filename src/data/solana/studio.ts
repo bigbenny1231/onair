@@ -14,7 +14,7 @@ import { actions, CALL_PHASE, canonicalQuestionText, DISPUTE_STATUS, fromBase, O
 import type { Address } from "@solana/kit";
 import type { CreatorDispute, HostCall, LaunchInput, LaunchResult, ShowService, StudioService, StudioState, Unsub } from "../services/contracts";
 import type { Coin, CreatorKind, CreatorProfile, Mode, OwnCreator, ProfileInput, ShowPack, Side } from "../types";
-import { coins, creators, streams, tiers } from "../fixtures";
+import { coins, creators, streams } from "../fixtures";
 import { forgetDynamic } from "../dynamic";
 import { HANDLE_RE, hueFor, profileToCreator, profileToStream, streamCategory, streamIdFor, validateProfile } from "../creatorProfile";
 import { fnv, GRADUATION_M, MIN_BOND_PLAY_PTS } from "../math";
@@ -151,7 +151,6 @@ const b58 = getBase58Decoder();
 /** A hue in degrees (0 to 359) from a word, for the indexer's coin meta. */
 const hueDeg = (w: string) => fnv(w) % 360;
 const KIND_OF_CATEGORY: Record<string, CreatorKind> = { IRL: "IRL", "Game Shows": "Game show", Gaming: "Game stream" };
-const HOLD_LEVELS = [1000, 10000, 100000];
 
 /** Pack leaf (no subject: calls do not exist before air): sha256(question_hash | answer | salt). */
 export async function packLeaf(qHash: Uint8Array, answer: number, salt: Uint8Array) { return sha(qHash, new Uint8Array([answer]), salt); }
@@ -298,7 +297,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     const creatorId = ownHandle ? streamIdFor(ownHandle) : "";
     const coin: Coin = {
       sym: c.sym, name: c.name, creatorId, pitch: c.pitch, hue: st.profile?.hue ?? "#888888", supply: 1, maxSupply: GRADUATION_M, holders: 1, change24h: 0,
-      perks: tiers(c.sym, `Vote on what ${c.name} does next`).slice(0, 3).map((t, i) => ({ ...t, hold: HOLD_LEVELS[i]! })),
+      perks: [], // the creator adds perk levels in Studio; none are made up for them
       votes: [], topHolders: [{ name: st.profile?.handle ?? short(owner), amount: 1 }],
     };
     coins.push(coin);

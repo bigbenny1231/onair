@@ -34,6 +34,8 @@ export interface StreamService {
   follow?(streamId: string): Promise<void>;
   unfollow?(streamId: string): Promise<void>;
   follows?(): Promise<string[]>;
+  /** Solana mode: the stream's newest call on the indexer (open: not settled yet; at: unix ms of its latest phase), null when it has none. */
+  recentCall?(streamId: string): Promise<{ open: boolean; at: number } | null>;
   /** Solana mode: called with a followed stream's app id when it goes live (indexer push, topic follows:<wallet>). */
   subscribeLive?(cb: (streamId: string) => void): Unsub;
 }

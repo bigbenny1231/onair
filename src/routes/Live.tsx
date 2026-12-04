@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, useHouseWatch, useCatalogVersion, compact, money, multiplier, onChain, realModeLine, listedStreams as streams, useLiveCall, useWallet, yesShare } from "@/data";
+import { api, useHouseWatch, useCatalogVersion, money, multiplier, onChain, realModeLine, listedStreams as streams, useLiveCall, useOnAir, useOnAirCount, useWallet, yesShare } from "@/data";
 import type { Category, Stream } from "@/data/types";
 import { StreamTile } from "@/components/stream/StreamTile";
 import { StreamVideo } from "@/components/media/StreamVideo";
@@ -27,9 +27,10 @@ const CATS: ("All" | Category)[] = ["All", "Music", "IRL", "Gaming", "Game Shows
 function Browse() {
   const [cat, setCat] = useState<(typeof CATS)[number]>("All");
   const list = streams.filter((s) => cat === "All" || s.category === cat);
+  const live = useOnAirCount(streams);
   return (
     <Page className="pt-10">
-      <PageHead kicker={<span className="flex items-center gap-1.5"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />{streams.length} on air</span>} title="Live now." sub={`${streams.reduce((a, s) => a + s.markets, 0)} open markets. 30-second calls on every stream.`} right={
+      <PageHead kicker={<span className="flex items-center gap-1.5"><span className={cn("h-1.5 w-1.5 rounded-full", live ? "live-dot bg-tally" : "bg-fg-4")} />{live} on air · {streams.length} {streams.length === 1 ? "stream" : "streams"}</span>} title={live ? "Live now." : "Streams."} sub={`${streams.reduce((a, s) => a + s.markets, 0)} open markets. 30-second calls on every stream.`} right={
         <div className="flex flex-wrap gap-2">{CATS.map((c) => (
           <button key={c} onClick={() => setCat(c)} aria-pressed={cat === c} className={cn("press relative h-9 rounded-full px-4 text-[13.5px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally", cat === c ? "text-ink-0" : "bg-white/[.04] text-fg-2 hover:bg-white/[.08] hover:text-fg-1")}>
             {cat === c && <motion.span layoutId="live-cat" transition={spring.snappy} className="absolute inset-0 rounded-full bg-fg-1" />}<span className="relative">{c}</span>
@@ -66,6 +67,7 @@ function Feed() {
 function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boolean }) {
   const c = api.streams.creator(s.creatorId)!;
   const call = useLiveCall(s.id, near);
+  const onAir = useOnAir(s);
   const houseNote = useHouseWatch(s.kind === "house" ? s.id : undefined, active);
   const { open, mode, toast } = useUI();
   const w = useWallet();
@@ -77,7 +79,7 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
       {!near && <img src={s.poster} alt="" className="h-full w-full object-cover" />}
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/90" />
       <div className="absolute left-4 right-4 top-[calc(14px+var(--safe-t))] flex items-center justify-between">
-        <OnAirBug viewers={s.viewers} steady={s.kind === "creator"} />
+        <OnAirBug viewers={s.viewers} steady={s.kind === "creator"} onAir={onAir} />
         <Link to="/" className="rounded-full bg-black/40 px-3 py-1.5 text-[12px] font-semibold text-white/80 backdrop-blur-md">onair</Link>
       </div>
       {/* bottom: title with the action rail beside it, then the call. One column, so they can't overlap. */}
@@ -89,9 +91,9 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
           </Link>
           {/* right action rail */}
           <div className="pointer-events-auto -mr-1 flex shrink-0 flex-col items-center gap-[clamp(6px,1.5vh,20px)]">
-            <Link to={`/live/${s.id}`} className="relative" aria-label={`Open ${c.name}`}><CreatorMark name={c.name} hue={c.hue} size={48} live verified={c.verified} /></Link>
+            <Link to={`/live/${s.id}`} className="relative" aria-label={`Open ${c.name}`}><CreatorMark name={c.name} hue={c.hue} size={48} live={onAir} verified={c.verified} /></Link>
             <RailBtn icon={<Icon name="proof" size={22} />} label="Proof" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} />
-            <RailBtn icon={<Icon name="chat" size={22} />} label={compact(Math.round(s.viewers / 40))} onClick={() => toast({ title: "Chat opens in the room", tone: "neutral" })} to={`/live/${s.id}`} />
+            <RailBtn icon={<Icon name="chat" size={22} />} label="Chat" to={`/live/${s.id}`} />
             {s.coin && <RailBtn icon={<Coin sym={s.coin} size={30} />} label={`$${s.coin}`} onClick={() => open({ k: "coin", sym: s.coin!, streamId: s.id })} />}
             <RailBtn icon={<Icon name="share" size={22} />} label="Share" onClick={() => { navigator.clipboard?.writeText(`${location.origin}${location.pathname.replace(/\/live.*$/, "")}/live/${s.id}`).catch(() => {}); toast({ title: "Link copied", ...(onChain ? {} : { body: "Demo · nothing was posted" }), tone: "neutral" }); }} />
           </div>

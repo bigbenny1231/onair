@@ -3,9 +3,9 @@ import { Link, useParams } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import gsap from "gsap";
 import { Icon } from "@/components/icons";
-import { api, compact, DATA_SOURCE, fmt, money, onChain, perps, segmentMarkets, streams, toUnit, useApiList, useChat, useLiveCall, useRide, useWallet } from "@/data";
+import { api, coins, compact, DATA_SOURCE, fmt, listedStreams, money, onChain, perps, segmentMarkets, streams, toUnit, useApiList, useCatalogVersion, useChat, useLiveCall, useOnAir, useRide, useWallet } from "@/data";
 import { RefundButton, refundNote } from "@/components/markets/RefundButton";
-import type { Dispute, SegmentMarket, Stream } from "@/data/types";
+import type { Dispute, SegmentMarket, Stream, Vote } from "@/data/types";
 import { RidePanel } from "@/components/flows/RidePanel";
 import { CoachStrip, HouseBadge } from "@/components/house";
 import { StreamVideo } from "@/components/media/StreamVideo";
@@ -22,7 +22,7 @@ import { hueFor } from "@/data/fixtures";
 import { CreatorMark, Identicon } from "@/components/marks";
 import { Coin } from "@/components/marks/bound";
 import { CoinEntry, CoinPanel, HolderFlair, HolderMoments, UnlockButton, useShowCoin } from "@/components/coins";
-import { mmss, useLoopCountdown } from "@/components/coins/model";
+import { mmss, useSecondsLeft } from "@/components/coins/model";
 
 /**
  * Broadcast build-in: when you enter a room the frame "acquires signal" — veil lifts behind a scan line,
@@ -56,15 +56,18 @@ const Corner = ({ pos }: { pos: string }) => (
 );
 
 export default function StreamRoom() {
-  const { id = "botball" } = useParams();
-  const s = streams.find((x) => x.id === id);
-  return s ? <Room s={s} /> : <NotFound what="stream" back="/live" label="Live" />;
+  const { id = "" } = useParams();
+  useCatalogVersion(); // a stream the indexer lists a moment later opens without a reload
+  // Only a stream that is listed (on chain in solana mode) or your own opens a room: a sample-only id is not a stream here.
+  const s = listedStreams.find((x) => x.id === id) ?? (api.studio.own()?.stream.id === id ? streams.find((x) => x.id === id) : undefined);
+  return s && api.streams.creator(s.creatorId) ? <Room s={s} /> : <NotFound what="stream" back="/live" label="Live" />;
 }
 
 function Room({ s }: { s: Stream }) {
   const c = api.streams.creator(s.creatorId)!;
   const call = useLiveCall(s.id);
   const ride = useRide(s.bust ? s.id : undefined);
+  const onAir = useOnAir(s);
   const { open, toast, mode } = useUI();
   const perpL = useApiList(`perps:${mode}`, () => api.perps.list(), perps).items;
   const [following, setFollowing] = useState(false);
@@ -85,7 +88,7 @@ function Room({ s }: { s: Stream }) {
               <div data-b="scan" aria-hidden className="scan-line pointer-events-none absolute inset-x-0 top-0 z-20 h-[12%] opacity-0" />
               <Corner pos="left-4 top-4 border-l-2 border-t-2 rounded-tl-[6px] md:left-6 md:top-6" /><Corner pos="right-4 top-4 border-r-2 border-t-2 rounded-tr-[6px] md:right-6 md:top-6" />
               <Corner pos="left-4 bottom-4 border-l-2 border-b-2 rounded-bl-[6px] md:left-6 md:bottom-6" /><Corner pos="right-4 bottom-4 border-r-2 border-b-2 rounded-br-[6px] md:right-6 md:bottom-6" />
-              <div data-b="bug" className="absolute left-3 top-3 z-10 md:left-5 md:top-5"><OnAirBug viewers={s.viewers} segment={s.segment} steady={s.kind === "creator"} /></div>
+              <div data-b="bug" className="absolute left-3 top-3 z-10 md:left-5 md:top-5"><OnAirBug viewers={s.viewers} segment={s.segment} steady={s.kind === "creator"} onAir={onAir} /></div>
               <button data-b="verified" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} className="press absolute right-3 top-3 z-10 hidden items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 py-1.5 text-[12px] font-semibold text-white/85 ring-1 ring-white/10 backdrop-blur-md hover:bg-black/60 hover:text-white sm:flex md:right-5 md:top-5"><Icon name="proof" size={14} className="text-yes" />{!onChain ? (s.kind === "house" ? "Replayable stream" : s.grade === "F" ? "Signed game feed" : "Verified stream") : s.kind === "house" ? "Replayable stream" : s.grade === "F" ? "Signed game feed" : "Proof of Moment"}</button>
               {/* Tablet and up: lower third and call card sit on the frame. On phones the frame is too short, so the card goes under it (below) and the stream stays clear. */}
               <div data-b="lower" className="absolute bottom-5 left-5 z-10 hidden w-[min(560px,80%)] space-y-2 md:block">
@@ -99,10 +102,10 @@ function Room({ s }: { s: Stream }) {
 
           <div data-b="info" className="mt-5 flex flex-wrap items-center gap-3">
             <Link to="/live" className="press grid h-9 w-9 place-items-center rounded-full bg-white/[.05] text-fg-2 hover:text-fg-1 md:hidden" aria-label="Back to Live"><Icon name="chevronLeft" size={18} /></Link>
-            <CreatorMark name={c.name} hue={c.hue} size={48} live verified={c.verified} />
+            <CreatorMark name={c.name} hue={c.hue} size={48} live={onAir} verified={c.verified} />
             <div className="min-w-0 flex-1">
               <h1 className="line-clamp-2 text-[19px] font-semibold leading-tight tracking-[-0.02em] md:text-[22px]">{s.title}</h1>
-              <div className="mt-0.5 text-[13px] leading-snug text-fg-3">{c.name} · {s.category} · <Ticker value={s.viewers} format={(v) => `${compact(v)} watching`} /></div>
+              <div className="mt-0.5 text-[13px] leading-snug text-fg-3">{c.name} · {s.category} · {onAir ? <Ticker value={s.viewers} format={(v) => `${compact(v)} watching`} /> : "Off air"}</div>
               {s.kind === "house" && <HouseBadge className="mt-1.5" />}
             </div>
             <div className="flex w-full items-center gap-2 md:w-auto">
@@ -213,7 +216,7 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
     <div className="surface flex h-[520px] flex-col overflow-hidden rounded-[22px] lg:h-[calc(100vh-260px)] lg:min-h-[480px]">
       <Tabs className="px-4" value={tab} onChange={setTab} options={[{ v: "chat", l: "Chat" }, ...(coin ? [{ v: "coin" as const, l: <><Coin sym={coin} size={16} />${coin}</> }] : []), { v: "challenges" as const, l: "Challenges" }]} />
       {tab === "chat" && <>
-        {v && v.c.votes[0] && <PinnedVote sym={v.c.sym} q={v.c.votes[0].q} unlocked={v.lvl.idx >= 1} streamId={streamId} onOpen={() => setTab("coin")} />}
+        {v && <PinnedVote sym={v.c.sym} unlocked={v.held > 0 && v.lvl.idx >= v.c.perks.findIndex((p) => p.icon === "vote")} streamId={streamId} onOpen={() => setTab("coin")} />}
         <div ref={ref} className="thin-scroll flex-1 space-y-2 overflow-y-auto px-4 py-3">
           <div className="flex items-start gap-2 rounded-[12px] bg-white/[.03] p-2.5 text-[12.5px] text-fg-3"><Icon name="proof" size={14} className="mt-0.5 shrink-0 text-yes" /><span>{proofNote(streams.find((x) => x.id === streamId)!)} <Link to="/how-it-works" className="underline underline-offset-4 hover:text-fg-1">How the rooms work</Link></span></div>
           <AnimatePresence initial={false}>
@@ -286,30 +289,42 @@ function ChainChallenges({ streamId, coin }: { streamId: string; coin?: string }
   })}</>;
 }
 
-/** Pinned at the top of chat: the live holder vote. Locked viewers see it, with one tap to unlock. */
-function PinnedVote({ sym, q, unlocked, streamId, onOpen }: { sym: string; q: string; unlocked: boolean; streamId: string; onOpen: () => void }) {
-  const left = useLoopCountdown(`${sym}-vote`, 180);
+/** Pinned at the top of chat: the coin's open holder vote (on chain in solana mode), with its real end time. Locked viewers see it, with one tap to unlock. */
+function PinnedVote({ sym, unlocked, streamId, onOpen }: { sym: string; unlocked: boolean; streamId: string; onOpen: () => void }) {
+  const mode = useUI((s) => s.mode);
+  const list = useApiList(`coins:${mode}`, () => api.coins.list(), coins).items;
+  const vote: Vote | undefined = list.find((c) => c.sym === sym)?.votes.find((x) => x.chain?.open !== false);
+  const left = useSecondsLeft(vote?.endsAt);
+  if (!vote || left === 0) return null;
   return (
     <div className="flex items-center gap-2.5 border-b border-line-1 bg-white/[.02] px-4 py-2.5">
       <Icon name="vote" size={16} className="shrink-0 text-fg-2" />
       <button onClick={onOpen} className="min-w-0 flex-1 text-left">
-        <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[.1em] text-fg-3">Holder vote<span className="num normal-case tracking-normal text-fg-2">· {mmss(left)}</span></div>
-        <div className="line-clamp-2 text-[13px] font-semibold leading-snug">{q}</div>
+        <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[.1em] text-fg-3">Holder vote<span className="num normal-case tracking-normal text-fg-2">· {left !== undefined ? mmss(left) : vote.endsIn}</span></div>
+        <div className="line-clamp-2 text-[13px] font-semibold leading-snug">{vote.q}</div>
       </button>
-      {unlocked ? <Button size="sm" variant="secondary" onClick={onOpen}>Vote</Button> : <UnlockButton sym={sym} streamId={streamId} level={1} size="sm" short />}
+      {unlocked ? <Button size="sm" variant="secondary" onClick={onOpen}>Vote</Button> : <UnlockButton sym={sym} streamId={streamId} size="sm" short />}
     </div>
   );
 }
 
+/** The creator's fair-play bond, exposure and cap as the chain holds them (GET /v1/creators in solana mode); a creator with none says so. */
 function BondCard({ creatorId }: { creatorId: string }) {
-  const c = api.streams.creator(creatorId)!;
+  useCatalogVersion(); // the bond arrives with the next indexer read
+  const c = api.streams.creator(creatorId);
+  if (!c) return null;
+  const bonded = c.bond > 0 && c.exposureCap > 0;
+  const full = bonded && c.exposure >= c.exposureCap;
+  const capPct = bonded ? Math.round((c.exposureCap / c.bond) * 100) : 0;
   return (
     <div className="surface rounded-[22px] p-5">
-      <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="bond" size={16} className="text-yes" />Fair-play bond</span><Chip tone="yes">{onChain ? "Sample figures" : "Healthy"}</Chip></div>
-      <div className="mt-3 text-[26px] font-semibold tracking-[-0.03em]"><Ticker value={c.bond} format={(v) => fmt(v, 1)} /> <span className="num text-[13px] text-fg-3">SOL</span></div>
-      <p className="mt-1.5 text-[12.5px] leading-relaxed text-fg-3">{c.name} can only influence markets up to 80% of this bond. Rigging a moment always costs more than it pays.</p>
-      <Bar value={(c.exposure / c.exposureCap) * 100} className="mt-4" />
-      <div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>exposure {fmt(c.exposure, 1)}</span><span>cap {fmt(c.exposureCap, 1)}</span></div>
+      <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="bond" size={16} className={bonded ? "text-yes" : "text-fg-3"} />Fair-play bond</span><Chip tone={!bonded ? "neutral" : full ? "warn" : "yes"}>{!bonded ? "No bond posted" : full ? "At cap" : "Healthy"}</Chip></div>
+      {bonded ? <>
+        <div className="mt-3 text-[26px] font-semibold tracking-[-0.03em]"><Ticker value={c.bond} format={(v) => fmt(v, v < 10 ? 2 : 1)} /> <span className="num text-[13px] text-fg-3">SOL</span></div>
+        <p className="mt-1.5 text-[12.5px] leading-relaxed text-fg-3">{c.name} can only influence markets up to {capPct}% of this bond. Rigging a moment costs more than it pays.</p>
+        <Bar value={Math.min(100, (c.exposure / c.exposureCap) * 100)} className="mt-4" />
+        <div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>exposure {fmt(c.exposure, 2)}</span><span>cap {fmt(c.exposureCap, 2)}</span></div>
+      </> : <p className="mt-3 text-[12.5px] leading-relaxed text-fg-3">{c.name} has no fair-play bond on chain, so nothing is staked against a rigged call on this stream.</p>}
     </div>
   );
 }

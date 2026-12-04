@@ -111,6 +111,8 @@ export class Indexer {
   catalog = () => this.get<Catalog>("/v1/catalog");
   /** Newest first. */
   events = (name: string, sinceSlot?: number, limit = 100) => this.get<IxEvent[]>(`/v1/events?name=${encodeURIComponent(name)}${sinceSlot !== undefined ? `&sinceSlot=${sinceSlot}` : ""}&limit=${limit}`);
+  /** `GET /v1/streams/:id/call`: the stream's newest call, open or not (undefined when it has none). */
+  currentCall = (stream: string) => this.get<IxCall>(`/v1/streams/${stream}/call`);
   calls = (stream: string, limit = 12) => this.get<IxCall[]>(`/v1/streams/${stream}/calls?limit=${limit}`);
   currentRide = (stream: string) => this.get<IxRide>(`/v1/streams/${stream}/ride`);
   question = (hash: string) => this.get<{ text: string }>(`/v1/questions/${hash}`);
