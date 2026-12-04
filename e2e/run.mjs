@@ -95,12 +95,18 @@ async function hold(page, name, { timeout = 30_000 } = {}) {
 }
 /** Waits for text matching re on the page; returns it. Stops at once when text matching errRe shows up (an error toast). */
 async function waitText(page, re, { timeout = 60_000, errRe } = {}) {
+  const seen = new Set();
   return until(`text ${re}`, async () => {
     const t = await bodyText(page);
+    for (const l of t.split("\n")) if (l.trim().length > 3) seen.add(l.trim());
     if (errRe) { const e = t.match(errRe); if (e) throw Object.assign(new Error(`the page said: ${e[0]}`), { fatal: true }); }
     const m = t.match(re);
     return m ? m[0] : false;
-  }, { timeout, every: 500 });
+  }, { timeout, every: 500 }).catch(async (e) => {
+    const now = new Set((await bodyText(page)).split("\n").map((l) => l.trim()));
+    const gone = [...seen].filter((l) => !now.has(l)).slice(-12);
+    throw Object.assign(new Error(`${e.message}${gone.length ? `; text that came and went: ${JSON.stringify(gone)}` : ""}`), { fatal: e.fatal });
+  });
 }
 const go = async (page, route) => { await page.goto(`${APP}/#${route}`, { waitUntil: "domcontentloaded" }); await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {}); };
 
@@ -149,6 +155,7 @@ async function phone(b, tag) {
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.log(`  [${tag} pageerror] ${e.message.slice(0, 200)}`));
   page.on("console", (m) => { if (m.type() === "error") console.log(`  [${tag} console] ${m.text().slice(0, 200)}`); });
+  page.on("response", (r) => { if (r.status() >= 400) console.log(`  [${tag} http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 160)}`); });
   return { ctx, page, ...b };
 }
 const A = await phone(burner(), "visitor");
@@ -273,6 +280,7 @@ await flow("visitor", [
   }],
   ["Portfolio shows the position", () => A.page, async () => {
     await go(A.page, "/portfolio");
+    await A.page.getByRole("tab", { name: /^Activity/ }).first().click({ timeout: 15_000 });
     const lbl = S.settled?.label ?? "Call #";
     // a settled call row: its label, and "+N pts" / "Stake back" (won), "−N pts" (lost) or the stake (refunded)
     const mark = S.settled?.status === "won" ? /\+[0-9.,]+ pts|Stake back/ : S.settled?.status === "lost" ? /−[0-9.,]+ pts/ : /[0-9.,]+ pts/;
@@ -309,6 +317,11 @@ await flow("creator", [
     const handleOk = String(c.handle ?? "").replace(/^@/, "") === HANDLE;
     return `creator ${c.id} bond ${c.bond}${handleOk ? `, handle @${HANDLE} in the indexer` : ` (indexer handle "${c.handle}")`}`;
   }],
+  ["the creator's name and handle reach the indexer", () => B.page, async () => {
+    const c = await until(`@${HANDLE} on the creator in the indexer`, async () => { const x = (await api("/v1/creators")).find((y) => y.authority === B.address); return x && String(x.handle ?? "").replace(/^@/, "") === HANDLE && x; }, { timeout: 45_000, every: 3000 })
+      .catch(async (e) => { const x = (await api("/v1/creators")).find((y) => y.authority === B.address); throw new Error(`${e.message}; the indexer has name "${x?.name}", handle "${x?.handle}" for the creator`); });
+    return `indexer: ${c.name} @${HANDLE}`;
+  }, { soft: true }],
   ["launch a Show Coin (passes the AI check)", () => B.page, async () => {
     await go(B.page, "/studio/coin");
     const ticker = B.page.locator("input").first();
@@ -353,8 +366,9 @@ await flow("creator", [
     const before = S.holdersBefore ?? Number((await api("/v1/coins")).find((x) => x.sym === SYM)?.holders ?? 0);
     await go(A.page, `/coins/${SYM}`);
     // a small custom amount, well inside what the visitor has left after its call
-    await A.page.getByRole("button", { name: /^Custom/ }).first().click({ timeout: 45_000 });
-    await A.page.getByLabel("Amount in points").first().fill("100");
+    const amount = A.page.getByLabel("Amount in points").filter({ visible: true }).first();
+    if (!(await amount.isVisible().catch(() => false))) await A.page.getByRole("button", { name: /^Custom/ }).filter({ visible: true }).first().click({ timeout: 30_000 });
+    await amount.fill("100", { timeout: 30_000 });
     await hold(A.page, /Hold to buy/, { timeout: 45_000 });
     await waitText(A.page, new RegExp(`Bought [^\\n]*\\$${SYM}|You're a \\$${SYM}`), { timeout: 90_000, errRe: /Couldn't buy[^\n]*|Not enough points/ });
     const bal = await until(`$${SYM} in the visitor's token account (chain)`, async () => { const b = await tokenBalance(A.address, S.coin.mint); return b > 0 && b; }, { timeout: 60_000 });
@@ -467,8 +481,12 @@ await flow("pages", [
     for (const r of rs.slice(0, 3)) { if (!r.address) continue; const a = await rpc("getAccountInfo", [r.address, { encoding: "base64" }]); if (!a.value) throw new Error(`resolver ${r.address} is not on chain`); }
     await go(A.page, "/resolvers");
     console.log(`  resolvers (indexer): ${rs.map((r) => `${r.name}/${r.mode}`).join(", ")}`);
-    await A.page.getByRole("tab", { name: /Registry/ }).first().click({ timeout: 15_000 }).catch(() => {});
-    const shown = await until("the resolvers on the page", async () => { const t = await bodyText(A.page); const n = rs.filter((r) => r.name && t.includes(r.name)).length; return n >= Math.min(3, rs.length) && n; }, { timeout: 45_000, every: 1500 });
+    let tabbed = false;
+    const shown = await until("the resolvers on the page", async () => {
+      const t = await bodyText(A.page); const n = rs.filter((r) => r.name && t.includes(r.name)).length;
+      if (n < Math.min(3, rs.length) && !tabbed) { tabbed = true; await A.page.getByRole("tab", { name: /^Registry/ }).filter({ visible: true }).first().click().catch(() => {}); }
+      return n >= Math.min(3, rs.length) && n;
+    }, { timeout: 45_000, every: 1500 });
     return `${rs.length} resolvers in the indexer (accounts on chain), ${shown} named on the page`;
   }],
   ["How the rooms work page loads", () => A.page, async () => {
