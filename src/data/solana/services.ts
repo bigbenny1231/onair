@@ -19,7 +19,7 @@ import { disputeBond, fromUnit, payoutMultiplier, perpPnl, perpQuote, toUnit, wi
 import { LOCK_MS } from "../timing";
 import type { ChatMsg, Services, StudioState, Unsub, WalletState } from "../services/contracts";
 import type { CallStatus, ChainFundState, Coin, Dispute, LiveCall, Mode, Perp, Position, Proof, ProofStep, Resolver, Ride, SegmentMarket, Side, Vault, VaultLogEntry, Vote } from "../types";
-import type { Catalog, Indexer, IxPosition } from "./indexer";
+import { changeKnown, holdersKnown, type Catalog, type Indexer, type IxPosition } from "./indexer";
 import { solanaHouse } from "./house";
 import { CHANNEL_OF, type ChatClient, type HouseFeed } from "./relay";
 import type { CallView, ChainPort, FundStatus, RideView, TxResult } from "./port";
@@ -1112,6 +1112,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
           return {
             sym: e.sym, title: (row?.title ?? "").trim() || e.sym, streamId, mark, change24h: row ? +(row.change24h * 100).toFixed(1) : 0, oi: row ? row.oi : 0,
             ...perpTerms(e.sym), series, ...cap,
+            // What the mark is and how often it lands, as the indexer read them off the PerpMarket and its MarkPoked samples (null = unknown).
+            twapSecs: row?.twapSecs ?? null, markEverySecs: row?.markEverySecs ?? null, lastMarkAt: row?.lastMarkAt ?? null,
           };
         }));
         return rows.filter((p): p is Perp => !!p);
@@ -1164,18 +1166,21 @@ export function createSolanaServices(d: SolanaDeps): Services {
           const mint = e[md]!;
           const c = fxCoins.find((x) => x.sym === e.sym);
           const row = ix?.find((x) => x.mint === mint);
-          // Supply sold and the graduation point come from the DBC pool's own curve (refreshSupply); the indexer serves holders, the 24h change
-          // and top holders only where someone published them, so a coin without them shows "—" rather than a sample or a zero.
+          // Supply sold and the graduation point come from the DBC pool's own curve (refreshSupply); holders, top holders and the change come from
+          // the indexer, which reads them off the chain (token accounts, pool price samples). A figure it does not know shows "—", never a sample;
+          // 0 holders is a real count. The change is the last 24 h, or since launch for a coin younger than a day (changeBasis).
           void quiet(refreshHeld(e.sym, md)); void quiet(refreshSupply(e.sym, md));
           // Votes and the fund come from onair_coins, never from the sample fixtures (nothing sample on chain)
           void quiet(refreshGov(e.sym, md));
           const gov = govOf(e.sym, md);
           const live = gov?.funds.find((f) => f.chain?.status === "raising" || f.chain?.status === "funded") ?? gov?.funds[0];
           const name = c?.name || row?.name || e.meta?.name || e.sym;
-          const holders = Number(row?.holders) || 0, change24h = Number(row?.change24h) || 0;
+          const hk = holdersKnown(row), chk = changeKnown(row);
+          const holders = hk ? row.holders : 0, change24h = chk ? +row.change24h.toFixed(1) : 0;
+          const changeBasis = chk && row.changeBasis === "since_launch" ? ("since_launch" as const) : ("24h" as const);
           const fig = curves.get(ck(e.sym, md));
-          const known = { supply: !!fig, holders: holders > 0, change24h: change24h !== 0 };
-          if (c) { c.holders = holders; c.change24h = change24h; c.known = known; if (fig) { c.supply = +fig.soldM.toFixed(4); c.maxSupply = +fig.maxM.toFixed(4); } }
+          const known = { supply: !!fig, holders: hk, change24h: chk };
+          if (c) { c.holders = holders; c.change24h = change24h; c.changeBasis = changeBasis; c.known = known; if (fig) { c.supply = +fig.soldM.toFixed(4); c.maxSupply = +fig.maxM.toFixed(4); } }
           // Only the perk levels the creator published (the app's merged entry, else the indexer's row): a coin whose creator set none shows
           // no perk ladder, never the sample tiers (nothing app-made is promised to holders).
           const perks = c?.perks?.length ? c.perks : publishedPerks(row?.perks);
@@ -1183,8 +1188,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
           return withSavedPerks({
             sym: e.sym, name, creatorId: c?.creatorId ?? row?.creatorId ?? "", hue: c?.hue ?? hueColor(row?.hue ?? e.meta?.hue, e.sym), pitch: c?.pitch || row?.pitch || e.meta?.pitch || "",
             ...(c?.pitchAt !== undefined ? { pitchAt: c.pitchAt } : {}), perks, votes: gov?.votes ?? [], ...(live ? { fund: live } : {}),
-            supply: fig ? +fig.soldM.toFixed(4) : 0, maxSupply: fig ? +fig.maxM.toFixed(4) : 0, holders, change24h, known,
-            topHolders: row?.topHolders?.length ? row.topHolders : [],
+            supply: fig ? +fig.soldM.toFixed(4) : 0, maxSupply: fig ? +fig.maxM.toFixed(4) : 0, holders, change24h, changeBasis, known,
+            topHolders: row?.topHolders?.length ? row.topHolders.map((h) => ({ name: String(h.name), amount: Number(h.amount) || 0 })) : [],
           }, browserStorage());
         });
       },

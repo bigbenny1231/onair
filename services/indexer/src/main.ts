@@ -6,6 +6,7 @@ import { loadConfig, redactUrl } from "./config.ts";
 import { Db } from "./db.ts";
 import { Ingestor } from "./ingest.ts";
 import { readPoolFees } from "./pool-fees.ts";
+import { CoinStats, rpcCoinChain } from "./coin-stats.ts";
 
 const log = (msg: string, extra: Record<string, unknown> = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), msg, ...extra }));
 
@@ -35,9 +36,15 @@ const { server } = createApi({ db, ingestor, adminToken: cfg.adminToken, interna
 server.listen(cfg.port, cfg.host, () => log("indexer listening", { port: cfg.port, rpc: redactUrl(cfg.rpcUrl) }));
 await ingestor.start();
 log("ingester running");
+// Show Coin holders, top holders, price samples and the 24 h change, read off the chain (src/coin-stats.ts).
+const coinStatsStop = new AbortController();
+const coinStats = new CoinStats({ db, chain: rpcCoinChain(client.rpc as never), log, everyMs: cfg.coinStatsMs, sampleEverySecs: cfg.coinSampleSecs });
+ingestor.on("event", (e) => coinStats.noteEvent(e));
+if (cfg.coinStatsMs > 0) void coinStats.run(coinStatsStop.signal);
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, async () => {
+    coinStatsStop.abort();
     await ingestor.stop();
     server.close();
     await db.close();

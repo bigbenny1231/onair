@@ -14,6 +14,7 @@ import { NotFound } from "@/components/layout/NotFound";
 import type { Perp } from "@/data/types";
 import { PerpCard } from "@/components/markets/PerpCard";
 import { RefundButton, refundNote } from "@/components/markets/RefundButton";
+import { markAvgLabel, markFeedLabel } from "@/components/markets/markLabels";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { tokens } from "@/design/tokens";
@@ -68,6 +69,11 @@ function PerpView({ p }: { p: Perp }) {
   const data = useMemo(() => history.slice(-({ "1H": 60, "4H": 240, "10H": 600 }[tf])), [history, tf]);
   const first = data[0]?.value ?? mark;
   const up = mark >= first;
+  // The mark's words come from the market itself: its averaging window and the cadence marks really land at (no fixed figures).
+  const [nowMs, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 5000); return () => clearInterval(t); }, []);
+  const feed = markFeedLabel(p, nowMs);
+  const avg = markAvgLabel(p);
   const color = up ? tokens.color.yes.DEFAULT : tokens.color.no.DEFAULT;
   return (
     <Page className="pt-6 md:pt-8">
@@ -87,13 +93,13 @@ function PerpView({ p }: { p: Perp }) {
             </div>
             <div className="mt-4 flex items-center justify-between">
               <Segmented size="sm" value={tf} onChange={setTf} options={[{ v: "1H", l: "1H" }, { v: "4H", l: "4H" }, { v: "10H", l: "10H" }]} />
-              <span className="flex items-center gap-1.5 text-[12px] text-fg-3"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Live · 1s marks</span>
+              <span data-mark-feed className="flex items-center gap-1.5 text-[12px] text-fg-3">{feed.live && <span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />}{feed.text}</span>
             </div>
             <div className="mt-3">{data.length > 1 || !onChain ? <LiveChart key={`${p.sym}-${tf}-${up}`} data={data} color={color} height={340} mobileHeight={240} decimals={2} subscribe={(cb) => api.perps.subscribeMark(p.sym, cb)} /> : <div className="grid h-[240px] place-items-center rounded-[16px] border border-dashed border-line-2 text-center text-[13px] text-fg-3 md:h-[340px]">The chart builds as marks arrive.</div>}</div>
             <div className="mt-4 grid grid-cols-2 gap-5 border-t border-line-1 pt-5 md:grid-cols-4">
               <Stat label="Open interest" value={compact(toUnit(p.oi, mode))} sub={mode === "play" ? "pts" : "SOL"} />
               <Stat label="Borrow / 1h" value={`${(p.borrowPerHour * 100).toFixed(3)}%`} sub="on notional" />
-              <Stat label="Mark" value="15s avg" sub="pm-AMM price" />
+              {avg && <Stat label="Mark" value={avg} sub="pm-AMM price" />}
               <Stat label="Settles" value="0 or 100¢" sub="when the show ends" />
             </div>
           </div>

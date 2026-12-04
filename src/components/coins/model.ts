@@ -67,5 +67,9 @@ export const knows = (c: Coin, k: keyof NonNullable<Coin["known"]>) => !c.known 
 export const changeLabel = (c: Coin, suffix = "%") => (knows(c, "change24h") ? `${c.change24h >= 0 ? "+" : ""}${c.change24h}${suffix}` : "—");
 export const changeTone = (c: Coin, soft = false) => (!knows(c, "change24h") ? (soft ? "bg-white/[.06] text-fg-3" : "text-fg-3") : c.change24h >= 0 ? (soft ? "bg-yes-soft text-yes" : "text-yes") : soft ? "bg-no-soft text-no" : "text-no");
 export const holdersLabel = (c: Coin, f: (n: number) => string) => (knows(c, "holders") ? f(c.holders) : "—");
+/** What the change measures: "24h", or "since launch" for a coin younger than a day (the indexer's changeBasis). */
+export const changePeriod = (c: Pick<Coin, "changeBasis">) => (c.changeBasis === "since_launch" ? "since launch" : "24h");
+/** The change where no period is printed beside it: "+4.2%", or "+12% since launch" when it is not a 24 h figure. */
+export const changeShort = (c: Coin) => (knows(c, "change24h") && c.changeBasis === "since_launch" ? `${changeLabel(c)} since launch` : changeLabel(c));
 /** The curve is full: only once the pool's own graduation point is known. */
 export const graduated = (c: Coin) => knows(c, "supply") && c.maxSupply > 0 && c.supply >= c.maxSupply;

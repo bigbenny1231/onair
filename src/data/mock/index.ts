@@ -199,7 +199,8 @@ export const services: Services = {
     },
   },
   perps: {
-    list: async () => { await latency(); return perps.map((p) => ({ ...p, mark: markOf(p.sym) })); },
+    // The demo's marks tick once a second (the interval above); it averages nothing, so it states no TWAP window.
+    list: async () => { await latency(); return perps.map((p) => ({ ...p, mark: markOf(p.sym), markEverySecs: 1 })); },
     mark: markOf,
     subscribeMark: (sym, cb) => { if (!markEm.has(sym)) markEm.set(sym, new Emitter()); return markEm.get(sym)!.on(cb); },
     quote: ({ sym, side, collateral, lev }) => { const p = perpOf(sym); return perpQuote({ yesMark: markOf(sym), side, collateral, lev, moment: p.moment, borrowPerHour: p.borrowPerHour }); },
