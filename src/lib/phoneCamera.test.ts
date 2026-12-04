@@ -50,12 +50,18 @@ describe("stopStream", () => {
 class FakePC {
   static last: FakePC;
   tracks: unknown[] = [];
+  inits: unknown[] = [];
   closed = false;
   localDescription = { sdp: "v=0 local" };
   iceGatheringState = "complete";
+  connectionState = "new";
   remote: unknown;
+  listeners = new Map<string, Set<() => void>>();
   constructor() { FakePC.last = this; }
-  addTrack(t: unknown) { this.tracks.push(t); }
+  addTransceiver(t: unknown, init: unknown) { this.tracks.push(t); this.inits.push(init); }
+  addEventListener(t: string, fn: () => void) { if (!this.listeners.has(t)) this.listeners.set(t, new Set()); this.listeners.get(t)!.add(fn); }
+  removeEventListener(t: string, fn: () => void) { this.listeners.get(t)?.delete(fn); }
+  setConn(c: string) { this.connectionState = c; for (const fn of [...(this.listeners.get("connectionstatechange") ?? [])]) fn(); }
   async createOffer() { return { type: "offer", sdp: "v=0 offer" }; }
   async setLocalDescription() {}
   async setRemoteDescription(d: unknown) { this.remote = d; }
@@ -75,6 +81,7 @@ describe("publishWhip", () => {
     (stream as unknown as { getTracks: () => unknown[] }).getTracks = () => [track];
     const session = await publishWhip("https://ingest.example/whip", stream, "k3y", { RTCPeerConnection: FakePC as never, fetch: fetch as never, iceTimeoutMs: 10 });
     expect(FakePC.last.tracks).toEqual([track]);
+    expect(FakePC.last.inits).toEqual([{ direction: "sendonly", streams: [stream] }]);
     expect(calls[0]!.url).toBe("https://ingest.example/whip");
     expect(calls[0]!.init?.method).toBe("POST");
     expect(calls[0]!.init?.body).toBe("v=0 local");
@@ -92,6 +99,66 @@ describe("publishWhip", () => {
     const fetch = async () => ({ status: 401, text: async (): Promise<string> => "" });
     await expect(publishWhip("https://ingest.example/whip", fakeStream(), undefined, { RTCPeerConnection: FakePC as never, fetch: fetch as never, iceTimeoutMs: 10 })).rejects.toThrow("401");
     expect(FakePC.last.closed).toBe(true);
+  });
+  it("closes the peer when any setup step fails (offer, local description, network), not only the POST answer", async () => {
+    const ok = async () => ({ status: 201, headers: { get: () => null }, text: async (): Promise<string> => "v=0 answer" });
+    class BadOffer extends FakePC { async createOffer(): Promise<{ type: string; sdp: string }> { throw new Error("no codecs"); } }
+    await expect(publishWhip("https://x/whip", fakeStream(), undefined, { RTCPeerConnection: BadOffer as never, fetch: ok as never, iceTimeoutMs: 10 })).rejects.toThrow("no codecs");
+    expect(FakePC.last.closed).toBe(true);
+    class BadLocal extends FakePC { async setLocalDescription() { throw new Error("bad sdp"); } }
+    await expect(publishWhip("https://x/whip", fakeStream(), undefined, { RTCPeerConnection: BadLocal as never, fetch: ok as never, iceTimeoutMs: 10 })).rejects.toThrow("bad sdp");
+    expect(FakePC.last.closed).toBe(true);
+    const offline = async () => { throw new Error("offline"); };
+    await expect(publishWhip("https://x/whip", fakeStream(), undefined, { RTCPeerConnection: FakePC as never, fetch: offline as never, iceTimeoutMs: 10 })).rejects.toThrow("offline");
+    expect(FakePC.last.closed).toBe(true);
+  });
+  it("a bad answer closes the peer and DELETEs the session the server already made", async () => {
+    const calls: string[] = [];
+    const fetch = async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method} ${url}`);
+      return { status: 201, headers: { get: (n: string) => (n === "Location" ? "/whip/r/1" : null) }, text: async (): Promise<string> => "garbage" };
+    };
+    class BadRemote extends FakePC { async setRemoteDescription() { throw new Error("bad answer"); } }
+    await expect(publishWhip("https://x/whip", fakeStream(), undefined, { RTCPeerConnection: BadRemote as never, fetch: fetch as never, iceTimeoutMs: 10 })).rejects.toThrow("bad answer");
+    expect(FakePC.last.closed).toBe(true);
+    expect(calls).toEqual(["POST https://x/whip", "DELETE https://x/whip/r/1"]);
+  });
+  it("reports a drop once: 'failed' at once, 'disconnected' only after the grace, and never after stop()", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = async () => ({ status: 201, headers: { get: () => null }, text: async (): Promise<string> => "v=0 answer" });
+      const onFail = vi.fn();
+      const deps = { RTCPeerConnection: FakePC as never, fetch: fetch as never, iceTimeoutMs: 10, onFail, disconnectGraceMs: 5000 };
+      const s1 = await publishWhip("https://x/whip", fakeStream(), undefined, deps);
+      const pc1 = FakePC.last;
+      pc1.setConn("connected");
+      pc1.setConn("disconnected");
+      vi.advanceTimersByTime(4000);
+      pc1.setConn("connected"); // a short blip recovers
+      vi.advanceTimersByTime(5000);
+      expect(onFail).not.toHaveBeenCalled();
+      pc1.setConn("disconnected");
+      vi.advanceTimersByTime(5001);
+      expect(onFail).toHaveBeenCalledTimes(1);
+      pc1.setConn("failed");
+      expect(onFail).toHaveBeenCalledTimes(1);
+      s1.stop();
+
+      const s2 = await publishWhip("https://x/whip", fakeStream(), undefined, deps);
+      FakePC.last.setConn("failed");
+      expect(onFail).toHaveBeenCalledTimes(2);
+      s2.stop();
+
+      const s3 = await publishWhip("https://x/whip", fakeStream(), undefined, deps);
+      const pc3 = FakePC.last;
+      pc3.setConn("disconnected");
+      s3.stop(); // End: closing is not a drop
+      vi.advanceTimersByTime(10_000);
+      pc3.setConn("failed");
+      expect(onFail).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

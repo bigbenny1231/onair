@@ -18,12 +18,13 @@ export interface PhoneCameraDeps {
 interface CodecLike { mimeType: string; sdpFmtpLine?: string; clockRate?: number }
 interface TransceiverLike { sender?: { track?: { kind?: string } | null } | null; setCodecPreferences?(codecs: CodecLike[]): void }
 interface PeerLike {
-  addTrack(track: MediaStreamTrack, stream: MediaStream): unknown;
+  addTransceiver(track: MediaStreamTrack, init: { direction: "sendonly"; streams: MediaStream[] }): unknown;
   getTransceivers?(): TransceiverLike[];
   createOffer(): Promise<{ sdp?: string; type: string }>;
   setLocalDescription(d: unknown): Promise<void>;
   setRemoteDescription(d: { type: "answer"; sdp: string }): Promise<void>;
   iceGatheringState?: string;
+  connectionState?: string;
   localDescription?: { sdp?: string } | null;
   addEventListener?(type: string, fn: () => void): void;
   removeEventListener?(type: string, fn: () => void): void;
@@ -37,6 +38,10 @@ export interface WhipDeps {
   iceTimeoutMs?: number;
   /** The browser's video codecs (default RTCRtpReceiver.getCapabilities("video").codecs), reordered so H.264 is offered alone. */
   videoCodecs?: CodecLike[];
+  /** Called once when a live publish drops: the connection "failed", or stayed "disconnected" longer than `disconnectGraceMs`. */
+  onFail?: () => void;
+  /** How long "disconnected" may last before it counts as dropped (default 5 s; WebRTC often recovers from a short one). */
+  disconnectGraceMs?: number;
 }
 
 /**
@@ -108,46 +113,63 @@ function resolveLocation(base: string, loc: string): string {
   try { return new URL(loc, base).href; } catch { return loc; }
 }
 
-/** Publishes a MediaStream to a WHIP endpoint (RFC 9725). `stop()` closes the peer and DELETEs the session resource. */
+/**
+ * Publishes a MediaStream to a WHIP endpoint (RFC 9725). `stop()` closes the peer and DELETEs the session resource. A setup failure closes
+ * the peer and throws; a drop after that (see `deps.onFail`) is reported, and the caller decides whether to stop and publish again.
+ */
 export async function publishWhip(url: string, stream: MediaStream, token?: string, deps: WhipDeps = {}): Promise<{ stop(): void; resource?: string }> {
   const Ctor = deps.RTCPeerConnection ?? (globalThis as { RTCPeerConnection?: new () => PeerLike }).RTCPeerConnection;
   if (!Ctor) throw new Error("This browser can't stream from the phone");
   const doFetch = deps.fetch ?? (globalThis.fetch as unknown as NonNullable<WhipDeps["fetch"]>);
   const auth: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
   const pc = new Ctor();
-  for (const track of stream.getTracks()) pc.addTrack(track, stream);
-  const caps = deps.videoCodecs ?? (globalThis as { RTCRtpReceiver?: { getCapabilities?(k: string): { codecs: CodecLike[] } | null } }).RTCRtpReceiver?.getCapabilities?.("video")?.codecs;
-  forceH264(pc, caps);
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  await waitForIce(pc, deps.iceTimeoutMs ?? 2000);
-  const sdp = pc.localDescription?.sdp ?? offer.sdp ?? "";
-  let res: Awaited<ReturnType<NonNullable<WhipDeps["fetch"]>>>;
+  let resource: string | undefined;
   try {
-    res = await doFetch(url, { method: "POST", headers: { "Content-Type": "application/sdp", ...auth }, body: sdp });
-  } catch (e) {
-    pc.close();
-    throw e;
-  }
-  if (res.status !== 201) {
-    pc.close();
-    throw new Error(`The stream server answered ${res.status}`);
-  }
-  const answer = await res.text();
-  const loc = res.headers?.get("Location") ?? null;
-  const resource = loc ? resolveLocation(url, loc) : undefined;
-  try {
+    // send-only: the phone never receives media back
+    for (const track of stream.getTracks()) pc.addTransceiver(track, { direction: "sendonly", streams: [stream] });
+    const caps = deps.videoCodecs ?? (globalThis as { RTCRtpReceiver?: { getCapabilities?(k: string): { codecs: CodecLike[] } | null } }).RTCRtpReceiver?.getCapabilities?.("video")?.codecs;
+    forceH264(pc, caps);
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitForIce(pc, deps.iceTimeoutMs ?? 2000);
+    const sdp = pc.localDescription?.sdp ?? offer.sdp ?? "";
+    const res = await doFetch(url, { method: "POST", headers: { "Content-Type": "application/sdp", ...auth }, body: sdp });
+    if (res.status !== 201) throw new Error(`The stream server answered ${res.status}`);
+    const answer = await res.text();
+    const loc = res.headers?.get("Location") ?? null;
+    resource = loc ? resolveLocation(url, loc) : undefined;
     await pc.setRemoteDescription({ type: "answer", sdp: answer });
   } catch (e) {
-    pc.close();
+    // any failure in setup: the peer (and the camera's senders on it) is closed, never left half open
+    try { pc.close(); } catch { /* already closed */ }
+    if (resource) void doFetch(resource, { method: "DELETE", headers: auth }).catch(() => {});
     throw e;
   }
   let stopped = false;
+  let failed = false;
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  const clearGrace = () => { if (grace !== undefined) clearTimeout(grace); grace = undefined; };
+  const fail = () => {
+    clearGrace();
+    if (stopped || failed) return;
+    failed = true;
+    deps.onFail?.();
+  };
+  const onConn = () => {
+    const c = pc.connectionState;
+    if (c === "failed") fail();
+    else if (c === "disconnected") { if (grace === undefined) grace = setTimeout(fail, deps.disconnectGraceMs ?? 5000); }
+    else clearGrace();
+  };
+  pc.addEventListener?.("connectionstatechange", onConn);
+  onConn();
   return {
     resource,
     stop() {
       if (stopped) return;
       stopped = true;
+      clearGrace();
+      pc.removeEventListener?.("connectionstatechange", onConn);
       try { pc.close(); } catch { /* already closed */ }
       if (resource) void doFetch(resource, { method: "DELETE", headers: auth }).catch(() => {});
     },
