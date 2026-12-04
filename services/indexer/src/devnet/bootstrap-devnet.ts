@@ -292,7 +292,12 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
       try { await fn(); created.push(label); log(`done: ${label}`); return; }
       catch (e) {
         const permanent = (e as { permanent?: boolean }).permanent !== false && (e as { code?: number }).code !== undefined;
-        if (permanent || attempt >= 4) throw new Error(`${label}: ${(e as Error).message}`);
+        if (permanent || attempt >= 4) {
+          // the program's own log lines say which instruction refused and why (the message alone often does not)
+          const logs = (e as { logs?: string[] }).logs ?? [];
+          if (logs.length) log(`${label}: program logs:\n  ${logs.slice(-25).join("\n  ")}`);
+          throw new Error(`${label}: ${(e as Error).message}`);
+        }
         log(`retrying ${label} (${(e as Error).message.slice(0, 120)})`);
         await sleep(1500 * attempt);
       }
