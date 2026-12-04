@@ -88,13 +88,14 @@ function MomentCard({ m }: { m: Moment }) {
           <div className="text-[14px] text-fg-2">{rideLine ?? p.label}</div>
           <div className="mt-3 flex items-end justify-between gap-4">
             <div className="min-w-0">
-              <div className="text-[13px] text-fg-3">{won ? "You won" : "Not this time"}</div>
+              <div className="text-[13px] text-fg-3">{won ? (net > 0 ? "You won" : "You were right") : "Not this time"}</div>
               <div className={cn("num whitespace-nowrap text-[44px] font-semibold leading-none tracking-[-0.05em] sm:text-[54px]", won ? "text-yes" : "text-fg-2")}>
-                {won ? <>+<Num value={net} duration={1.4} format={(n) => money(n, p.mode)} /></> : `−${money(p.size, p.mode)}`}
+                {won ? (net > 0 ? <>+<Num value={net} duration={1.4} format={(n) => money(n, p.mode)} /></> : "Stake back") : `−${money(p.size, p.mode)}`}
               </div>
             </div>
             <div className="shrink-0 text-right text-[12px] text-fg-3"><div>{ride ? <>Ride · <b className="text-fg-1">{p.rungs ?? 0} rungs</b></> : <>You called <b className={p.side === "YES" ? "text-yes" : "text-no"}>{p.side}</b></>}</div><div className="num">{won ? `paid ${money(p.payout ?? 0, p.mode)}` : `stake ${money(p.size, p.mode)}`}</div></div>
           </div>
+          {won && net <= 0 && !ride && <p className="mt-3 text-[13px] leading-relaxed text-fg-3">Nobody called the other side, so there was nothing to win this time. Your stake is back in your balance.</p>}
           {!won && <p className="mt-3 text-[13px] leading-relaxed text-fg-3">{ride ? "The rung went the other way. A new Ride boards with the next call." : "Next call opens in seconds. Streak resets; balance doesn't."}</p>}
           <div className="mt-6 grid grid-cols-2 gap-2.5">
             {won ? (card ? <a href={card} download={`onair-${p.callId?.replace("#", "")}.png`} className="col-span-2"><Button variant="yes" size="lg" className="w-full"><Icon name="download" size={17} />Save share card</Button></a>
