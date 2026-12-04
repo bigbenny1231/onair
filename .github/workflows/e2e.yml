@@ -12,12 +12,9 @@
 #   5. e2e/run.mjs drives it in Google Chrome at phone size (390x844) with a fake camera, through the visitor, creator, markets and
 #      resolvers flows, checking each result on chain or in the indexer, and saves a screenshot at every step (artifact "e2e-screenshots").
 name: e2e
+# Started by hand only (Actions > e2e > Run workflow): a full run takes a while and every CI minute on this private repo is billed.
 on:
   workflow_dispatch:
-  push:
-    branches: [e2e-test]
-  pull_request:
-    branches: [main]
 permissions:
   contents: read
 concurrency:
