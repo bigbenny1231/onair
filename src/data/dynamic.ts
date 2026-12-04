@@ -108,7 +108,7 @@ export function mergeIndexed(into: Fixtures, catalog: DynCatalog, rows: DynStrea
     const next: Coin = {
       sym: e.sym, name: clip(row?.name, 60) || e.sym, creatorId, hue: hueColor(row?.hue, e.sym), pitch: clip(row?.pitch, 140),
       // supply and maxSupply are read off the coin's DBC pool by the data layer (the indexer serves a meta default, 800, when unset)
-      supply: 0, maxSupply: 0, holders: Number(row?.holders) || 0, change24h: Number(row?.change24h) || 0, known: { supply: false, holders: Number(row?.holders) > 0, change24h: Number(row?.change24h) !== 0 },
+      supply: 0, maxSupply: 0, holders: Number(row?.holders) || 0, change24h: Number(row?.change24h) || 0, known: { supply: false, holders: (Number(row?.holders) || 0) > 0, change24h: (Number(row?.change24h) || 0) !== 0 },
       // The same holder levels Studio gives a creator's own coin (the levels are app-side; nothing on chain names them).
       perks: tiers(e.sym, `Vote on what ${clip(row?.name, 60) || e.sym} does next`).slice(0, 3).map((t, i) => ({ ...t, hold: HOLD_LEVELS[i]! })), votes: [], topHolders: [],
     };

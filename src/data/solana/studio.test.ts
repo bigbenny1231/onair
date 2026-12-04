@@ -116,7 +116,7 @@ function memStorage() {
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 }
 
-function setup(o: { calls?: Route; credit?: Route; config?: Route; text?: Route; relay?: Route; screen?: Route; mode?: Mode; audience?: string; agentsAudience?: string; indexer?: Route; storage?: ReturnType<typeof memStorage> } = {}) {
+function setup(o: { calls?: Route; credit?: Route; config?: Route; text?: Route; relay?: Route; screen?: Route; mode?: Mode; audience?: string; agentsAudience?: string; indexer?: Route; storage?: ReturnType<typeof memStorage>; routes?: Record<string, Route> } = {}) {
   const port = fakePort();
   let md: Mode = o.mode ?? "play";
   const http = fakeHttp({
@@ -130,6 +130,7 @@ function setup(o: { calls?: Route; credit?: Route; config?: Route; text?: Route;
     ...(o.text ? { "/studio/text": o.text } : {}),
     ...(o.relay ? { "/bridges/": o.relay } : {}),
     ...(o.indexer ? { "/v1/questions$": o.indexer } : {}),
+    ...(o.routes ?? {}),
   });
   const s = createSolanaStudio({
     port, mode: { get: () => md, subscribe: () => () => {} }, proofUrl: "http://proof.test", feedKeyPins: [WORKER_KEY], agentsUrl: o.screen || o.text ? "http://agents.test" : undefined,
@@ -137,6 +138,30 @@ function setup(o: { calls?: Route; credit?: Route; config?: Route; text?: Route;
   });
   return { port, http, ...s, setMode: (m: Mode) => { md = m; } };
 }
+
+describe("creator earnings from the indexer", () => {
+  it("sums the creator_fee of this stream's settled calls over 30 days; markets and coin stay unknown", async () => {
+    const { port, studio } = setup({
+      indexer: () => ({ body: { ok: true } }),
+      routes: {
+        "/v1/streams/[^/]+/calls": () => ({ body: [{ id: "CallA" }, { id: "CallB" }, { id: "CallOld" }] }),
+        "/v1/events\\?name=CallSettled": () => ({ body: [
+          { block_time: T0 - 60, data: { call: "CallA", creator_fee: "2000000", settled_at: T0 - 60 } },
+          { block_time: T0 - 30, data: { call: "CallB", creator_fee: "500000", settled_at: T0 - 30 } },
+          { block_time: T0 - 40 * 86_400, data: { call: "CallOld", creator_fee: "9000000", settled_at: T0 - 40 * 86_400 } },
+          { block_time: T0 - 10, data: { call: "SomeoneElse", creator_fee: "7000000", settled_at: T0 - 10 } },
+        ] }),
+      },
+    });
+    expect(studio.state().fees30dKnown).toEqual({ calls: false, markets: false, coin: false });
+    await studio.goLive();
+    await port.connect();
+    studio.subscribe(() => {});
+    await vi.waitFor(() => expect(studio.state().fees30dKnown?.calls).toBe(true));
+    // 2.5 points (6 dp) of creator fees = 0.025 SOL-equivalent; the 40-day-old call and another stream's call are not counted
+    expect(studio.state().fees30d).toEqual({ calls: 0.025, markets: 0, coin: 0 });
+  });
+});
 
 describe("audience binding", () => {
   it("signs the worker's audience into every request to it, and into none for the agents", async () => {

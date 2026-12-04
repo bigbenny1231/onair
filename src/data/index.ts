@@ -205,7 +205,7 @@ export function useVaultLog(vault?: string, max = 20) {
 export const fmt = (n: number, d = 0) => n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 export const compact = (n: number) => (Math.abs(n) >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : Math.abs(n) >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : Math.abs(n) >= 1e4 ? `${(n / 1e3).toFixed(1)}K` : fmt(n));
 /** amount in the mode's unit → label */
-export const money = (v: number, mode: Mode, d?: number) => (mode === "play" ? `${fmt(Math.round(v))} pts` : `${fmt(v, d ?? (Math.abs(v) < 10 ? 3 : 2))} SOL`);
+export const money = (v: number, mode: Mode, d?: number) => (!Number.isFinite(v) ? "—" : mode === "play" ? `${fmt(Math.round(v))} pts` : `${fmt(v, d ?? (Math.abs(v) < 10 ? 3 : 2))} SOL`);
 export const pct = (v: number, d = 0) => `${v.toFixed(d)}%`;
 /** Parimutuel multiplier for a side at today's pools. The 2% fee comes from the losing pool, so it never drops below 1. */
 export const multiplier = (c: LiveCall, side: "YES" | "NO") => api.calls.multiplier(c, side);
@@ -233,6 +233,8 @@ export const coinPxFmt = (mode: Mode) => (v: number) => (!(v > 0) ? "—" : smal
 /** SOL needed (from the current curve) to end up holding `tokens` more. Binary search on the quote. */
 export const costForTokens = (sym: string, tokens: number) => {
   if (tokens <= 0) return 0;
+  // No price yet (Solana mode, before the coin's pool is read): no cost rather than the search's upper bound.
+  if (!(api.coins.quote(sym, 0.001).tokens > 0)) return NaN;
   let lo = 0, hi = 1;
   while (api.coins.quote(sym, hi).tokens < tokens && hi < 1e6) hi *= 2;
   for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (api.coins.quote(sym, mid).tokens < tokens) lo = mid; else hi = mid; }
