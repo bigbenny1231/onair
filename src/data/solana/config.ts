@@ -14,7 +14,7 @@
  *   VITE_AGENTS_URL     agents base for Studio coin screening (POST /studio/screen-coin); empty = launch refused
  *   VITE_PROOF_FEED_KEYS comma separated feed keys the proof worker may sign with; goLive registers only a key from this list (else the worker must be same-origin, https or loopback)
  *   VITE_AGENTS_STUDIO_AUDIENCE the agents service's AGENTS_STUDIO_AUDIENCE, signed into screen_coin requests as "aud" (default: the origin of VITE_AGENTS_URL plus /studio, matching the compose default)
- *   VITE_COIN_URI_BASE  prefix for Show Coin metadata uris (screened and bound on chain); default empty
+ *   VITE_COIN_URI_BASE  base of Show Coin metadata uris, <base>/<mint>.json (the indexer's /api/v1/coin-meta; bound on chain); default empty
  *   VITE_FAUCET_URL     devnet fee faucet (POST {wallet}) a Play burner asks when the public airdrop refuses; empty = airdrop only
  */
 export interface SolanaConfig {

@@ -76,6 +76,25 @@ describe("screening swarm", () => {
     expect(chain.of("attestScreening")[0]!.args).toMatchObject({ passed: false });
   });
 
+  it("does not fetch the platform's own metadata document for this mint (SCREENING_SKIP_URI_PREFIX), but fetches any other uri", async () => {
+    const prefix = "https://box.example/api/v1/coin-meta/";
+    const fetched: string[] = [];
+    const fetchMeta = async (uri: string) => { fetched.push(uri); throw new Error("HTTP 404"); };
+    const swarm = new ScreeningSwarm(AgentKey.generate(), new FakeGateway({ coin_screening: modelPass }), new LoggingChainAdapter(), () => new Set(), [], undefined, fetchMeta, { skipUriPrefix: prefix });
+    const own = await swarm.screenCoin(coin({ uri: `${prefix}${coin().mint}.json` }));
+    expect(own.status).toBe("passed");
+    expect(own.bound).toMatchObject({ uri: `${prefix}${coin().mint}.json`, metadataSha256: null, imageSha256: null });
+    expect(fetched).toEqual([]);
+    // another mint's document, a path trick and a foreign host are fetched as before (and held here, since the fetch fails)
+    for (const uri of [`${prefix}So11111111111111111111111111111111111111112.json`, `${prefix}../../text/${coin().mint}.json`, `https://evil.example/api/v1/coin-meta/${coin().mint}.json`]) {
+      expect((await swarm.screenCoin(coin({ uri }))).status).toBe("held");
+    }
+    expect(fetched).toHaveLength(3);
+    // no prefix configured: the own uri is fetched too
+    const plain = new ScreeningSwarm(AgentKey.generate(), new FakeGateway({ coin_screening: modelPass }), new LoggingChainAdapter(), () => new Set(), [], undefined, fetchMeta);
+    expect((await plain.screenCoin(coin({ uri: `${prefix}${coin().mint}.json` }))).status).toBe("held");
+  });
+
   it("lets the model veto but never overrule a hard check", async () => {
     const veto = await mk({ output: { pass: false, reasons: ["Impersonates a brand."], riskFlags: ["impersonation"] } }).swarm.screenCoin(coin());
     expect(veto.status).toBe("failed");

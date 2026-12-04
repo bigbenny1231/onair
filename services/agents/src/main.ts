@@ -79,6 +79,7 @@ const runner = new Runner({
     creatorAuthoredMaxBps: 8999,
   },
   metaFetcher: env.SCREENING_FETCH_URI === "false" ? undefined : createMetaFetcher(),
+  skipUriPrefix: env.SCREENING_SKIP_URI_PREFIX?.trim() || undefined,
   symbolReservationS: env.SCREENING_TTL_S ? Number(env.SCREENING_TTL_S) : 86_400,
   // Symbols that exist on chain come from the indexer's coin list, so uniqueness never rests on this process's memory.
   symbolSource: indexerUrl

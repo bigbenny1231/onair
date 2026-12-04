@@ -89,6 +89,8 @@ export interface RunnerDeps {
   now?: () => Date;
   /** Fetches a coin's metadata URI before screening (SCREENING_FETCH_URI). Without it the screener sees only the URI string. */
   metaFetcher?: MetaFetcher;
+  /** SCREENING_SKIP_URI_PREFIX: the platform's own coin metadata base; `${prefix}${mint}.json` is not fetched (see ScreeningSwarm). */
+  skipUriPrefix?: string;
   /**
    * Symbols that already exist on chain (Coin accounts), read from the chain or the indexer. Consulted when a coin is
    * screened, so uniqueness never rests on this process's memory.
@@ -129,7 +131,7 @@ export class Runner {
         (["sentinel", "oracle", "tempo", "herald"] as const).map((k) => [k, new VaultAgent(k, keys[k], gateway, chain, policies[m][k], this.logger)]),
       ) as Record<VaultKind, VaultAgent>;
     this.agents = { play: mk("play"), real: mk("real") };
-    this.swarm = new ScreeningSwarm(keys.screening, gateway, chain, (c) => this.symbolsTakenByOthers(c.mint, c.creator), deps.extraTerms ?? [], this.logger, deps.metaFetcher, { persistFile: deps.screeningFile, now: () => this.now().getTime() });
+    this.swarm = new ScreeningSwarm(keys.screening, gateway, chain, (c) => this.symbolsTakenByOthers(c.mint, c.creator), deps.extraTerms ?? [], this.logger, deps.metaFetcher, { persistFile: deps.screeningFile, now: () => this.now().getTime(), skipUriPrefix: deps.skipUriPrefix });
     this.verdict = new VerdictService(keys.verdict, gateway, chain, deps.verdict ?? DEFAULT_VERDICT_OPTIONS, this.logger);
     this.host = new HiloHost(gateway, { concurrency: deps.hostConcurrency ?? 1 }, this.logger);
   }

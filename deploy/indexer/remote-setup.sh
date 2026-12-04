@@ -20,6 +20,8 @@
 #   HOUSE_AUTHORITY     the house authority's address (devnet/bootstrap.json)
 #   HOUSE_CHAIN         solana (default) or logging (the rehearsal: throwaway keys, nothing sent to a cluster)
 #   ONAIR_CORE_PROGRAM_ID, ONAIR_CALLS_PROGRAM_ID, ONAIR_PROOF_PROGRAM_ID  for the proof worker (devnet/pubkeys.json)
+#   FEEDER_ENABLED      true or false (default false): the agents' feeder (AI verdicts signed by the verdict key, vault snapshots)
+#   HOUSE_IDLE_PAUSE_MS whole milliseconds (default 300000): a house channel pauses this long after its last viewer left (0 = always on)
 # The code is already unpacked in /opt/onair/app.new (git archive of the commit the workflow ran on). The service keys, when the
 # workflow sends them, are in /opt/onair/keys.new (laid out by deploy/indexer/stage-keys.mjs); they are kept in /opt/onair/keys,
 # outside the code directory, readable only by uid 1000 (the services' user).
@@ -142,6 +144,11 @@ for v in ONAIR_DOMAIN ACME_EMAIL SOLANA_RPC_URL SOLANA_WS_URL HOUSE_RPC_URL INDE
   val=${!v:-}
   case "$val" in *$'\n'*|*'$'*|*\'*|*'`'*) echo "$v has a character deploy/.env cannot hold" >&2; exit 1;; esac
 done
+# Settings the workflow may change (indexer-deploy: FEEDER_ENABLED, HOUSE_IDLE_PAUSE_MS): checked here, defaults when unset.
+FEEDER_ENABLED=${FEEDER_ENABLED:-false}
+case "$FEEDER_ENABLED" in true|false) ;; *) echo "FEEDER_ENABLED must be true or false" >&2; exit 1;; esac
+HOUSE_IDLE_PAUSE_MS=${HOUSE_IDLE_PAUSE_MS:-300000}
+[[ "$HOUSE_IDLE_PAUSE_MS" =~ ^[0-9]{1,10}$ ]] || { echo "HOUSE_IDLE_PAUSE_MS must be a whole number of milliseconds" >&2; exit 1; }
 umask 077
 SECRETS=$ROOT/secrets.env
 if [ ! -s "$SECRETS" ]; then
@@ -203,11 +210,16 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   echo "FAUCET_WATCH=${FAUCET_WATCH:-}"
   echo "RELAY_CORS_ORIGIN=${INDEXER_CORS_ORIGIN:-}"
   echo "AGENTS_STUDIO_ORIGINS=${INDEXER_CORS_ORIGIN:-}"
-  # Agents: Studio coin screening only. The screening and verdict keys are real; the vault roles get throwaway keys and the feeder
-  # (vault proposals, verdicts) stays off, so nothing signs for a vault from this box.
+  # Agents: Studio coin screening, and AI verdicts when FEEDER_ENABLED=true. The screening and verdict keys are real; the vault roles get
+  # throwaway keys (on no vault's signer list), so nothing signs for a vault from this box even with the feeder on.
   echo "AGENTS_CHAIN=${HOUSE_CHAIN:-solana}"
   echo "AGENT_DEV_KEYS=true"
-  echo "FEEDER_ENABLED=false"
+  echo "FEEDER_ENABLED=$FEEDER_ENABLED"
+  echo "HOUSE_IDLE_PAUSE_MS=$HOUSE_IDLE_PAUSE_MS"
+  # Show Coin metadata (GET /api/v1/coin-meta/<mint>.json and .svg, built by the indexer): the absolute base the JSON's image points at, and the
+  # prefix the coin screener does not fetch (the document does not exist before the coin is registered; the indexer builds it from the screened fields).
+  echo "COIN_META_PUBLIC_BASE=https://$DOMAIN/api/v1/coin-meta"
+  echo "SCREENING_SKIP_URI_PREFIX=https://$DOMAIN/api/v1/coin-meta/"
   echo "ANTHROPIC_API_KEY=$ANTHROPIC"
   # The house runner's AI (Botball coaches, the Engine Room's AI game): only when the gateway runs on this box, with the house's own token.
   if [ "$HAVE_AI" = 1 ] && [ "$HAVE_HOUSE" = 1 ]; then
