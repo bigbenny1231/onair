@@ -108,6 +108,8 @@ async function waitText(page, re, { timeout = 60_000, errRe } = {}) {
     throw Object.assign(new Error(`${e.message}${gone.length ? `; text that came and went: ${JSON.stringify(gone)}` : ""}`), { fatal: e.fatal });
   });
 }
+/** Clicks the visible tab whose text is `text` (Tabs and Segmented render role="tab" buttons). */
+const clickTab = (page, text) => page.locator('[role="tab"]').filter({ hasText: text, visible: true }).first().click({ timeout: 15_000 });
 const go = async (page, route) => { await page.goto(`${APP}/#${route}`, { waitUntil: "domcontentloaded" }); await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {}); };
 
 // ---------------------------------------------------------------- results
@@ -280,7 +282,7 @@ await flow("visitor", [
   }],
   ["Portfolio shows the position", () => A.page, async () => {
     await go(A.page, "/portfolio");
-    await A.page.getByRole("tab", { name: /^Activity/ }).first().click({ timeout: 15_000 });
+    await clickTab(A.page, "Activity");
     const lbl = S.settled?.label ?? "Call #";
     // a settled call row: its label, and "+N pts" / "Stake back" (won), "−N pts" (lost) or the stake (refunded)
     const mark = S.settled?.status === "won" ? /\+[0-9.,]+ pts|Stake back/ : S.settled?.status === "lost" ? /−[0-9.,]+ pts/ : /[0-9.,]+ pts/;
@@ -366,9 +368,7 @@ await flow("creator", [
     const before = S.holdersBefore ?? Number((await api("/v1/coins")).find((x) => x.sym === SYM)?.holders ?? 0);
     await go(A.page, `/coins/${SYM}`);
     // a small custom amount, well inside what the visitor has left after its call
-    const amount = A.page.getByLabel("Amount in points").filter({ visible: true }).first();
-    if (!(await amount.isVisible().catch(() => false))) await A.page.getByRole("button", { name: /^Custom/ }).filter({ visible: true }).first().click({ timeout: 30_000 });
-    await amount.fill("100", { timeout: 30_000 });
+    // the buy box's default amount (500 pts for a coin with no holder levels; the visitor has about 1,000 after its call)
     await hold(A.page, /Hold to buy/, { timeout: 45_000 });
     await waitText(A.page, new RegExp(`Bought [^\\n]*\\$${SYM}|You're a \\$${SYM}`), { timeout: 90_000, errRe: /Couldn't buy[^\n]*|Not enough points/ });
     const bal = await until(`$${SYM} in the visitor's token account (chain)`, async () => { const b = await tokenBalance(A.address, S.coin.mint); return b > 0 && b; }, { timeout: 60_000 });
@@ -444,7 +444,7 @@ await flow("markets", [
     if (!market) throw new Error("the seeded market is not in the indexer");
     await go(C.page, "/markets");
     await until(`${perp.sym} on the Markets page`, async () => (await bodyText(C.page)).includes(perp.sym), { timeout: 45_000, every: 1500 });
-    await C.page.getByRole("tab", { name: /All markets/ }).first().click();
+    await clickTab(C.page, "All markets");
     await until("the seeded market on the Markets page", async () => (await bodyText(C.page)).includes(String(market.question).slice(0, 24)), { timeout: 30_000, every: 1500 });
     await shot(C.page, "markets-all-markets");
     await go(C.page, `/markets/${perp.sym}`);
@@ -484,7 +484,7 @@ await flow("pages", [
     let tabbed = false;
     const shown = await until("the resolvers on the page", async () => {
       const t = await bodyText(A.page); const n = rs.filter((r) => r.name && t.includes(r.name)).length;
-      if (n < Math.min(3, rs.length) && !tabbed) { tabbed = true; await A.page.getByRole("tab", { name: /^Registry/ }).filter({ visible: true }).first().click().catch(() => {}); }
+      if (n < Math.min(3, rs.length) && !tabbed) { tabbed = true; await clickTab(A.page, "Registry").catch(() => {}); }
       return n >= Math.min(3, rs.length) && n;
     }, { timeout: 45_000, every: 1500 });
     return `${rs.length} resolvers in the indexer (accounts on chain), ${shown} named on the page`;
