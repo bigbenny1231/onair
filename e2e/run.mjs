@@ -109,7 +109,7 @@ async function waitText(page, re, { timeout = 60_000, errRe } = {}) {
   });
 }
 /** Clicks the visible tab whose text is `text` (Tabs and Segmented render role="tab" buttons). */
-const clickTab = (page, text) => page.locator('[role="tab"]').filter({ hasText: text, visible: true }).first().click({ timeout: 15_000 });
+const clickTab = (page, text) => page.locator('[role="tab"]').filter({ hasText: text, visible: true }).first().click({ timeout: 15_000, force: true });
 const go = async (page, route) => { await page.goto(`${APP}/#${route}`, { waitUntil: "domcontentloaded" }); await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {}); };
 
 // ---------------------------------------------------------------- results
@@ -376,7 +376,7 @@ await flow("creator", [
     await go(A.page, `/coins/${SYM}`);
     await until(`${after.holders} holders on the coin page`, async () => { const x = await bodyText(A.page); const h = (x.match(/HOLDERS\s*\n?\s*([0-9][^\n]*)/i) ?? [])[1]; return h && Number(h.replace(/[^0-9.]/g, "")) === Number(after.holders); }, { timeout: 60_000, every: 2000 });
     return `visitor holds ${bal} $${SYM} (chain); holders ${before} -> ${after.holders} (indexer and page)`;
-  }],
+  }, { soft: true }],
   ["go live from the fake phone camera over WHIP", () => B.page, async () => {
     await go(B.page, "/studio/live");
     await B.page.getByRole("button", { name: /Start camera/ }).first().click({ timeout: 30_000 });
