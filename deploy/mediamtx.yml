@@ -1,13 +1,17 @@
-# MediaMTX (bluenviron/mediamtx, open source, one binary): the creators' live video for Studio streams.
-#   in:  OBS over RTMP (container 1935, published on the host as MEDIAMTX_RTMP_PORT, 1955 on the devnet box)
-#        a phone browser over WHIP (WebRTC; HTTP on 8889, proxied by Caddy at /whip/*, media over ICE on 8189 UDP and TCP, published)
-#   out: HLS (fMP4, 2 s segments) on 8888, proxied by Caddy at /hls/*, for viewers
-#        RTSP on 8554, inside the compose network only, for the proof worker's frame grabs
-# No transcoding: what the encoder sends is what viewers get. The phone sends H.264 (the browser is told to prefer it), so HLS plays
-# on iOS and Android; OBS's default is H.264 + AAC.
+# MediaMTX (bluenviron/mediamtx, open source, one binary; the -ffmpeg image variant, which adds FFmpeg): the creators' live video for Studio streams.
+#   in:  OBS over RTMP (container 1935, published on the host as MEDIAMTX_RTMP_PORT, 1955 on the devnet box) to <stream address>
+#        a phone browser over WHIP (WebRTC; HTTP on 8889, proxied by Caddy at /whip/*, media over ICE on 8189 UDP and TCP, published) to the
+#        hidden path src/<stream address>
+#   out: HLS (fMP4, 2 s segments) on 8888, proxied by Caddy at /hls/<stream address>/*, for viewers
+#        RTSP on 8554, inside the compose network only, for the proof worker's frame grabs (rtsp://mediamtx:8554/<stream address>)
+# Viewers always get H.264 + AAC at /hls/<stream address>/. OBS sends that already and goes straight to the viewers' path. A phone sends H.264 +
+# Opus (the browser is told to prefer H.264), and Safari before iOS 17 cannot play Opus in HLS, so the phone publishes to src/<stream address>
+# and that path's runOnReady (deploy/mediamtx-aac.sh, one FFmpeg per live phone) republishes it to <stream address> over RTSP on loopback:
+# video copied, audio re-encoded to AAC. The proof worker reads <stream address>, so its frames are what viewers see.
 #
-# A path is the stream's public on-chain address. Who may publish is decided by the proof worker (POST /mediamtx/auth): only to the
-# path of a live Studio session, with that session's secret key. Reading is public and not asked (HLS, WebRTC; RTSP is internal).
+# A path is the stream's public on-chain address. Who may publish is decided by the proof worker (POST /mediamtx/auth): RTMP to <addr> and
+# WHIP to src/<addr> only while that stream has a live Studio session, with that session's secret key; RTSP to <addr> only from loopback as
+# user "transcoder" with ONAIR_TRANSCODER_PASS. Reading is public and not asked (HLS, WebRTC; RTSP is internal).
 # Any key can also be set from the environment as MTX_<KEY IN CAPITALS> (MediaMTX's own override): compose sets
 # MTX_WEBRTCADDITIONALHOSTS to the box's public address.
 # Keys checked against MediaMTX v1.12.3's sample mediamtx.yml and README.
@@ -52,7 +56,7 @@ rtmp: yes
 rtmpAddress: :1935
 rtmpEncryption: "no"
 
-# ---- HLS for viewers (Caddy /hls/* -> :8888). fMP4 plays in Safari natively and in hls.js elsewhere, and carries Opus as well as AAC.
+# ---- HLS for viewers (Caddy /hls/* -> :8888). fMP4 plays in Safari natively and in hls.js elsewhere; its audio is always AAC (see the top).
 # Low-latency HLS is off on purpose: plain fMP4 HLS is more forgiving of a phone's uneven keyframes and of slow networks.
 hls: yes
 hlsAddress: :8888
@@ -83,15 +87,23 @@ webrtcICEServers2: []
 
 srt: no
 
-# ---- paths: only a base58 address is a path; anything else is refused (no all_others entry)
+# ---- paths: only a base58 address (and the phone's src/<address>) is a path; anything else is refused (no all_others entry)
 pathDefaults:
   source: publisher
-  # a phone that dropped and reconnects with the same key takes its path back at once
+  # a phone or OBS that dropped and reconnects with the same key takes its path back at once (and the transcoder takes <addr> back after a restart)
   overridePublisher: yes
   record: no
   # readers of one path at a time (HLS muxer, WebRTC viewers, RTMP/RTSP readers, the proof worker): reads are public, so they are capped
   maxReaders: 200
 
 paths:
+  # the viewers' path: OBS over RTMP, or the transcoder below over RTSP
   "~^[1-9A-HJ-NP-Za-km-z]{32,44}$":
     source: publisher
+  # a phone's WHIP publish (H.264 + Opus). Caddy forwards WHIP only for this shape and HLS only for the one above, so viewers never fetch it.
+  # While it is ready, deploy/mediamtx-aac.sh (G1 = the stream address) runs FFmpeg: video copy, Opus -> AAC 96k, published to G1.
+  # MediaMTX sends SIGINT to the script's process group when the phone stops (path not ready), and restarts it 5 s after it exits.
+  "~^src/([1-9A-HJ-NP-Za-km-z]{32,44})$":
+    source: publisher
+    runOnReady: sh /onair/mediamtx-aac.sh
+    runOnReadyRestart: yes

@@ -1,7 +1,7 @@
 # Dress rehearsal of the self-hosted video path, end to end on one runner, with throwaway keys and no chain:
 #   1. Caddy parses deploy/Caddyfile (the deploy image: official caddy:2.11.9 + caddy-ratelimit; and stock caddy:2 with the rate_limit
 #      blocks taken out, so the rest of the file is known to parse on the official image alone).
-#   2. MediaMTX (bluenviron/mediamtx:1.12.3) starts on deploy/mediamtx.yml unchanged, with no config error.
+#   2. MediaMTX (bluenviron/mediamtx:1.12.3-ffmpeg) starts on deploy/mediamtx.yml unchanged, with no config error, and has FFmpeg.
 #   3. The proof worker (built from services/proof-worker) runs as compose wires it (deploy/docker-compose.yml + deploy/indexer/compose.box.yml,
 #      the box's MediaMTX settings) and issues a Studio session to a throwaway wallet's signed start_stream, sent through Caddy (/proof/studio/streams).
 #      PROOF_CHAIN=logging (compose's default): the Studio then checks the wallet signature, the audience and the replay guard but reads
@@ -9,19 +9,26 @@
 #   4. ffmpeg publishes a 20 s test pattern (H.264 baseline + AAC) over RTMP to the issued URL with the session's key: MediaMTX's HLS lists
 #      segments (mediamtx:8888/<addr>/index.m3u8) and the proof worker reports frames for the session (read back over RTSP).
 #   5. A wrong key, and a path with no session, are refused by MediaMTX on the proof worker's auth answer.
-#   6. WHIP through Caddy (/whip/<addr>/whip): a preflight, a real SDP offer (werift) with the session's bearer and basic credentials -> 201 + Location;
-#      wrong credentials -> 401.
+#   6. WHIP through Caddy (/whip/src/<addr>/whip, the phone's hidden path): a preflight, a real SDP offer (werift) with the session's bearer and
+#      basic credentials -> 201 + Location; wrong credentials -> 401; WHIP straight to /whip/<addr>/whip is not forwarded.
 #   7. Through Caddy, /hls/<addr>/index.m3u8 is 200 with one CORS origin and Cache-Control "public, max-age=1".
+#   8. AAC for phones: a werift WHIP client sends real H.264 + Opus (FFmpeg test pattern and tone over RTP) to src/<addr>; MediaMTX's runOnReady
+#      FFmpeg republishes it to <addr> (video copied, audio AAC); /hls/<addr>/ through Caddy has avc1 + mp4a (AAC-LC) init sections and no Opus
+#      (ffprobe); the proof worker gets frames from <addr>; when the publisher stops, the FFmpeg exits.
+#   9. The transcoder's RTSP publish to <addr> is refused with a wrong password, and with the right one from another container; a WHIP publish
+#      straight to <addr> is refused even with the session's key.
 # Then the media review fixes: MediaMTX's control API is refused without the worker's own password; HLS keeps playing (no 401, no login
-# prompt) while the proof worker is stopped and the session is restored after its restart; ending the session kicks its publisher.
+# prompt) while the proof worker is stopped and the session is restored after its restart; ending the session kicks its publisher (an OBS one,
+# then, check 10, a phone one: its src/<addr> WebRTC session is kicked and its FFmpeg exits).
 name: media-rehearsal
 on:
   workflow_dispatch:
   push:
-    branches: [media-rehearsal]
+    branches: [media-rehearsal, aac-audio]
   pull_request:
     paths:
       - deploy/mediamtx.yml
+      - deploy/mediamtx-aac.sh
       - deploy/Caddyfile
       - deploy/caddy/**
       - deploy/docker-compose.yml
@@ -80,6 +87,7 @@ jobs:
             echo "PROOF_MEDIAMTX_RTSP=rtsp://mediamtx:8554"
             echo "PROOF_MEDIAMTX_API=http://mediamtx:9997"
             echo "PROOF_MEDIAMTX_API_PASS=$(openssl rand -hex 32)"
+            echo "MEDIAMTX_TRANSCODER_PASS=$(openssl rand -hex 32)"
             echo "PROOF_PUBLIC_RTMP=rtmp://127.0.0.1:1955"
             echo "PROOF_PUBLIC_WHIP=https://localhost/whip"
             echo "PROOF_PUBLIC_HLS=https://localhost/hls"
@@ -89,6 +97,9 @@ jobs:
             echo "MEDIAMTX_PUBLIC_HOST=127.0.0.1"
             echo "MEDIA_CORS_ORIGIN=$CORS"
           } > deploy/.env
+          # throwaway, but kept out of the job log all the same
+          echo "::add-mask::$(sed -n 's/^MEDIAMTX_TRANSCODER_PASS=//p' deploy/.env)"
+          echo "::add-mask::$(sed -n 's/^PROOF_MEDIAMTX_API_PASS=//p' deploy/.env)"
           $DC config --quiet
 
       - name: Start caddy, mediamtx and the proof worker (compose, box overrides)
@@ -109,6 +120,10 @@ jobs:
           [ "$(docker inspect -f '{{.State.Running}}' "$($DC ps -q mediamtx)")" = true ] || { echo "FAIL: mediamtx is not running"; exit 1; }
           if grep -E 'ERR|WAR|unknown field|json:|invalid' "$RUNNER_TEMP/mtx-start.log"; then echo "FAIL: mediamtx logged a config error or warning"; exit 1; fi
           grep -q 'MediaMTX v1.12.3' "$RUNNER_TEMP/mtx-start.log" || { echo "FAIL: not v1.12.3"; exit 1; }
+          # the -ffmpeg variant: FFmpeg with the native AAC encoder and the Opus decoder, the transcode script mounted, its password set
+          $DC exec -T mediamtx ffmpeg -hide_banner -version | sed -n 1p
+          $DC exec -T mediamtx sh -c 'ffmpeg -hide_banner -encoders | grep -q " aac " && ffmpeg -hide_banner -decoders | grep -q " opus " && test -r /onair/mediamtx-aac.sh && test ${#ONAIR_TRANSCODER_PASS} -ge 16' \
+            || { echo "FAIL: the mediamtx container lacks FFmpeg AAC/Opus, the script or the transcoder password"; exit 1; }
           for l in '\[RTSP\] listener opened on :8554' '\[RTMP\] listener opened on :1935' '\[HLS\] listener opened on :8888' '\[WebRTC\] listener opened on :8889' '\[API\] listener opened on :9997'; do
             grep -q "$l" "$RUNNER_TEMP/mtx-start.log" || { echo "FAIL: missing: $l"; exit 1; }
           done
@@ -135,7 +150,7 @@ jobs:
           [ "$(curl -sk -o /dev/null -w '%{http_code}' -H 'content-type: application/json' --data-binary @"$RUNNER_TEMP/start.json" https://localhost/proof/studio/streams)" = 400 ] || { echo "FAIL: replay accepted"; exit 1; }
           node -e '
             const s = require(process.argv[1]); const a = process.argv[2];
-            const want = { kind: "mediamtx", ingestUrl: `rtmp://127.0.0.1:1955/${a}?user=publisher&pass=${s.streamKey}`, whipUrl: `https://localhost/whip/${a}/whip`, whipToken: `publisher:${s.streamKey}`, hlsUrl: `https://localhost/hls/${a}/index.m3u8` };
+            const want = { kind: "mediamtx", ingestUrl: `rtmp://127.0.0.1:1955/${a}?user=publisher&pass=${s.streamKey}`, whipUrl: `https://localhost/whip/src/${a}/whip`, whipToken: `publisher:${s.streamKey}`, hlsUrl: `https://localhost/hls/${a}/index.m3u8` };
             for (const [k, v] of Object.entries(want)) if (s[k] !== v) { console.error(`FAIL: ${k} is ${s[k]}, want ${v}`); process.exit(1); }
           ' "$RUNNER_TEMP/session.json" "$ADDR"
           KEY=$(node -p 'require(process.argv[1]).streamKey' "$RUNNER_TEMP/session.json")
@@ -227,7 +242,7 @@ jobs:
           (cd "$RUNNER_TEMP/whip" && echo '{"type":"module","private":true}' > package.json && npm install --no-audit --no-fund --silent werift@0.27.0)
           node "$RUNNER_TEMP/whip/whip-offer.mjs" > "$RUNNER_TEMP/offer.sdp"
           head -c 600 "$RUNNER_TEMP/offer.sdp"; echo; echo "..."
-          U="https://localhost/whip/$ADDR/whip"
+          U="https://localhost/whip/src/$ADDR/whip"
           # preflight: Caddy answers it itself with the web app's origin
           curl -sk -D "$RUNNER_TEMP/h0" -o /dev/null -X OPTIONS -H "Origin: $CORS" -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: authorization, content-type' "$U"
           cat "$RUNNER_TEMP/h0"
@@ -242,7 +257,7 @@ jobs:
             echo "--- $label: $code"; cat "$RUNNER_TEMP/h-$label"
             [ "$code" = 201 ] || { cat "$RUNNER_TEMP/b-$label"; echo "FAIL: WHIP POST with $label credentials: $code"; exit 1; }
             loc=$(grep -i '^location:' "$RUNNER_TEMP/h-$label" | tr -d '\r' | cut -d' ' -f2-)
-            case "$loc" in "/whip/$ADDR/whip/"?*) ;; *) echo "FAIL: Location '$loc' does not keep the /whip prefix"; exit 1;; esac
+            case "$loc" in "/whip/src/$ADDR/whip/"?*) ;; *) echo "FAIL: Location '$loc' does not keep the /whip prefix"; exit 1;; esac
             grep -q '^v=0' "$RUNNER_TEMP/b-$label" && grep -q 'a=fingerprint' "$RUNNER_TEMP/b-$label" || { echo "FAIL: no SDP answer"; exit 1; }
             [ "$(grep -ci '^access-control-allow-origin:' "$RUNNER_TEMP/h-$label")" = 1 ] || { echo "FAIL: CORS origin header missing or doubled"; exit 1; }
             # the session can be deleted at its Location through Caddy
@@ -261,10 +276,100 @@ jobs:
           done
           # the right key on a path with no session is refused too
           UNKNOWN=$(node $MEDIA/studio-sign.mjs addr)
-          code=$(curl -sk -o "$RUNNER_TEMP/b-unknown" -w '%{http_code}' -X POST -H 'Content-Type: application/sdp' -H "Authorization: Bearer publisher:$KEY" --data-binary @"$RUNNER_TEMP/offer.sdp" "https://localhost/whip/$UNKNOWN/whip")
+          code=$(curl -sk -o "$RUNNER_TEMP/b-unknown" -w '%{http_code}' -X POST -H 'Content-Type: application/sdp' -H "Authorization: Bearer publisher:$KEY" --data-binary @"$RUNNER_TEMP/offer.sdp" "https://localhost/whip/src/$UNKNOWN/whip")
           echo "--- unknown path: $code $(cat "$RUNNER_TEMP/b-unknown")"
           case "$code" in 401) ;; 400) grep -q 'authentication failed: server replied with code 401' "$RUNNER_TEMP/b-unknown" ;; *) false ;; esac || { echo "FAIL: WHIP on a path with no session: $code"; exit 1; }
+          # WHIP straight to the viewers' path (it would skip the AAC transcode) is not forwarded by Caddy
+          code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/sdp' -H "Authorization: Bearer publisher:$KEY" --data-binary @"$RUNNER_TEMP/offer.sdp" "https://localhost/whip/$ADDR/whip")
+          echo "--- /whip/<addr>/whip: $code"
+          [ "$code" = 404 ] || { echo "FAIL: WHIP to the viewers' path answered $code through Caddy"; exit 1; }
           echo "CHECK 6 PASS"
+
+      - name: "Check 8: a phone's WHIP publish (real H.264 + Opus) reaches viewers as H.264 + AAC at /hls/<addr>/, the worker gets frames, FFmpeg exits after"
+        run: |
+          set -euo pipefail
+          # FFmpeg and ffprobe for the runner: the static FFmpeg 7.1.1 (libx264, libopus) from the proof worker image
+          mkdir -p "$RUNNER_TEMP/bin"
+          cid=$(docker create onair/proof-worker:local); docker cp "$cid:/usr/local/bin/ffmpeg" "$RUNNER_TEMP/bin/"; docker cp "$cid:/usr/local/bin/ffprobe" "$RUNNER_TEMP/bin/"; docker rm "$cid" >/dev/null
+          cp $MEDIA/whip-publish.mjs "$RUNNER_TEMP/whip/"
+          [ -z "$($DC exec -T mediamtx sh -c 'pgrep ffmpeg || true')" ] || { echo "FAIL: an FFmpeg runs before any phone publish"; exit 1; }
+          f0=$(curl -skf "https://localhost/proof/studio/streams/$KEY" | node -p 'JSON.parse(require("fs").readFileSync(0)).frames')
+          t0=$(date +%s%3N); since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          (set +e; cd "$RUNNER_TEMP/whip" && WHIP_URL="https://localhost/whip/src/$ADDR/whip" WHIP_TOKEN="publisher:$KEY" DURATION_S=40 FFMPEG="$RUNNER_TEMP/bin/ffmpeg" NODE_TLS_REJECT_UNAUTHORIZED=0 \
+            node whip-publish.mjs > "$RUNNER_TEMP/whip-media.log" 2>&1; echo "exit $?" >> "$RUNNER_TEMP/whip-media.log") &
+          for _ in $(seq 1 30); do grep -q 'WHIP connected\|FAIL\|^exit' "$RUNNER_TEMP/whip-media.log" 2>/dev/null && break; sleep 1; done
+          cat "$RUNNER_TEMP/whip-media.log"
+          grep -q 'WHIP connected' "$RUNNER_TEMP/whip-media.log" || { echo "FAIL: the WHIP client never connected"; exit 1; }
+          # MediaMTX: the phone on src/<addr> (H.264 + Opus), its runOnReady FFmpeg publishing <addr> with H.264 + AAC (MPEG-4 Audio)
+          ok=""
+          for _ in $(seq 1 20); do
+            # only what MediaMTX logged since this check began (check 4's RTMP publish of <addr> also carried H264 + AAC)
+            $DC logs --no-log-prefix --since "$since" mediamtx > "$RUNNER_TEMP/mtx-now.log" 2>&1
+            grep -qE "\[RTSP\] \[session [0-9a-f]+\] is publishing to path '$ADDR', 2 tracks \((H264, MPEG-4 Audio|MPEG-4 Audio, H264)\)" "$RUNNER_TEMP/mtx-now.log" && { ok=1; break; }
+            sleep 1
+          done
+          grep -E "src/$ADDR|path '$ADDR'|aac:" "$RUNNER_TEMP/mtx-now.log" | grep -v 'no stream is available' | tail -20
+          grep -qE "\[WebRTC\] .*is publishing to path 'src/$ADDR', 2 tracks \((H264, Opus|Opus, H264)\)" "$RUNNER_TEMP/mtx-now.log" || { echo "FAIL: the phone did not publish H264 + Opus to src/<addr>"; exit 1; }
+          grep -q "\[path src/$ADDR\] runOnReady command started" "$RUNNER_TEMP/mtx-now.log" || { echo "FAIL: runOnReady did not start"; exit 1; }
+          [ -n "$ok" ] || { echo "FAIL: the transcoder never published H264 + AAC to <addr>"; exit 1; }
+          # what viewers get, through Caddy
+          NODE_TLS_REJECT_UNAUTHORIZED=0 HLS_BASE="https://localhost/hls/$ADDR" HLS_WAIT_S=30 FFPROBE="$RUNNER_TEMP/bin/ffprobe" node $MEDIA/hls-codecs.mjs > "$RUNNER_TEMP/codecs.txt" 2>&1 \
+            || { cat "$RUNNER_TEMP/codecs.txt"; echo "FAIL: /hls/<addr>/ does not carry H.264 + AAC"; exit 1; }
+          grep -v NODE_TLS_REJECT_UNAUTHORIZED "$RUNNER_TEMP/codecs.txt"
+          NODE_TLS_REJECT_UNAUTHORIZED=0 HLS_BASE="https://localhost/hls/$ADDR" HLS_WAIT_S=5 ORIGIN="$CORS" EXPECT_CACHE="public, max-age=1" EXPECT_ACAO="$CORS" \
+            node $MEDIA/hls-check.mjs > /dev/null 2>&1 || { echo "FAIL: /hls/<addr>/ headers"; exit 1; }
+          # the phone's raw path (Opus) is not served to viewers
+          code=$(curl -sk -o /dev/null -w '%{http_code}' "https://localhost/hls/src/$ADDR/index.m3u8"); [ "$code" = 404 ] || { echo "FAIL: /hls/src/<addr>/ answered $code"; exit 1; }
+          # cost of one phone: the container, and the FFmpeg alone (RSS, CPU over 10 s)
+          docker stats --no-stream "$($DC ps -q mediamtx)"
+          $DC exec -T mediamtx sh -c 'p=$(pgrep ffmpeg | head -1); [ -n "$p" ] || exit 1; t() { awk "{print \$14+\$15}" /proc/$p/stat; }; a=$(t); sleep 10; b=$(t); echo "FFmpeg (one phone): $(grep VmRSS /proc/$p/status | tr -s " "), CPU $(( (b - a) )) ticks in 10 s = $(( (b - a) / 10 ))% of one core"; echo "mediamtx: $(grep VmRSS /proc/1/status | tr -s " ")"'
+          # the proof worker reads <addr> (the transcoded stream) and gets new frames from it
+          for _ in $(seq 1 20); do
+            info=$(curl -skf "https://localhost/proof/studio/streams/$KEY")
+            node -e 'const i=JSON.parse(process.argv[1]); process.exit(i.frames >= Number(process.argv[2]) + 3 && i.lastFrameAt > Number(process.argv[3]) ? 0 : 1)' "$info" "$f0" "$t0" && break
+            sleep 1
+          done
+          echo "$info"
+          node -e 'const i=JSON.parse(process.argv[1]); if (!(i.frames >= Number(process.argv[2]) + 3 && i.lastFrameAt > Number(process.argv[3]))) { console.error(`FAIL: frames ${process.argv[2]} -> ${i.frames}, last ${i.lastFrameAt}`); process.exit(1) } console.log(`frames during the phone publish: ${process.argv[2]} -> ${i.frames}`)' "$info" "$f0" "$t0"
+          $DC logs --no-log-prefix --since "$since" mediamtx | grep -E "\[RTSP\].*is reading from path '$ADDR', with TCP, 2 tracks \((H264, MPEG-4 Audio|MPEG-4 Audio, H264)\)" || { echo "FAIL: nobody read the transcoded <addr> over RTSP"; exit 1; }
+          # the publisher stops (the client DELETEs its WHIP session, as the app does): src/<addr> is no longer ready and its FFmpeg exits
+          for _ in $(seq 1 60); do grep -q '^exit' "$RUNNER_TEMP/whip-media.log" && break; sleep 1; done
+          cat "$RUNNER_TEMP/whip-media.log"
+          grep -q '^exit 0$' "$RUNNER_TEMP/whip-media.log" && grep -q 'WHIP media done' "$RUNNER_TEMP/whip-media.log" || { echo "FAIL: the WHIP publish did not end cleanly"; exit 1; }
+          gone=""
+          for _ in $(seq 1 10); do [ -z "$($DC exec -T mediamtx sh -c 'pgrep ffmpeg || true')" ] && { gone=1; break; }; sleep 1; done
+          [ -n "$gone" ] || { $DC exec -T mediamtx ps; echo "FAIL: FFmpeg still runs 10 s after the publisher stopped"; exit 1; }
+          $DC logs --no-log-prefix --since 1m mediamtx | grep -E "\[path src/$ADDR\] runOnReady command stopped|aac: ffmpeg for src/$ADDR exited" || { echo "FAIL: runOnReady was not stopped"; exit 1; }
+          if $DC logs --no-log-prefix mediamtx | grep -E 'transcoder:[0-9a-f]{16}'; then echo "FAIL: the transcoder password reached the log"; exit 1; fi
+          echo "CHECK 8 PASS"
+
+      - name: "Check 9: the transcoder's RTSP publish needs its password and loopback; WHIP straight to <addr> is refused even with the key"
+        run: |
+          set -euo pipefail
+          before=$($DC logs mediamtx 2>&1 | grep -c "is publishing to path '$ADDR'" || true)
+          rtsp_pub() { # $1 service, $2 URL as the shell inside that container expands it
+            timeout 30 $DC exec -T "$1" sh -c "ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc=size=320x240:rate=15 -t 6 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -f rtsp -rtsp_transport tcp \"$2\""
+          }
+          echo "--- wrong password, from MediaMTX's own loopback"
+          if rtsp_pub mediamtx "rtsp://transcoder:WRONGwrongWRONGwrong0123456789ab@127.0.0.1:8554/$ADDR"; then echo "FAIL: a wrong transcoder password was let publish"; exit 1; fi
+          echo "--- the session key instead of the password"
+          if rtsp_pub mediamtx "rtsp://transcoder:$KEY@127.0.0.1:8554/$ADDR"; then echo "FAIL: the session key was taken as the transcoder password"; exit 1; fi
+          echo "--- the right password from another container on the internal network (the proof worker's)"
+          if rtsp_pub proof-worker "rtsp://transcoder:\$PROOF_MEDIAMTX_TRANSCODER_PASS@mediamtx:8554/$ADDR"; then echo "FAIL: the transcoder password worked from outside MediaMTX"; exit 1; fi
+          sleep 1
+          $DC logs --no-log-prefix --since 2m mediamtx | grep -E 'authentication error|authentication failed' || true
+          n=$($DC logs --no-log-prefix --since 2m mediamtx | grep -cE '\[RTSP\] \[conn [0-9.:]+\] closed: authentication error' || true)
+          [ "$n" -ge 3 ] || { echo "FAIL: expected 3 RTSP refusals by the auth hook, saw $n"; exit 1; }
+          after=$($DC logs mediamtx 2>&1 | grep -c "is publishing to path '$ADDR'" || true)
+          [ "$after" = "$before" ] || { echo "FAIL: a refused RTSP publisher was let publish"; exit 1; }
+          echo "--- WHIP straight to <addr> at MediaMTX itself (not through Caddy), with the session's key"
+          $DC exec -T proof-worker node --input-type=module -e '
+            const [addr, key, sdp] = process.argv.slice(1);
+            const r = await fetch(`http://mediamtx:8889/${addr}/whip`, { method: "POST", headers: { "content-type": "application/sdp", authorization: `Bearer publisher:${key}` }, body: sdp });
+            const b = await r.text(); console.log(r.status, b.slice(0, 120));
+            if (r.headers.get("location") || !(r.status === 401 || (r.status === 400 && /authentication failed/.test(b)))) process.exit(1);
+          ' "$ADDR" "$KEY" "$(cat "$RUNNER_TEMP/offer.sdp")" || { echo "FAIL: WHIP to <addr> was not refused"; exit 1; }
+          echo "CHECK 9 PASS"
 
       - name: "Review fix 2: MediaMTX's control API is refused to anyone but the proof worker's own credentials"
         run: |
@@ -328,6 +433,39 @@ jobs:
           if $DC logs --no-log-prefix proof-worker | grep -E '"could not kick'; then echo "FAIL: the worker logged a failed kick"; exit 1; fi
           echo "REVIEW FIX 4 (kick) PASS"
 
+      - name: "Check 10: ending a phone's session kicks its src/<addr> WebRTC publisher and stops its FFmpeg"
+        run: |
+          set -euo pipefail
+          sleep 11 # one start per wallet every 10 s
+          node $MEDIA/studio-sign.mjs sign "$RUNNER_TEMP/wallet.pem" start_stream "{\"stream\":\"$ADDR\",\"mode\":\"play\"}" https://localhost/proof > "$RUNNER_TEMP/start2.json"
+          curl -skf -o "$RUNNER_TEMP/session2.json" -H 'content-type: application/json' --data-binary @"$RUNNER_TEMP/start2.json" https://localhost/proof/studio/streams || { echo "FAIL: second start_stream"; exit 1; }
+          KEY2=$(node -p 'require(process.argv[1]).streamKey' "$RUNNER_TEMP/session2.json"); echo "::add-mask::$KEY2"
+          since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          (set +e; cd "$RUNNER_TEMP/whip" && WHIP_URL="https://localhost/whip/src/$ADDR/whip" WHIP_TOKEN="publisher:$KEY2" DURATION_S=90 NO_DELETE=1 FFMPEG="$RUNNER_TEMP/bin/ffmpeg" NODE_TLS_REJECT_UNAUTHORIZED=0 \
+            node whip-publish.mjs > "$RUNNER_TEMP/whip-kick.log" 2>&1; echo "exit $?" >> "$RUNNER_TEMP/whip-kick.log") &
+          for _ in $(seq 1 30); do grep -q 'WHIP connected\|FAIL\|^exit' "$RUNNER_TEMP/whip-kick.log" 2>/dev/null && break; sleep 1; done
+          grep -q 'WHIP connected' "$RUNNER_TEMP/whip-kick.log" || { cat "$RUNNER_TEMP/whip-kick.log"; echo "FAIL: the WHIP client never connected"; exit 1; }
+          up=""
+          for _ in $(seq 1 20); do [ -n "$($DC exec -T mediamtx sh -c 'pgrep ffmpeg || true')" ] && $DC logs --no-log-prefix --since "$since" mediamtx | grep -qE "\[RTSP\] \[session [0-9a-f]+\] is publishing to path '$ADDR', 2 tracks \((H264, MPEG-4 Audio|MPEG-4 Audio, H264)\)" && { up=1; break; }; sleep 1; done
+          [ -n "$up" ] || { echo "FAIL: the transcoder did not come up for the second session"; exit 1; }
+          node $MEDIA/studio-sign.mjs sign "$RUNNER_TEMP/wallet.pem" stop_stream "{\"streamKey\":\"$KEY2\"}" https://localhost/proof > "$RUNNER_TEMP/stop2.json"
+          code=$(curl -sk -o /dev/null -w '%{http_code}' -H 'content-type: application/json' --data-binary @"$RUNNER_TEMP/stop2.json" https://localhost/proof/studio/streams/stop)
+          [ "$code" = 200 ] || { echo "FAIL: stop_stream $code"; exit 1; }
+          gone=""
+          for _ in $(seq 1 15); do [ -z "$($DC exec -T mediamtx sh -c 'pgrep ffmpeg || true')" ] && { gone=1; break; }; sleep 1; done
+          $DC logs --no-log-prefix --since 30s mediamtx | grep -v 'no stream is available' | tail -15
+          [ -n "$gone" ] || { echo "FAIL: FFmpeg still runs 15 s after the session ended"; exit 1; }
+          $DC logs --no-log-prefix --since 30s mediamtx | grep -E '\[WebRTC\] \[session [0-9a-f]+\] closed: terminated' || { echo "FAIL: the phone's WebRTC session was not kicked"; exit 1; }
+          $DC exec -T proof-worker node --input-type=module -e '
+            const h = { authorization: "Basic " + Buffer.from("worker:" + process.env.PROOF_MEDIAMTX_API_PASS).toString("base64") };
+            const j = await (await fetch("http://mediamtx:9997/v3/paths/list", { headers: h })).json();
+            console.log("paths:", JSON.stringify(j.items.map((i) => [i.name, i.ready])));
+            if (j.items.some((i) => i.ready || i.source)) process.exit(1);
+          ' || { echo "FAIL: a path still has a publisher after the session ended"; exit 1; }
+          if $DC logs --no-log-prefix proof-worker | grep -E '"could not kick'; then echo "FAIL: the worker logged a failed kick"; exit 1; fi
+          pkill -f whip-publish.mjs || true
+          echo "CHECK 10 PASS"
+
       - name: Logs of every container
         if: always()
         run: |
@@ -335,6 +473,7 @@ jobs:
           for s in caddy mediamtx proof-worker; do echo "===== $s"; $DC logs --no-log-prefix --tail 400 $s || true; done
           docker logs pub-right 2>&1 | tail -50 || true
           docker logs pub-long 2>&1 | tail -50 || true
+          for f in whip-media whip-kick; do echo "===== $f"; cat "$RUNNER_TEMP/$f.log" 2>/dev/null || true; done
 
       - name: Tear down
         if: always()

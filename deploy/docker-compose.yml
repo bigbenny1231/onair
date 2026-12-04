@@ -549,6 +549,9 @@ services:
       # The worker's password on MediaMTX's control API (Basic worker:<pass>; the worker answers MediaMTX's auth hook for the API itself).
       # Required with PROOF_MEDIAMTX_API; remote-setup.sh generates it once on the box.
       PROOF_MEDIAMTX_API_PASS: ${PROOF_MEDIAMTX_API_PASS:-}
+      # The transcoder's password (the same .env value MediaMTX's FFmpeg uses): RTSP publishes to <stream address> are allowed only with it.
+      # Required with PROOF_PUBLIC_WHIP; remote-setup.sh generates it once on the box.
+      PROOF_MEDIAMTX_TRANSCODER_PASS: ${MEDIAMTX_TRANSCODER_PASS:-}
       PROOF_PUBLIC_RTMP: ${PROOF_PUBLIC_RTMP:-}
       PROOF_PUBLIC_WHIP: ${PROOF_PUBLIC_WHIP:-}
       PROOF_PUBLIC_HLS: ${PROOF_PUBLIC_HLS:-}
@@ -580,30 +583,37 @@ services:
     logging: *logging
 
   # Creators' live video (deploy/mediamtx.yml): OBS over RTMP, a phone over WHIP, HLS out for viewers (Caddy /whip/* and /hls/*), RTSP for the
-  # proof worker. Who may publish is asked of the proof worker (POST /mediamtx/auth). No transcoding, so it stays small.
+  # proof worker. Who may publish is asked of the proof worker (POST /mediamtx/auth). The -ffmpeg image adds FFmpeg for one job: a phone's Opus
+  # audio is re-encoded to AAC (video copied) so iPhones before iOS 17 can play it (deploy/mediamtx-aac.sh, one FFmpeg per live phone).
   # Host ports, closed to the internet by default (127.0.0.1); the devnet box opens them (deploy/indexer/remote-setup.sh):
   #   MEDIAMTX_RTMP_PORT (default 1963, 1955 on the box) -> 1935 RTMP for OBS
   #   8189 UDP + TCP -> WebRTC ICE for the phone; MEDIAMTX_PUBLIC_HOST is the address announced to browsers (the box's public IP)
   # 8554 (RTSP), 8888 (HLS), 8889 (WHIP) and 9997 (control API) stay inside the compose networks.
   mediamtx:
     profiles: [wave2]
-    # Pinned by version; pin by digest (bluenviron/mediamtx:1.12.3@sha256:...) once the digest is read from a trusted pull.
-    image: bluenviron/mediamtx:1.12.3
+    # Pinned by version (the -ffmpeg variant: Alpine + FFmpeg 6.1); pin by digest (bluenviron/mediamtx:1.12.3-ffmpeg@sha256:...) once the
+    # digest is read from a trusted pull.
+    image: bluenviron/mediamtx:1.12.3-ffmpeg
     restart: unless-stopped
     environment:
       # MediaMTX reads MTX_<KEY> as an override of mediamtx.yml (a list is comma-separated).
       MTX_WEBRTCADDITIONALHOSTS: ${MEDIAMTX_PUBLIC_HOST:-127.0.0.1}
+      # The transcoder's password on MediaMTX's own RTSP (user "transcoder", from loopback; the proof worker checks it). remote-setup.sh
+      # generates it once on the box; empty: phone video never reaches viewers (the script refuses to start).
+      ONAIR_TRANSCODER_PASS: ${MEDIAMTX_TRANSCODER_PASS:-}
     volumes:
       - ./mediamtx.yml:/mediamtx.yml:ro
+      - ./mediamtx-aac.sh:/onair/mediamtx-aac.sh:ro
     ports:
       - "${MEDIAMTX_RTMP_BIND:-127.0.0.1}:${MEDIAMTX_RTMP_PORT:-1963}:1935"
       - "${MEDIAMTX_ICE_BIND:-127.0.0.1}:8189:8189/udp"
       - "${MEDIAMTX_ICE_BIND:-127.0.0.1}:8189:8189/tcp"
     # internal: Caddy, the proof worker (auth, RTSP); edge: a network with a route out, which Docker needs to publish the ports above.
     networks: [internal, edge]
-    cpus: 0.5
-    # HLS muxers keep 7 segments of every live path in memory (2 s each) plus WebRTC buffers per viewer
-    mem_limit: 512m
+    # Remuxing is cheap; each live phone adds one FFmpeg that copies video and encodes one AAC track (a few percent of a core, ~30 MB).
+    cpus: 1.0
+    # HLS muxers keep 7 segments of every live path in memory (2 s each) plus WebRTC buffers per viewer, plus ~30 MB per live phone's FFmpeg
+    mem_limit: 768m
     logging: *logging
 
   postgres:
