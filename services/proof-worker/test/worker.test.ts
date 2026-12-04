@@ -8,7 +8,7 @@ import { fakeJpeg, FakeSource, subject, tmp, until } from "./helpers.js";
 
 const FAST = { maxAttempts: 2, baseMs: 1, maxMs: 2, jitter: 0 };
 
-function setup(opts: { chain?: ChainAdapter; dir?: string } = {}) {
+function setup(opts: { chain?: ChainAdapter; dir?: string; now?: () => number } = {}) {
   const dir = opts.dir ?? tmp();
   const sources = new Map<string, FakeSource>();
   const chain = opts.chain ?? new LoggingChainAdapter();
@@ -26,6 +26,7 @@ function setup(opts: { chain?: ChainAdapter; dir?: string } = {}) {
     retry: FAST,
     closeGraceMs: 30,
     restartMs: 0,
+    ...(opts.now ? { now: opts.now } : {}),
   });
   return { dir, worker, chain, store, sources };
 }
@@ -159,6 +160,29 @@ describe("posting failures and recovery", () => {
     down = false;
     await worker.retryFailed();
     expect(worker.call(id)!.status).toBe("posted");
+    await worker.shutdown();
+  });
+
+  it("a failed root is retried only up to 1 h after its window ended, then given up", async () => {
+    let tries = 0;
+    let clock = Date.now();
+    const down: ChainAdapter = { kind: "down", commitFrames: async () => { tries++; throw new Error("rpc down"); } };
+    const { worker } = setup({ chain: down, now: () => clock });
+    const id = await subject("aged");
+    worker.startStream({ streamId: "s9", source: { kind: "url", url: "rtmp://x/live/s9" } });
+    const rec = worker.openCall({ callId: id, streamId: "s9", openAt: T });
+    await worker.ingest("s9", { ts: T + 1, jpeg: fakeJpeg("aged") });
+    expect((await worker.closeCall(id)).status).toBe("failed");
+    const first = tries;
+    clock = rec.watchEndsAt + 59 * 60_000;
+    await worker.retryFailed();
+    expect(tries).toBe(first * 2); // still under an hour: reposted
+    clock = rec.watchEndsAt + 61 * 60_000;
+    await worker.retryFailed();
+    await worker.retryFailed();
+    expect(tries).toBe(first * 2); // over an hour: dropped from the retries
+    expect(worker.call(id)).toMatchObject({ status: "failed", permanent: true });
+    expect(worker.call(id)!.lastError).toMatch(/rpc down \(not retried/);
     await worker.shutdown();
   });
 

@@ -72,6 +72,11 @@ export interface WorkerOptions {
    * Frames are public, so they are not kept for ever; a dispute that needs them is long over by then.
    */
   callFrameRetentionMs?: number;
+  /**
+   * A failed root is reposted (retryFailed) only while its watch window ended less than this many ms ago (default 1 h). An older one is
+   * given up: marked permanent and logged, so a root the chain keeps refusing is not posted again every repost interval for ever.
+   */
+  retryMaxAgeMs?: number;
 }
 
 interface StreamState {
@@ -352,9 +357,20 @@ export class ProofWorker {
     await this.retryFailed();
   }
 
-  /** Reposts failed calls whose error was transient (idempotent on chain). */
+  /** Reposts failed calls whose error was transient (idempotent on chain), up to retryMaxAgeMs after their window ended. */
   async retryFailed() {
-    for (const rec of this.o.calls.all()) if (rec.status === "failed" && !rec.permanent) await this.closeCall(rec.callId);
+    const maxAge = this.o.retryMaxAgeMs ?? 3_600_000;
+    for (const rec of this.o.calls.all()) {
+      if (rec.status !== "failed" || rec.permanent) continue;
+      if (this.now() - rec.watchEndsAt > maxAge) {
+        rec.permanent = true;
+        rec.lastError = `${rec.lastError ?? "post failed"} (not retried: the window ended over ${Math.round(maxAge / 60_000)} min ago)`;
+        this.o.calls.save(rec);
+        this.log.log("warn", "frame root given up", { callId: rec.callId, attempts: rec.attempts, error: rec.lastError });
+        continue;
+      }
+      await this.closeCall(rec.callId);
+    }
   }
 
   // ------------------------------------------------------------------ reads
