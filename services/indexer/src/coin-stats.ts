@@ -27,7 +27,8 @@
  *
  * Refresh. One pass every `everyMs` (60 s): all pools in one getMultipleAccounts per 100. A coin's holders are read again
  * when its pool's sqrt price moved since the last read (a swap: the indexer does not follow the DBC program, so this is how
- * it sees one), when an onair_coins vote / veto event touched it, or when the last read is `holdersMaxAgeS` old. RPC load is
+ * it sees one), when an onair_coins vote / veto event touched it, or when the last read is `holdersMaxAgeS` old (30 min: a re-read
+ * with nothing moved is a getProgramAccounts on the token program, the costliest call on a metered RPC). RPC load is
  * bounded: no mint is read twice within `minHoldersGapS` (60 s; a move or event waits for the next pass after that), a pass
  * reads at most `maxHolderReads` mints (10, the longest unread first), an event wakes the loop no sooner than `minWakeGapMs`
  * (15 s) after the last pass ended, and a failing read backs off per mint (doubling from one pass up to 30 min). Holders are
@@ -207,7 +208,7 @@ export class CoinStats {
   constructor(o: CoinStatsOptions) {
     this.db = o.db; this.chain = o.chain; this.log = o.log ?? (() => undefined);
     this.now = o.now ?? (() => Math.floor(Date.now() / 1000));
-    this.everyMs = o.everyMs ?? 60_000; this.sampleEverySecs = o.sampleEverySecs ?? 300; this.holdersMaxAgeS = o.holdersMaxAgeS ?? 300;
+    this.everyMs = o.everyMs ?? 60_000; this.sampleEverySecs = o.sampleEverySecs ?? 300; this.holdersMaxAgeS = o.holdersMaxAgeS ?? 1800;
     this.minHoldersGapS = o.minHoldersGapS ?? 60; this.maxHolderReads = o.maxHolderReads ?? 10; this.minWakeGapMs = o.minWakeGapMs ?? 15_000;
   }
 

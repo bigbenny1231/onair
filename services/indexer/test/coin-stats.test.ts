@@ -209,6 +209,24 @@ describe("coin stats loop", () => {
     expect(w.state.reads).toBe(4);
   });
 
+  it("by default a coin nothing moved is read again only every 30 min; a swap or a vote event still reads it at once", async () => {
+    const w = await world();
+    const f = fakeDb(w.rows);
+    let now = w.T0;
+    const s = new CoinStats({ db: f.db, chain: w.chain, now: () => now, everyMs: 60_000 });
+    expect(s.holdersMaxAgeS).toBe(1800);
+    await s.tick(); expect(w.state.reads).toBe(1);
+    for (let i = 0; i < 28; i++) { now += 60; await s.tick(); }
+    expect(w.state.reads).toBe(1); // 28 min with nothing moved: no re-scan (it was every 5 min)
+    w.state.sqrt = Q64 * 2n; // a buy or sell moved the pool
+    now += 60; await s.tick(); expect(w.state.reads).toBe(2);
+    now += 60; await s.tick(); expect(w.state.reads).toBe(2);
+    s.noteEvent({ program: "onair_coins", name: "CoinVoteCast", data: { coin: w.coin } });
+    now += 60; await s.tick(); expect(w.state.reads).toBe(3);
+    now += 1740; await s.tick(); expect(w.state.reads).toBe(3);
+    now += 60; await s.tick(); expect(w.state.reads).toBe(4); // 30 min after the last read
+  });
+
   it("backs off a failing mint and retries later; a vote event makes it read sooner", async () => {
     const w = await world();
     const f = fakeDb(w.rows);
