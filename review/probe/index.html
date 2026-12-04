@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>probe</title><pre id="o">running…</pre>
+<script>
+const mint="5Zi7FL9D46awLkorBCsJCioLHKx97f5AKWfBWoZKQVim";
+const T22="TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+const calls={
+ gpa:{method:"getProgramAccounts",params:[T22,{encoding:"base64",dataSlice:{offset:32,length:77},filters:[{memcmp:{offset:0,bytes:mint}}],withContext:true}]},
+ largest:{method:"getTokenLargestAccounts",params:[mint]},
+};
+const rpcs={gate:"https://5-161-243-156.sslip.io/rpc",pub:"https://api.devnet.solana.com"};
+(async()=>{let out="";for(const [rn,u] of Object.entries(rpcs))for(const [cn,c] of Object.entries(calls)){try{const r=await fetch(u,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,...c})});const t=await r.text();out+=`${rn} ${cn} ${r.status}: ${t.slice(0,300)}\n\n`;}catch(e){out+=`${rn} ${cn} ERR ${e}\n\n`;}document.getElementById("o").textContent=out;}})();
+</script>
