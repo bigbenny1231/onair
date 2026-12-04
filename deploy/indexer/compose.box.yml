@@ -33,7 +33,9 @@ services:
       SOLANA_RPC_URL: ${HOUSE_SOLANA_RPC_URL:-${SOLANA_RPC_URL:-}}
   keeper:
     environment:
-      KEEPER_POKE_MS: ${KEEPER_POKE_MS:-3000}
+      KEEPER_POKE_MS: ${KEEPER_POKE_MS:-2000}
+      # Perp pokes also go out through the box's private devnet RPC (the house runner's): the shared public RPC drops or refuses some.
+      KEEPER_POKE_RPC_URL: ${HOUSE_SOLANA_RPC_URL:-}
   relay:
     environment:
       HOUSE_VIEWERS_TOKEN: ${HOUSE_VIEWERS_TOKEN:-}

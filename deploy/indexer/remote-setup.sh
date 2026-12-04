@@ -205,10 +205,11 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   # Every service on this box shares one address on the RPC (the public devnet RPC rate limits per address): crank less often.
   # The keeper's pass lists program accounts (getProgramAccounts, the most rate-limited call on the public RPC), so it runs every 20 s,
   # the settler every 5 s, leaving the house runner's open_call room. A private RPC (DEVNET_RPC_URL) lifts this; the house runner also gets
-  # 18 s for an open_call to confirm (OPEN_TIMEOUT_MS = 20 s betting + 18 s). Perp mark pokes run every 3 s: a trade needs a landed sample
-  # at least every 5 s over the last 15 s, so a slower pace means no perp can ever open. They read the perp list only every 30 s.
+  # 18 s for an open_call to confirm (OPEN_TIMEOUT_MS = 20 s betting + 18 s). Perp mark pokes run every 2 s: a trade needs a landed sample
+  # at least every 5 s over the last 15 s, so at 3 s one dropped poke already stops trading for 15 s. They read the perp list only every
+  # 30 s, never wait on that read, and go out through the private RPC too (compose.box.yml: KEEPER_POKE_RPC_URL).
   echo "KEEPER_INTERVAL_MS=${KEEPER_INTERVAL_MS:-20000}"
-  echo "KEEPER_POKE_MS=${KEEPER_POKE_MS:-3000}"
+  echo "KEEPER_POKE_MS=${KEEPER_POKE_MS:-2000}"
   # The keeper's proof scans (disputes, verdicts, panels: getProgramAccounts, 10 credits each on a metered RPC) run every 6th pass (2 min); their deadlines are hours.
   echo "KEEPER_SLOW_EVERY=${KEEPER_SLOW_EVERY:-6}"
   # A closeouts pass (every 15th keeper pass, 5 min) reads at most this many accounts of each kind, one call each: 200 was a burst on the shared public RPC.

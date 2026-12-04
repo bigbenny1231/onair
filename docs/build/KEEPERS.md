@@ -43,7 +43,7 @@ Every decision is made from fresh chain reads in that pass, in this order:
 | perps | mark crossed the position's knock-out | `knockout` |
 | markets | OPEN, the creator's verdict FINAL or OVERTURNED | `resolve` (a VOID verdict voids the market and opens the 7-day YES / NO refund) |
 | markets | OPEN, no verdict account, now >= end_ts + 2 days (wave 1g) | `void_stale` |
-| marks | own loop every 5 s (`KEEPER_POKE_MS`, 0 = off): unsettled perp, now < cut_ts, last sample 5 s old or more | `poke_mark` (wave 1g) |
+| marks | own loop every 2 s (`KEEPER_POKE_MS`, 0 = off; also sent through `KEEPER_POKE_RPC_URL` when set): unsettled perp, now < cut_ts | `poke_mark` (wave 1g) |
 
 The keeper never voids a call whose verdict account exists (void_forward refuses with
 VerdictInFlight; the call settles from the verdict instead), and never voids a call before it is

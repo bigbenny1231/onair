@@ -199,6 +199,9 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const merged = served.map((p) => {
         const mine = wallet.positions.find((x) => x.id === p.id) ?? wallet.positions.find((x) => x.kind === p.kind && ((p.kind === "call" && addrOfKey(x.callId) === addrOfKey(p.callId)) || (p.kind === "ride" && x.rideId === p.rideId)));
         if (!mine) return p;
+        // A perp this session closed (its close landed) stays closed while the indexer still lists it open: the indexer only drops it once it
+        // has ingested the close, which on a busy public RPC can take a while.
+        if (p.kind === "perp" && p.status === "open" && mine.status === "closed") return mine;
         const closedPerp = p.kind === "perp" && p.status === "closed" ? { sym: mine.sym, side: mine.side, size: mine.size, lev: mine.lev, entry: mine.entry } : {};
         return { ...p, label: mine.label, tx: p.tx ?? mine.tx, ...closedPerp };
       });
