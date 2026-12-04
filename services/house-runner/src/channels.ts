@@ -192,6 +192,15 @@ export class BotballChannel extends HouseChannel<BotballSave> {
     return { version: SIM_VERSION, physics: PHYSICS_VERSION };
   }
 
+  /**
+   * The match as it stands now (the house market resolver reads it inside a checkpoint event, so it is the state that checkpoint signs).
+   * Score order is the sim's: Red (team 0), Blue (team 1).
+   */
+  marketObservation(): { matchNo: number; windowsInMatch: number; score: { red: number; blue: number }; simTick: number } {
+    const g = this.sim.game;
+    return { matchNo: this.matchNo, windowsInMatch: this.windowsInMatch, score: { red: g.score[0], blue: g.score[1] }, simTick: g.tick };
+  }
+
   takeFrames(): BotballFrame[] {
     const f = this.frameBuf;
     this.frameBuf = [];

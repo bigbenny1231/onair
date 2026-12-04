@@ -44,6 +44,7 @@ Window cycle: open 20 s (the call opens on chain first and the drand round comes
 | `STOP_DRAIN_MS` | `110000` | drain budget on SIGTERM (at most 120000); compose `stop_grace_period` must be 150 s |
 | `LOCAL_BEACON_SEED` | random per process | seed of the LOCAL TEST BEACON (`BEACON_MODE=local`, which is refused against a non-local RPC unless `ONAIR_CLUSTER=localnet`) |
 | `BOTBALL_MATCH_WINDOWS` | `20` | windows per match before a fresh kickoff |
+| `HOUSE_MARKET_RULES` | (none) | `<link>:<ruleId>,...`: house markets (onair_markets MarketLinks on a house stream) whose verdict the runner writes itself (`src/market-resolver.ts`). At the first signed checkpoint of the rule's channel at or after the market's `end_ts` it fixes the observation (Botball: match, score, tick, checkpoint) in `DATA_DIR/markets/<link>.json` (public at `/markets/<link>.json`), decides the outcome by the rule (`botball.blue-leads-at-end.v1`: YES if Blue leads, NO if Red leads, VOID on a tie) and sends `settle_feed` grade F (evidence root = sha256 of the record's `evidence`), once, only while no verdict exists and, for YES / NO, within ProofConfig's market verdict bound (3 h). Links are listed every 5 minutes, verdicts tried every minute. The keeper finalizes it after the 600 s dispute window and resolves the market. A house market without a rule is left alone |
 
 Node's `fetch` ignores `HTTPS_PROXY`; behind a proxy set `NODE_USE_ENV_PROXY=1` (Node 22.21+).
 

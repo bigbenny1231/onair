@@ -5,6 +5,7 @@
  * HTTP:  GET /health  GET /status  GET /feed-key  GET /bundles/<channel>/<windowId>.json  GET /voids/<channel>/<windowId>.json
  *        GET /voids  GET /voids/<channel>   the public list of voided windows (post-lock voids are faults), newest first
  *        GET /packs/<packId>.json
+ *        GET /markets  GET /markets/<link>.json   house market verdict records (market-resolver.ts): observation, rule, outcome, evidence
  *        POST /viewers   { channels: [...] | { name: count } } the relay's viewer heartbeat (Bearer HOUSE_VIEWERS_TOKEN, or an internal caller without X-Forwarded-For)
  * WS:    server -> { type: "hello", ... } once, then { type: "batch", t, events: [...] } every 100 ms
  *        client -> { type: "sub", channels: ["botball", ...] } to filter (default: all)
@@ -294,6 +295,31 @@ export class FeedServer {
         return send(500, JSON.stringify({ error: "read failed" }));
       }
       return rec ? send(200, JSON.stringify(rec)) : send(404, JSON.stringify({ error: "no such void record" }));
+    }
+    // House market verdicts: the record each market verdict's evidence root is the sha256 of (its `evidence` string). Fixed-shape names only.
+    if (url.pathname === "/markets") {
+      const out: { link: string; endTs: number; rule: string; outcome: string; state: string; signature?: string }[] = [];
+      try {
+        for (const f of this.deps.store.list("markets")) {
+          const id = /^([1-9A-HJ-NP-Za-km-z]{32,44})\.json$/.exec(f)?.[1];
+          if (!id) continue;
+          const r = this.deps.store.readJson<{ endTs: number; rule: { id: string }; outcome: string; state: string; signature?: string } | null>(`markets/${id}.json`);
+          if (r) out.push({ link: id, endTs: r.endTs, rule: r.rule?.id, outcome: r.outcome, state: r.state, ...(r.signature ? { signature: r.signature } : {}) });
+        }
+      } catch {
+        return send(500, JSON.stringify({ error: "read failed" }));
+      }
+      return send(200, JSON.stringify({ markets: out.sort((a, b) => b.endTs - a.endTs) }));
+    }
+    m = /^\/markets\/([1-9A-HJ-NP-Za-km-z]{32,44})\.json$/.exec(url.pathname);
+    if (m) {
+      let rec: unknown = null;
+      try {
+        rec = this.deps.store.readJson<unknown>(`markets/${m[1]}.json`);
+      } catch {
+        return send(500, JSON.stringify({ error: "read failed" }));
+      }
+      return rec ? send(200, JSON.stringify(rec)) : send(404, JSON.stringify({ error: "no such market record" }));
     }
     m = /^\/packs\/([A-Za-z0-9_-]{1,80})\.json$/.exec(url.pathname);
     if (m) {

@@ -49,8 +49,9 @@ import {
   type StreamAccount,
   type VerdictAccount,
 } from "./chain/onair-client.ts";
-import { bondShortMessage, OnairIx } from "./chain/onair-ix.ts";
+import { bondShortMessage, OnairIx, type MarketLinkAccount } from "./chain/onair-ix.ts";
 import type { ChainAdapter, OpenCallArgs, SettleArgs } from "./infra.ts";
+import { MARKET_OUTCOME_CODE, type HouseMarket, type MarketChain, type MarketOutcome } from "./market-resolver.ts";
 
 const sha256 = (...parts: Uint8Array[]) => new Uint8Array(createHash("sha256").update(concat(...parts)).digest());
 const utf8 = (s: string) => new TextEncoder().encode(s);
@@ -137,7 +138,15 @@ const PERMANENT_CONFIG_ERROR = /holds a different hash|is not registered|is not 
 /** SPL Memo v2. */
 export const MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr" as Address;
 
-export class SolanaHouseChain implements ChainAdapter {
+/**
+ * Byte offset of MarketLink.creator (8 discriminator + pm_market 32 + pm_market_id 8 + stream 32 + segment 4 + kind, mode, status, outcome 1
+ * each): the house's own links are listed with one getProgramAccounts filtered there.
+ */
+export const MARKET_LINK_CREATOR_OFFSET = 88;
+/** onair_proof params::MARKET_VERDICT_LATEST_SECS: the bound when ProofConfig.market_verdict_secs is 0. */
+export const DEFAULT_MARKET_VERDICT_SECS = 3 * 3600;
+
+export class SolanaHouseChain implements ChainAdapter, MarketChain {
   readonly client: OnairClient;
   readonly ixs: OnairIx;
   private readonly o: SolanaHouseChainOptions;
@@ -419,6 +428,11 @@ export class SolanaHouseChain implements ChainAdapter {
   /** The call for a window, whether its open is confirmed or still unconfirmed (an orphan candidate). */
   private callOrPending(channel: ChannelName, windowId: number): string | undefined {
     return this.callFor(channel, windowId) ?? this.pending[channel]?.[String(windowId)];
+  }
+
+  /** The house stream of each channel (HOUSE_STREAMS). */
+  houseStreams(): Partial<Record<ChannelName, string>> {
+    return { ...this.o.streams };
   }
 
   modeFor(channel: ChannelName): "play" | "real" | undefined {
@@ -835,6 +849,67 @@ export class SolanaHouseChain implements ChainAdapter {
       await this.retry(() => this.voidNow(call, keeper, ctl), 4, () => pastVoidWindow(ctl));
       if (!this.callFor(a.channel, a.windowId) && (await this.client.account<CallAccount>("onair_calls", call, "Call").catch(() => null))) this.saveCall(a.channel, a.windowId, call);
     });
+  }
+
+  /* ---------------- house markets (market-resolver.ts) ---------------- */
+
+  /** ProofConfig.market_verdict_secs, read at most every 10 minutes. */
+  private marketSecs: { secs: number; at: number } | null = null;
+
+  /** The house creator's MarketLinks: one getProgramAccounts filtered on MarketLink.creator == the house authority. */
+  async houseMarkets(): Promise<HouseMarket[]> {
+    const house = this.o.houseAuthority;
+    const rows = await this.client.accounts<MarketLinkAccount & { is_house?: boolean }>("onair_markets", "MarketLink", [{ offset: MARKET_LINK_CREATOR_OFFSET, bytes: house }]);
+    return rows
+      .filter((r) => r.data.creator === house)
+      .map((r) => ({ link: r.address, stream: r.data.stream, endTs: Number(r.data.end_ts), mode: Number(r.data.mode), status: Number(r.data.status), isHouse: !!r.data.is_house }));
+  }
+
+  /** The verdict on `link` under the house Creator (the PDA the market's resolve reads), or null when none exists. */
+  async marketVerdict(link: string): Promise<{ outcome: number; status: number } | null> {
+    const addr = await this.client.pdas.proof.verdict(await this.client.pdas.core.creator(this.o.houseAuthority), link);
+    // Owned by onair_proof, not merely funded: lamports sent to the PDA make a System account there, which is no verdict.
+    if (!(await this.client.existsOwned("onair_proof", addr))) return null;
+    const v = await this.client.account<VerdictAccount>("onair_proof", addr, "Verdict");
+    return v ? { outcome: Number(v.outcome), status: Number(v.status) } : null;
+  }
+
+  async marketTiming(): Promise<{ nowSec: number; verdictSecs: number }> {
+    const nowSec = await this.client.now();
+    if (!this.marketSecs || Date.now() - this.marketSecs.at > 600_000) {
+      const cfg = await this.client.account<{ market_verdict_secs?: bigint | number }>("onair_proof", await this.client.pdas.proof.config(), "ProofConfig");
+      if (!cfg) throw new Error("onair_proof ProofConfig does not exist");
+      const secs = Number(cfg.market_verdict_secs ?? 0);
+      this.marketSecs = { secs: secs > 0 ? secs : DEFAULT_MARKET_VERDICT_SECS, at: Date.now() };
+    }
+    return { nowSec, verdictSecs: this.marketSecs.secs };
+  }
+
+  /**
+   * settle_feed, grade F, subject = the market link: the Ed25519 precompile over settle_message(grade F, mode, link, outcome, evidence root,
+   * drand round 0, cluster tag) signed by the house feed key, then settle_feed (the verdict under the house Creator, rent paid by the keeper).
+   * Its own lane, so it never holds up a window's writes. Resolves with the signature; a send that errored but landed resolves too (with "").
+   */
+  settleMarket(a: { link: string; mode: number; outcome: MarketOutcome; evidenceRoot: Uint8Array }): Promise<string> {
+    let sig = "";
+    return this.runOnLane("markets", `market verdict ${a.link}`, async () => {
+      const { keeper, creator } = await this.ready();
+      const ixs = await this.ixs.settleFeed({
+        payer: keeper, feed: this.o.feed, creator, subject: a.link, grade: GRADE.F, mode: a.mode, outcome: MARKET_OUTCOME_CODE[a.outcome],
+        evidenceRoot: a.evidenceRoot, drandRound: 0n, window: null, stream: null,
+      });
+      try {
+        sig = (await this.client.send(ixs, { payer: keeper, priorityFee: this.o.settlePriorityFee ?? 100_000, rebroadcastMs: this.o.settleRebroadcastMs ?? 2_000, freshRetry: true })).signature;
+      } catch (e) {
+        if (!(await this.marketVerdict(a.link).catch(() => null))) throw e;
+        this.log(`[chain] market verdict ${a.link}: send failed (${e instanceof Error ? e.message : String(e)}) but the verdict is on chain`);
+      }
+    }).then(() => sig);
+  }
+
+  /** Why a market verdict must not be sent now (the keeper pays its rent), or null. */
+  marketBlock(): string | null {
+    return this.keeperLowNow() ? "house keeper out of SOL" : null;
   }
 }
 

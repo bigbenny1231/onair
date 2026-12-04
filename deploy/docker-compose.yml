@@ -311,6 +311,8 @@ services:
       HOUSE_FEED_KEY_FILE: ${HOUSE_FEED_KEY_FILE:-}
       HOUSE_AUTHORITY: ${HOUSE_AUTHORITY:-}
       HOUSE_STREAMS: ${HOUSE_STREAMS:-}
+      # "<link>:<ruleId>,...": house markets whose verdict the runner writes (settle_feed grade F) from its own channel state under that rule.
+      HOUSE_MARKET_RULES: ${HOUSE_MARKET_RULES:-}
       HOUSE_SEED_EACH: ${HOUSE_SEED_EACH:-0}
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
       SOLANA_COMMITMENT: ${SOLANA_COMMITMENT:-confirmed}
