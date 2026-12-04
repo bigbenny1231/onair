@@ -157,7 +157,16 @@ const C = await phone(burner(), "viewer");
 console.log(`visitor ${A.address}\ncreator ${B.address}\nviewer  ${C.address}`);
 const HANDLE = `e2e_${randomBytes(3).toString("hex")}`;
 const SYM = `E2E${[...randomBytes(4)].map((x) => String.fromCharCode(65 + (x % 26))).join("")}`;
-const pointsOf = async (addr) => Number((await wallet(addr))?.balance?.play ?? 0);
+/** Play points are SPL tokens (claim_daily mints 1,000 PTS into the wallet's token account): the largest token balance a fresh burner holds. */
+const TOKEN_PROGRAMS = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"];
+const pointsOf = async (addr) => {
+  let best = 0;
+  for (const programId of TOKEN_PROGRAMS) {
+    const r = await rpc("getTokenAccountsByOwner", [addr, { programId }, { encoding: "jsonParsed", commitment: "confirmed" }]).catch(() => ({ value: [] }));
+    for (const a of r.value) best = Math.max(best, Number(a.account.data.parsed.info.tokenAmount.uiAmount ?? 0));
+  }
+  return best;
+};
 
 // ================================================================ visitor
 await flow("visitor", [
@@ -173,8 +182,13 @@ await flow("visitor", [
       if (PROGRAMS.onair_calls && info.value.owner !== PROGRAMS.onair_calls) throw new Error(`${slug} stream ${e.play} is owned by ${info.value.owner}, not onair_calls`);
     }
     S.botball = cat.streams.find((x) => x.id === "botball").play;
-    await until("the house rooms on the home page", async () => { const t = await bodyText(A.page); return /Botball/.test(t) && /Engine Room/.test(t) && /Higher or Lower/i.test(t); }, { timeout: 45_000 });
-    return `${house.map((h) => h.title).join(", ")} (catalog accounts on chain)`;
+    const onHome = await until("a house room on the home page", async () => { const t = await bodyText(A.page); const n = house.filter((h) => t.includes(h.title)).map((h) => h.title); return n.length && n; }, { timeout: 45_000 });
+    // all three rooms are listed on Live
+    await go(A.page, "/live");
+    const onLive = await until("the three house rooms on the Live page", async () => { const t = await bodyText(A.page); const n = house.filter((h) => t.includes(h.title)).map((h) => h.title); return n.length >= 3 && n; }, { timeout: 45_000 }).catch(() => null);
+    if (!onLive) throw new Error(`the Live page does not list all three house rooms (home shows: ${onHome.join(", ")})`);
+    await go(A.page, "/");
+    return `${house.map((h) => h.title).join(", ")} (accounts on chain); home shows ${onHome.join(", ")}, Live lists all three`;
   }],
   ["open Botball", () => A.page, async () => {
     const link = A.page.locator('a[href*="/live/botball"]').first();
@@ -183,11 +197,11 @@ await flow("visitor", [
     return A.page.url();
   }],
   ["free points arrive in the burner", () => A.page, async () => {
-    const pts = await until("Play points in the burner's Wallet (indexer)", async () => { const p = await pointsOf(A.address); return p > 0 && p; }, { timeout: 120_000, every: 3000 });
+    const pts = await until("Play points in the burner's token account (chain)", async () => { const p = await pointsOf(A.address); return p > 0 && p; }, { timeout: 120_000, every: 3000 });
     const sol = await rpc("getBalance", [A.address, { commitment: "confirmed" }]);
     if (!(sol.value > 0)) throw new Error("the burner has no fee SOL on chain");
     S.ptsBefore = pts;
-    return `points balance ${pts} (indexer), ${sol.value / 1e9} SOL for fees (chain)`;
+    return `${pts} points and ${sol.value / 1e9} SOL for fees in the burner (chain)`;
   }],
   ["place a 100-pt YES call while the window is open", () => A.page, async () => {
     for (let attempt = 1; attempt <= 3; attempt++) {
@@ -253,7 +267,7 @@ await flow("creator", [
       const t = await bodyText(B.page);
       return t.includes(B.address) || t.includes(B.address.slice(0, 4));
     }, { timeout: 90_000, every: 2000 });
-    await until("the creator's free points (indexer)", async () => (await pointsOf(B.address)) > 0 || false, { timeout: 120_000, every: 3000 });
+    await until("the creator's free points (chain)", async () => (await pointsOf(B.address)) > 0 || false, { timeout: 120_000, every: 3000 });
     await B.page.getByPlaceholder("Nova Ruiz").fill("E2E Creator");
     await B.page.getByPlaceholder("nova_live").fill(HANDLE);
     await B.page.getByRole("button", { name: /Create creator profile/ }).click();
@@ -400,7 +414,7 @@ await flow("markets", [
     return `market "${market.question}" (${market.yes}%), perp ${perp.sym} mark ${perp.mark}¢ matches the page`;
   }],
   ["place a small perp trade (Play mode)", () => C.page, async () => {
-    const pts = await until("the viewer's free points (indexer)", async () => (await pointsOf(C.address)) > 0 || false, { timeout: 90_000, every: 3000 });
+    const pts = await until("the viewer's free points (chain)", async () => (await pointsOf(C.address)) > 0 || false, { timeout: 90_000, every: 3000 });
     const preset = C.page.getByRole("button", { name: "100", exact: true }).first();
     if (await preset.isVisible().catch(() => false)) await preset.click();
     const btn = C.page.getByRole("button", { name: /Hold to (long|short)/ }).first();
