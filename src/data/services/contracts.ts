@@ -34,6 +34,8 @@ export interface StreamService {
   follow?(streamId: string): Promise<void>;
   unfollow?(streamId: string): Promise<void>;
   follows?(): Promise<string[]>;
+  /** Solana mode: the stream's newest call on the indexer (open: not settled yet; at: unix ms of its latest phase), null when it has none. */
+  recentCall?(streamId: string): Promise<{ open: boolean; at: number } | null>;
   /** Solana mode: called with a followed stream's app id when it goes live (indexer push, topic follows:<wallet>). */
   subscribeLive?(cb: (streamId: string) => void): Unsub;
 }
@@ -91,6 +93,13 @@ export interface CoinService {
   price(sym: string): number;
   /** The curve itself: SOL per token at s million sold. */
   curvePrice(s: number): number;
+  /**
+   * Solana mode: one coin's own DBC curve, read from its pool config (undefined until the pool was read, or when it cannot be derived):
+   * price per token at s million sold, the tokens sold at graduation (millions) and the raise that graduates it (SOL-equivalent).
+   */
+  curve?(sym: string): { priceAt(s: number): number; maxM: number; gradSol: number } | undefined;
+  /** Solana mode: the coin's DBC pool has graduated (migrated, or its curve is full), so it has no live curve price (price() is 0). */
+  graduated?(sym: string): boolean;
   /** `exact`: Solana mode computed it from the DBC pool's own curve, fee and price; absent = an estimate (the pool could not be read, or its fee is not the flat base fee). */
   quote(sym: string, sol: number): { tokens: number; avg: number; impact: number; after: number; exact?: boolean };
   sellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number; exact?: boolean };
@@ -178,9 +187,13 @@ export interface ResolverService {
 
 export interface StudioState {
   live: boolean; ingestUrl: string; streamKey?: string;
+  /** MediaMTX takes one encoder at a time: set while the stream server recently refused one because the other ("obs" or "phone") was live. */
+  encoderBlockedBy?: "obs" | "phone";
   bridge?: { game: string; key: string; at: number };
   bond: number; exposure: number; exposureCap: number;
   fees30d: { calls: number; markets: number; coin: number };
+  /** Solana mode: which of fees30d has a real source (the indexer's settled calls for `calls`); a source marked false is not shown. Unset = all (mock). */
+  fees30dKnown?: { calls: boolean; markets: boolean; coin: boolean };
   coinLaunched?: string;
   /** Stream id of the connected creator (appended, creator flow). */
   streamId?: string;
@@ -199,8 +212,16 @@ export interface StudioState {
   registered?: boolean;
   /** Mode the bond, exposure and cap numbers belong to (they are SOL-equivalent, like the rest of the UI). */
   bondMode?: Mode;
-  /** How the encoder reaches Onair, from the proof worker: LiveKit ingress or the worker's own RTMP listener. */
-  ingest?: { kind: "livekit" | "rtmp" | "sample"; whipUrl?: string; proof: "running" | "off" | "sample"; frameRoots?: boolean };
+  /**
+   * How the encoder reaches Onair, from the proof worker: LiveKit ingress, the worker's own RTMP listener, or MediaMTX (OBS over RTMP, the
+   * phone over WHIP, viewers over HLS). `whip` is known before a session (GET /studio/config): the phone camera has somewhere to send.
+   * `whipToken` is the WHIP bearer token (default: the stream key); `hlsUrl` is where viewers watch; `obs` holds the two OBS fields when they
+   * are not simply ingestUrl + streamKey (MediaMTX: the key rides in the server URL and the OBS stream key stays empty).
+   */
+  ingest?: {
+    kind: "livekit" | "rtmp" | "mediamtx" | "sample"; whip?: boolean; whipUrl?: string; whipToken?: string; hlsUrl?: string; obs?: { server: string; streamKey: string };
+    proof: "running" | "off" | "sample"; frameRoots?: boolean;
+  };
   /** The creator's onair_calls stream for the active mode. */
   streamAddress?: string;
   /** Feed key on chain (public key of the Bridge or the proof worker). */
@@ -355,6 +376,8 @@ export interface WalletState {
   wrappedSol?: number;
   /** Solana mode: false when a real wallet (not the devnet Play burner) is connected, so the free points button is not offered; unset = not connected yet. */
   freePoints?: boolean;
+  /** Solana mode, devnet / localnet: the connected wallet is the test wallet whose key is saved in this browser (the burner). */
+  testWallet?: boolean;
   /** Solana mode, Play burner: the fee SOL it holds (devnet SOL). Below ~0.01 a send is refused, and the call sheet offers "Get fee SOL". */
   feeSol?: number;
 }
@@ -370,6 +393,8 @@ export interface WalletService {
   freePoints?(): Promise<FreePointsResult>;
   /** Solana mode: send the app wallet balance in `mode` back to the owner's own wallet (Real: as SOL) and end any session key. */
   withdraw?(input: { mode: Mode }): Promise<{ tx: string; amount: number }>;
+  /** Solana mode, devnet / localnet: disconnect the test wallet and delete its key from this browser (its test SOL and points stay on that key). */
+  forgetTestWallet?(): Promise<void>;
   /** Solana mode: claim settled wins and overturned-verdict dispute payouts into the app wallet (one approval each when no session key is live). */
   claimDue?(): Promise<{ claimed: number }>;
 }

@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { timingSafeEqual } from "node:crypto";
 import type { Logger } from "./log.js";
 import type { BlobStore, CallRecord } from "./store.js";
-import type { StudioSessions } from "./studio.js";
+import { MEDIA_REFUSALS, type StudioSessions } from "./studio.js";
 import { clientIp, RateLimiter } from "./clientip.js";
 import { InputError, type ProofWorker } from "./worker.js";
 import { isAuthorityAddress } from "./feedkey.js";
@@ -68,6 +68,8 @@ export function callView(rec: CallRecord, base = "") {
  *   GET  /calls/:callId/clip            the 12 s clip cut at window close (video/mp4)
  * Studio (PROOF_STUDIO=on; wallet-signed requests from the creator's browser, see studio.ts):
  *   GET /studio/config, POST /studio/streams, GET /studio/streams/:key, POST /studio/streams/stop, POST /studio/calls, POST /studio/credit (prepaid frame fees of a creator without a bond)
+ * MediaMTX (internal network only, never proxied):
+ *   POST /mediamtx/auth          MediaMTX's HTTP authentication: 200 allows the publish/read, 401 refuses it (StudioSessions.authorizeMedia)
  * Internal (Bearer PROOF_WORKER_TOKEN; indexer and Studio backend):
  *   POST   /streams          {streamId, creator?, source: {kind:"url", url} | {kind:"livekit", room, identity}}
  *   GET    /streams/:id
@@ -135,6 +137,15 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
         if (!bytes) return json(res, 404, { error: "clip missing from storage" });
         res.writeHead(200, { ...headers, "content-length": bytes.length });
         return res.end(bytes);
+      }
+
+      // ---- MediaMTX's publish/read check (authHTTPAddress). Called by MediaMTX over the internal network only: Caddy never forwards it (only
+      // GET and four Studio POSTs reach this service) and a request that came through a proxy (X-Forwarded-For) is refused outright.
+      if (opts.studio && method === "POST" && path === "/mediamtx/auth") {
+        if (req.headers["x-forwarded-for"] !== undefined) return json(res, 403, { error: "internal route" });
+        const r = opts.studio.authorizeMediaDetail((await body(req, 16 * 1024)) as Parameters<StudioSessions["authorizeMedia"]>[0]);
+        // MediaMTX hands this body to a refused WHIP client: the reason code leads, then the words the app shows
+        return r.ok ? json(res, 200, { ok: true }) : json(res, 401, { error: r.reason ? `${r.reason}: ${MEDIA_REFUSALS[r.reason]}` : "not allowed" });
       }
 
       // ---- Studio (wallet-signed; see studio.ts)

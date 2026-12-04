@@ -38,7 +38,9 @@ describe("catalog entries are pinned to the entry they are shown as", () => {
     expect(find("stream", "SBot")?.[3]).toEqual({ house: true, label: "botball" });
     expect(find("market", "MGood")?.[3]).toEqual({ stream: "SBot", house: true });
     expect(find("perp", "PGood")?.[3]).toEqual({ stream: "SBot", house: true });
-    expect(find("coin", "MintBots")?.[3]).toEqual({ sym: "BOTS", streams: ["SBot"] });
+    // a coin is never bound to a house channel by the fixtures' demo symbol (a creator's $BOTS would be attached to Botball, or dropped
+    // because Botball's account holds another mint): house streams are not passed as its carrying streams
+    expect(find("coin", "MintBots")?.[3]).toEqual({ sym: "BOTS", streams: [] });
     // an entry the app's own list does not place on a pinned stream is never shown or pinned for use
     expect(calls.filter((c) => c[0] === "market" && c[1] === "MGood")).toHaveLength(1);
   });

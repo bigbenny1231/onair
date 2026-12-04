@@ -224,7 +224,7 @@ export function createAgentsServer(runner: Runner, token: string | null, logger?
           const h = studio.aiStatus ? await studio.aiStatus() : undefined;
           // The detail is public: sanitized again here (shorter cap), whatever the client returned.
           const lf = h?.lastFailure ? { ...h.lastFailure, detail: sanitizeDetail(h.lastFailure.detail, 120) } : null;
-          statusCache = { at: now(), body: { gateway: h ? "up" : "down", anthropicKey: h?.providers.anthropic === true, lastFailure: lf, lastOkAt: h?.lastOkAt ?? null } };
+          statusCache = { at: now(), body: { gateway: h ? "up" : "down", anthropicKey: h?.providers.anthropic === true, lastFailure: lf, lastOkAt: h?.lastOkAt ?? null, ...(h?.spend ? { spend: h.spend } : {}) } };
         }
         return send(res, 200, statusCache.body, { ...cors, "cache-control": "no-store" });
       }

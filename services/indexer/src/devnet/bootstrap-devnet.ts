@@ -27,6 +27,18 @@
  *   DEVNET_ALLOWANCE_PTS       JSON {oracle, tempo}: allowance caps in PTS (defaults 2000 Oracle -> markets and 1500 Tempo -> perps;
  *                              the workflow reads the repo variable of the same name); the caps are one-off at init, raise them later
  *                              with a quorum proposal, not by re-running
+
+ *
+ * Options:
+ *   --demo-creator             a creator with a feed key, a Play bond and one stream
+ *   --real-pool                the Real resolver pool and the house's Real bond (about 8.1 SOL, see realPoolCostSol)
+ *   --seed-markets             the demo liquidity devnet otherwise lacks (see SEED_MARKETS and seedMarketsCost): Play points in the Oracle and
+ *                              Tempo vaults up to their allowance caps (creator markets and perp opens draw on them), one house market on the
+ *                              botball stream seeded from the Oracle vault and one house perp on it, and the --seed-resolvers step. Idempotent:
+ *                              a second run creates nothing. The market and perp need pm-AMM (and Metaplex token metadata) on the cluster; when
+ *                              they are missing that part is skipped and said so, the rest still runs.
+ *   --seed-resolvers           SEED_MARKETS.resolvers (3) throwaway Play resolvers, staked with points, so review and dispute panels can be drawn
+ *                              (keys resolver-play-<i>.json in BOOTSTRAP_KEYS_DIR, encrypted with the other ops keys, never printed)
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -34,10 +46,11 @@ import { fileURLToPath } from "node:url";
 import { address, createKeyPairSignerFromBytes, generateKeyPairSigner, AccountRole, type Instruction, type KeyPairSigner } from "@solana/kit";
 import { IdlCodec, type Idl } from "../chain/idl-codec.ts";
 import { base58Decode, base58Encode, BPF_LOADER_UPGRADEABLE, NATIVE_MINT, OnairClient, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, u64le, type ProgramIds } from "../chain/onair-client.ts";
-import { DEFAULT_BLOCKING_MASK, OnairIx } from "../chain/onair-ix.ts";
+import { DEFAULT_BLOCKING_MASK, latestCut, OnairIx } from "../chain/onair-ix.ts";
 import { claimDaily, PTS } from "../dev/local.ts";
 import { HOUSE_CHANNELS, keypairJson } from "../dev/bootstrap.ts";
-import { createDbcConfig, ensureAtaIx, SEED_PROGRAMS, setAllowance, transferIx, VAULTS } from "../dev/seed.ts";
+import { createHash } from "node:crypto";
+import { createDbcConfig, ensureAtaIx, SEED, SEED_PROGRAMS, setAllowance, transferIx, VAULTS } from "../dev/seed.ts";
 
 export const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
 export const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
@@ -74,6 +87,66 @@ export function realPoolCostSol(o: { resolvers?: number; stakeSol?: number; hous
   return Math.round(((o.resolvers ?? 10) * ((o.stakeSol ?? 0.5) + 0.1) + (o.houseBondSol ?? 2) + 0.1) * 1e6) / 1e6;
 }
 
+/**
+ * --seed-markets / --seed-resolvers (demo data on devnet, from src/dev/seed.ts). Points come from throwaway wallets' daily claims (1,000 PTS each,
+ * FUNDER_SOL to pay the claim's profile and token account rent and the fees, not recovered), so every 1,000 points cost the deployer about 0.03 SOL.
+ *   vaults     Oracle and Tempo topped up (free + reserved + outstanding + deployed) to their allowance caps (DEFAULT_ALLOWANCE_PTS: 2,000 and 1,500 PTS);
+ *              the deployer holds the shares
+ *   market     "Blue wins the set" (app id s8) on the botball house stream, 5 days, 1,000 PTS of liquidity from the Oracle vault (the house's
+ *              20,000 PTS Play bond already covers the 125%); pm-AMM market id derived from the house authority (marketIdFor)
+ *   perp       BOTS-SWEEP on that market, keeper = the bootstrap keeper, one mark sample
+ *   resolvers  3 Play resolvers: a profile (their own claim), the eligibility pass and Silver reputation from the core admin, then
+ *              proof_config.resolver_stake (10,000 PTS by default) each
+ */
+export const SEED_MARKETS = { resolvers: 3, funderSol: 0.03, resolverSol: 0.06, marketAndPerpSol: 0.4 } as const;
+
+/** What --seed-markets costs the deployer in SOL with the defaults (or only --seed-resolvers): about 1.5 SOL for all of it, 1 SOL for the resolvers alone. */
+export function seedMarketsCost(o: { markets?: boolean; resolvers?: number; vaultPts?: number; resolverStakePts?: number } = {}): { sol: number; pts: number; funders: number } {
+  const n = o.resolvers ?? SEED_MARKETS.resolvers;
+  const vaultPts = o.markets === false ? 0 : (o.vaultPts ?? Number(DEFAULT_ALLOWANCE_PTS.oracle + DEFAULT_ALLOWANCE_PTS.tempo));
+  const stake = o.resolverStakePts ?? 10_000;
+  // each resolver claims its own first 1,000 points
+  const funders = Math.ceil(vaultPts / 1_000) + n * Math.ceil(Math.max(0, stake - 1_000) / 1_000);
+  const sol = funders * SEED_MARKETS.funderSol + n * SEED_MARKETS.resolverSol + (o.markets === false ? 0 : SEED_MARKETS.marketAndPerpSol);
+  return { sol: Math.round(sol * 1000) / 1000, pts: vaultPts + n * stake, funders };
+}
+
+type Seeded = NonNullable<DevnetBootstrapResult["seeded"]>;
+
+/** The seeding deposit into `vault` is done: an earlier run recorded it for this very vault, or (no record yet) the vault already holds `target`. */
+export function vaultDepositSettled(prev: Seeded | undefined, vid: string, vault: string, nav: bigint, target: bigint): boolean {
+  return prev?.vaultDepositDone?.[vid] === vault || nav >= target;
+}
+
+/**
+ * The `seeded` record to write after a run, field by field: a run that seeded the markets (--seed-markets) replaces their fields; a run that did not
+ * (--seed-resolvers alone, or neither) keeps the earlier vault deposits, market and perp (the indexer reads the market's labels from them) and their
+ * skip notes. Resolvers come from the run that staked them. The deposit-done flags accumulate.
+ */
+export function mergeSeeded(prev: Seeded | undefined, next: Seeded | undefined): Seeded | undefined {
+  if (!prev) return next;
+  if (!next) return prev;
+  const ranMarkets = next.vaultDeposits !== undefined;
+  const done = { ...(prev.vaultDepositDone ?? {}), ...(next.vaultDepositDone ?? {}) };
+  const pick = <K extends keyof Seeded>(k: K): Seeded[K] => (ranMarkets ? next[k] : (next[k] ?? prev[k]));
+  const out: Seeded = { skipped: ranMarkets ? [...next.skipped] : [...new Set([...(prev.skipped ?? []), ...next.skipped])] };
+  for (const k of ["vaultDeposits", "market", "perp"] as const) { const v = pick(k); if (v !== undefined) (out as Record<string, unknown>)[k] = v; }
+  const resolvers = next.resolvers ?? prev.resolvers;
+  if (resolvers) out.resolvers = resolvers;
+  if (Object.keys(done).length) out.vaultDepositDone = done;
+  return out;
+}
+
+/** The pm-AMM market id of the seeded house market: pm-AMM's market PDA is global on a cluster, so the id is derived from this deployment's house authority. */
+export function marketIdFor(houseAuthority: string): bigint {
+  return 8_000_000n + BigInt(createHash("sha256").update(`onair-devnet-seed-market:${houseAuthority}`).digest().readUInt32BE(0) % 1_000_000);
+}
+
+/** Throwaway funders (one 1,000-point daily claim each) a step needs to add `missing` points. */
+export function fundersFor(missing: bigint): number {
+  return missing > 0n ? Number((missing + 1_000n * PTS - 1n) / (1_000n * PTS)) : 0;
+}
+
 export interface DevnetBootstrapOptions {
   admin: KeyPairSigner;
   keysDir: string;
@@ -92,6 +165,12 @@ export interface DevnetBootstrapOptions {
    * CLI: --real-pool. Each step is skipped once done, so a re-run only tops up what is missing.
    */
   realPool?: { resolvers?: number; stakeSol?: number; houseBondSol?: number };
+  /** OFF by default (spends about seedMarketsCost().sol SOL): vault points, one house market and perp, and the Play resolvers. CLI: --seed-markets. */
+  seedMarkets?: boolean;
+  /** OFF by default: only the Play resolvers of --seed-markets. CLI: --seed-resolvers. */
+  seedResolvers?: boolean;
+  /** What an earlier run recorded under `seeded` (devnet/bootstrap.json): its vaultDepositDone flags keep a vault from being filled again after a loss. */
+  prevSeeded?: DevnetBootstrapResult["seeded"];
   repoRoot?: string;
   log?: (s: string) => void;
 }
@@ -113,6 +192,19 @@ export interface DevnetBootstrapResult {
   demoCreator?: { creator: string; stream: string };
   /** Public addresses of the generated Real resolver keys (--real-pool); the keys themselves stay in the ops key directory. */
   realPool?: Record<string, string>;
+  /** What --seed-markets / --seed-resolvers put on chain (public addresses), and any part skipped with the reason. */
+  seeded?: {
+    vaultDeposits?: Record<string, string>;
+    /**
+     * Vault id -> the vault address the seeding deposit went into (or that was found at its cap). Once recorded, a re-run never deposits into that vault
+     * again, even after its value fell below the cap (a loss is not demo liquidity to refill).
+     */
+    vaultDepositDone?: Record<string, string>;
+    market?: { id: string; slug: string; question: string; link: string; pmMarket: string; stream: string; endTs: number };
+    perp?: { sym: string; address: string };
+    resolvers?: Record<string, string>;
+    skipped: string[];
+  };
 }
 
 /** Writes keys under `dir` (mode 600), reusing a file that exists. Never overwrites. */
@@ -200,7 +292,12 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
       try { await fn(); created.push(label); log(`done: ${label}`); return; }
       catch (e) {
         const permanent = (e as { permanent?: boolean }).permanent !== false && (e as { code?: number }).code !== undefined;
-        if (permanent || attempt >= 4) throw new Error(`${label}: ${(e as Error).message}`);
+        if (permanent || attempt >= 4) {
+          // the program's own log lines say which instruction refused and why (the message alone often does not)
+          const logs = (e as { logs?: string[] }).logs ?? [];
+          if (logs.length) log(`${label}: program logs:\n  ${logs.slice(-25).join("\n  ")}`);
+          throw new Error(`${label}: ${(e as Error).message}`);
+        }
         log(`retrying ${label} (${(e as Error).message.slice(0, 120)})`);
         await sleep(1500 * attempt);
       }
@@ -429,6 +526,137 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
     demoCreator = { creator, stream: creatorStream };
   }
 
+  // ---- optional (--seed-markets / --seed-resolvers): demo liquidity, one house market and perp, Play resolvers. Spends devnet SOL: off unless asked for.
+  let seeded: DevnetBootstrapResult["seeded"];
+  if (o.seedMarkets || o.seedResolvers) {
+    seeded = { skipped: [] };
+    const est = seedMarketsCost({ markets: !!o.seedMarkets });
+    log(`--seed-${o.seedMarkets ? "markets" : "resolvers"}: up to about ${est.sol} SOL and ${est.pts} PTS (${est.funders} daily claims) on a first run; a re-run only adds what is missing`);
+    const lamportsOf = (sol: number) => BigInt(Math.round(sol * LAMPORTS));
+    const sendSol = async (label: string, to: string, amount: bigint) => {
+      const left = await balanceOf(admin.address);
+      if (left < amount + BigInt(LAMPORTS / 10)) throw new Error(`deployer has ${Number(left) / LAMPORTS} SOL, cannot fund ${label} (the seeding needs about ${est.sol} SOL in all on a first run): fund it at https://faucet.solana.com and run again`);
+      const data = new Uint8Array(12); data.set([2, 0, 0, 0]); data.set(u64le(amount), 4);
+      await client.send([{ programAddress: SYSTEM_PROGRAM, accounts: [{ address: admin.address, role: AccountRole.WRITABLE_SIGNER, signer: admin }, { address: address(to), role: AccountRole.WRITABLE }], data } as Instruction]);
+    };
+    const tokenBalance = async (ata: string) => BigInt((await client.rpc.getTokenAccountBalance(address(ata)).send().catch(() => ({ value: { amount: "0" } }))).value.amount);
+    /** Brings `ata` (an existing PTS token account) up by `missing` points: one throwaway wallet's daily claim per 1,000 (never stored). */
+    const fundPts = async (ata: string, missing: bigint) => {
+      for (let i = 0, n = fundersFor(missing); i < n; i++) {
+        const funder = await generateKeyPairSigner(true);
+        await sendSol("a points funder", funder.address, lamportsOf(SEED_MARKETS.funderSol));
+        const from = await claimDaily(client, funder);
+        await client.send([transferIx(from, ata, funder, 1_000n * PTS)]);
+      }
+    };
+
+    if (o.seedMarkets) {
+      // vaults: deposit Play points up to each allowance cap; the deployer (vault admin) holds the shares
+      const navOf = async (vault: string) => {
+        const v = await client.account<Record<string, string | number | bigint>>("quorum_vaults", vault, "Vault");
+        return v ? (["free", "reserved", "outstanding", "deployed"] as const).reduce((n, k) => n + BigInt(v[k] ?? 0), 0n) : 0n;
+      };
+      seeded.vaultDeposits = {};
+      seeded.vaultDepositDone = {};
+      for (const vid of ["oracle", "tempo"] as const) {
+        const vault = vaults[vid]!;
+        const target = caps[vid] * PTS;
+        seeded.vaultDeposits[vid] = `${caps[vid]} PTS`;
+        // Done once recorded in devnet/bootstrap.json for this vault: a vault whose value fell below its cap since (a loss) is not filled again.
+        await step(`vaults.deposit(${vid}, ${caps[vid]} PTS)`, async () => vaultDepositSettled(o.prevSeeded, vid, vault, await navOf(vault), target), async () => {
+          const need = target - (await navOf(vault));
+          const src = await ensureAtaIx(client, admin, admin.address, ptsMint);
+          await client.send([src.ix]);
+          const held = await tokenBalance(src.ata);
+          if (held < need) await fundPts(src.ata, need - held);
+          const shareMint = await client.pda("quorum_vaults", ["shares", base58Decode(vault)]);
+          const share = await ensureAtaIx(client, admin, admin.address, shareMint);
+          await client.send([share.ix, await client.ix("quorum_vaults", "deposit", { amount: need }, {
+            vault, owner: admin, mint: ptsMint, source: src.ata, treasury: await client.pda("quorum_vaults", ["treasury", base58Decode(vault)]), share_mint: shareMint, share_account: share.ata, token_program: TOKEN_PROGRAM,
+          })]);
+        });
+        seeded.vaultDepositDone[vid] = vault;
+      }
+
+      // the house market and its perp: only where pm-AMM and Metaplex token metadata are deployed (partner programs, not ours)
+      const executable = async (id: string) => !!(await client.rpc.getAccountInfo(address(id), { encoding: "base64" }).send()).value?.executable;
+      const partners = [["pm-AMM", SEED_PROGRAMS.pmAmm], ["Metaplex token metadata", SEED_PROGRAMS.tokenMetadata]] as const;
+      const absent: string[] = [];
+      for (const [n, id] of partners) if (!(await executable(id))) absent.push(`${n} (${id})`);
+      if (absent.length) {
+        const why = `house market and perp skipped: ${absent.join(", ")} not deployed on this cluster`;
+        seeded.skipped.push(why);
+        log(why);
+      } else {
+        const marketId = marketIdFor(house.address);
+        const pmMarket = await client.pda(SEED_PROGRAMS.pmAmm, ["market", u64le(marketId)]);
+        const link = await client.pda("onair_markets", ["link", base58Decode(pmMarket)]);
+        if ((await has(pmMarket)) && !(await has(link))) throw new Error(`pm-AMM market id ${marketId} (${pmMarket}) is already used on this cluster by something else; nothing was created`);
+        const yesMint = await client.pda(SEED_PROGRAMS.pmAmm, ["yes_mint", base58Decode(pmMarket)]);
+        const noMint = await client.pda(SEED_PROGRAMS.pmAmm, ["no_mint", base58Decode(pmMarket)]);
+        const pmVault = await client.pda(SEED_PROGRAMS.pmAmm, ["vault", base58Decode(pmMarket)]);
+        const pmAuth = await client.pda("onair_markets", ["pm_auth", base58Decode(pmMarket)]);
+        const metaOf = (mint: string) => client.pda(SEED_PROGRAMS.tokenMetadata, ["metadata", base58Decode(SEED_PROGRAMS.tokenMetadata), base58Decode(mint)]);
+        const oracle = vaults.oracle!;
+        let endTs = 0;
+        await step(`markets.create_market(house ${SEED.marketSlug}, ${SEED.liquidity / PTS} PTS)`, link, async () => {
+          endTs = (await client.now()) + 5 * 86_400;
+          // create_market must be followed, in the same transaction, by the Oracle deposit_liquidity for the same link (as in src/dev/seed.ts)
+          const ixs = [
+            await client.ix("onair_markets", "create_market", {
+              market_id: marketId, end_ts: BigInt(endTs), name: SEED.question, initial_price_bps: 5000, kind: 0, mode: 0, stream: houseStreams.botball!, segment: SEED.segment,
+            }, { creator: house, pm_market: pmMarket, collateral_mint: ptsMint, yes_mint: yesMint, no_mint: noMint, pm_vault: pmVault, yes_metadata: await metaOf(yesMint), no_metadata: await metaOf(noMint), token_metadata_program: SEED_PROGRAMS.tokenMetadata }),
+            await client.ix("onair_markets", "deposit_liquidity", { amount: SEED.liquidity }, {
+              admin, link, authority: pmAuth, pm_market: pmMarket, collateral_mint: ptsMint, pm_vault: pmVault, core_creator: houseCreator,
+              stage: await client.pda("onair_markets", ["stage", base58Decode(link)]), oracle_vault: oracle, oracle_treasury: await client.pda("quorum_vaults", ["treasury", base58Decode(oracle)]),
+            }),
+          ];
+          await client.send(ixs, { payer: admin, computeUnits: 1_000_000, lookupTables: await client.ensureLookupTable(admin, OnairClient.lookupAddressesFor(ixs)) });
+        });
+        const linkData = await client.account<{ end_ts: string | number | bigint }>("onair_markets", link, "MarketLink");
+        endTs = linkData ? Number(linkData.end_ts) : endTs;
+        seeded.market = { id: String(marketId), slug: SEED.marketSlug, question: SEED.question, link, pmMarket, stream: houseStreams.botball!, endTs };
+        const perp = await client.pda("onair_perps", ["perp", base58Decode(link)]);
+        await step(`perps.create_market(${SEED.perpSym})`, perp, async () => {
+          const sym = new Uint8Array(16); sym.set(new TextEncoder().encode(SEED.perpSym).slice(0, 16));
+          await client.send([await client.ix("onair_perps", "create_market", {
+            args: { sym: [...sym], kind: 0, mode: 0, cut_ts: BigInt(latestCut(await client.now(), endTs)), keeper: keeper.address, is_house: true, borrow_bps_hour: 2 },
+          }, { admin, market_link: link, mint: ptsMint, tempo_vault: vaults.tempo!, pm_market: pmMarket, oracle_lp: await client.pda(SEED_PROGRAMS.pmAmm, ["lp", base58Decode(pmMarket), base58Decode(pmAuth)]) })]);
+          await client.send([await client.ix("onair_perps", "poke_mark", {}, { perp_market: perp, pm_market: pmMarket })], { payer: keeper });
+        });
+        seeded.perp = { sym: SEED.perpSym, address: perp };
+      }
+    }
+
+    // Play resolvers: throwaway keys (in the ops key dir), each with a profile, the eligibility pass, Silver reputation and the Play stake
+    const proofCfg = await client.account<{ resolver_stake: string | number | bigint }>("onair_proof", await p.proof.config(), "ProofConfig");
+    const stake = BigInt(proofCfg?.resolver_stake ?? 10_000n * PTS);
+    seeded.resolvers = {};
+    for (let i = 0; i < SEED_MARKETS.resolvers; i++) {
+      const name = `resolver-play-${i}`;
+      const wallet = await ks.get(name);
+      seeded.resolvers[name] = wallet.address;
+      await step(`proof.stake_resolver[${i}]`, await p.proof.resolver(wallet.address), async () => {
+        const want = lamportsOf(SEED_MARKETS.resolverSol);
+        const have = await balanceOf(wallet.address);
+        if (have < want) await sendSol(name, wallet.address, want - have);
+        const profileAddr = await p.core.profile(wallet.address);
+        // claim_daily makes the profile and the points account (once a day: skipped when the profile exists)
+        if (!(await has(profileAddr))) await claimDaily(client, wallet);
+        const prof = await client.account<{ eligible: boolean; rep: string | number }>("onair_core", profileAddr, "Profile");
+        const ixs = [];
+        if (!prof?.eligible) ixs.push(await client.ix("onair_core", "issue_pass", {}, { admin, wallet: wallet.address, pass_mint: await p.core.passMint() }));
+        const rep = Number(prof?.rep ?? 0);
+        if (rep < 500) ixs.push(await client.ix("onair_core", "update_reputation", { delta: 500 - rep }, { authority: admin, profile: profileAddr }));
+        if (ixs.length) await client.send(ixs);
+        const ata = await client.ata(wallet.address, ptsMint);
+        const held = await tokenBalance(ata);
+        if (held < stake) await fundPts(ata, stake - held);
+        await client.send([await client.ix("onair_proof", "stake_resolver", {}, { wallet, from: ata, registry: await p.proof.registry(), stake_vault: await p.proof.stakeVault(), token_program: TOKEN_PROGRAM })], { payer: wallet });
+      });
+    }
+  }
+
   // A chain whose coins config exists already names the screening key it was initialized with: report that one, not a fresh file.
   const coinsCfg = await client.account<{ screening_key?: string }>("onair_coins", await client.pda("onair_coins", ["coins_config"]), "CoinsConfig").catch(() => null);
   const screening = coinsCfg?.screening_key && coinsCfg.screening_key !== screeningKey.address ? coinsCfg.screening_key : screeningKey.address;
@@ -447,6 +675,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
     },
     ...(demoCreator ? { demoCreator } : {}),
     ...(o.realPool ? { realPool: realPoolKeys } : {}),
+    ...(seeded ? { seeded } : {}),
   };
 }
 
@@ -464,16 +693,23 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const admin = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(must("DEVNET_DEPLOYER_KEYPAIR"), "utf8")) as number[]), true);
   if (pubkeys && admin.address !== pubkeys.deployer) throw new Error(`the deployer keypair is ${admin.address}, devnet/pubkeys.json says ${pubkeys.deployer}`);
   const outJson = process.env.BOOTSTRAP_OUT_JSON ?? join(REPO, "devnet/bootstrap.json");
+  let prev: Partial<DevnetBootstrapResult> | undefined;
+  if (existsSync(outJson)) { try { prev = JSON.parse(readFileSync(outJson, "utf8")) as Partial<DevnetBootstrapResult>; } catch { /* unreadable: written fresh */ } }
   // On a real cluster: a slower confirm poll keeps the run under the public devnet RPC's rate limit, and a 429 is retried, not fatal.
   const client = new OnairClient({ rpcUrl, ...(programIds ? { programIds } : {}), ...(allowLocalTest ? {} : { pollMs: 1000, rpcRetry: true }) });
   const result = await bootstrapDevnet(client, {
     admin, rpcUrl, allowLocalTest, keysDir: must("BOOTSTRAP_KEYS_DIR"), demoCreator: args.includes("--demo-creator"),
     realPool: args.includes("--real-pool") ? {} : undefined,
+    seedMarkets: args.includes("--seed-markets"), seedResolvers: args.includes("--seed-resolvers"), prevSeeded: prev?.seeded,
     feeRecipients: process.env.DEVNET_FEE_RECIPIENTS?.split(",").map((s) => s.trim()).filter(Boolean),
     fundSol: process.env.DEVNET_FUND_SOL ? JSON.parse(process.env.DEVNET_FUND_SOL) : undefined,
     allowancePts: process.env.DEVNET_ALLOWANCE_PTS ? Object.fromEntries(Object.entries(JSON.parse(process.env.DEVNET_ALLOWANCE_PTS) as Record<string, number>).map(([k, v]) => [k, BigInt(v)])) : undefined,
     log: (s) => console.log(`bootstrap: ${s}`),
   });
+  // A run without --seed-markets (none, or --seed-resolvers alone) keeps the record of what an earlier seeding run put on chain, field by field (the
+  // indexer's market labels are read from it; the deposit-done flags keep the vaults from being refilled).
+  const seeded = mergeSeeded(prev?.seeded, result.seeded);
+  if (seeded) result.seeded = seeded;
   mkdirSync(dirname(outJson), { recursive: true });
   writeFileSync(outJson, JSON.stringify(result, null, 2) + "\n");
   console.log(`bootstrap: ${result.accounts.created.length} steps done, ${result.accounts.skipped.length} already existed; public addresses in ${outJson}`);

@@ -34,7 +34,7 @@ test("P5-05 the Caddy per-address defaults carry a venue or campus NAT (raised t
 
 test("P5-05 every zone is keyed by the /64-reduced key, never the raw client address", () => {
   const keys = [...caddy.matchAll(/key (\{[^}]+\})/g)].map((m) => m[1]);
-  assert.equal(keys.length, 14); // eleven route families (incl. /studio/ai-status and /api/v1/creator-meta) plus the devnet box's /rpc, /faucet and /faucet/status
+  assert.equal(keys.length, 16); // eleven route families (incl. /studio/ai-status and /api/v1/creator-meta), MediaMTX's /whip and /hls, plus the devnet box's /rpc, /faucet and /faucet/status
   assert.ok(keys.every((k) => k === "{rl_key}"), `zone keys: ${keys.join(",")}`);
   assert.match(caddy, /map \{client_ip\} \{rl_key\} \{/);
 });
@@ -96,7 +96,7 @@ test("P5-11 devnet-authority runs only on main, validates the input before it is
   }
   assert.equal(groups.size, 3, "each chain workflow has its own group, so a queued request of one kind is never replaced by another kind's");
   const wait = read("scripts/ci/wait-devnet-chain.sh");
-  for (const w of ["devnet-deploy.yml", "devnet-bootstrap.yml", "devnet-authority.yml"]) assert.ok(wait.includes(w));
+  assert.match(wait, /^OTHERS=\(devnet-deploy\.yml devnet-bootstrap\.yml devnet-authority\.yml devnet-topup\.yml\)$/m, "the chain workflows also wait for an older top-up");
 });
 
 test("P5-11 the input check rejects a newline-injected value and accepts a real address (the snippet itself is run)", () => {
@@ -231,6 +231,17 @@ const WEB_ROUTES = [
   ["POST", "/proof/studio/credit", "proof-worker:8791"],
   ["POST", "/api/v1/creator-meta", "indexer:8080"],
   ["OPTIONS", "/api/v1/creator-meta", "indexer:8080"],
+  // Show Coin metadata: the uri a Studio coin is registered with (VITE_COIN_URI_BASE) and its image, read by wallets and explorers.
+  ["GET", `/api/v1/coin-meta/${MINT}.json`, "indexer:8080"],
+  ["GET", `/api/v1/coin-meta/${MINT}.svg`, "indexer:8080"],
+  // MediaMTX: the phone's WHIP publish to the hidden path src/<address> (offer, ICE PATCH and DELETE on the session resource) and the viewers' HLS
+  ["POST", `/whip/src/${MINT}/whip`, "mediamtx:8889"],
+  ["OPTIONS", `/whip/src/${MINT}/whip`, "mediamtx:8889"],
+  ["PATCH", `/whip/src/${MINT}/whip/3f2a9c1e-0b7d-4e55-9a10-77c2d1e0f4ab`, "mediamtx:8889"],
+  ["DELETE", `/whip/src/${MINT}/whip/3f2a9c1e-0b7d-4e55-9a10-77c2d1e0f4ab`, "mediamtx:8889"],
+  ["GET", `/hls/${MINT}/index.m3u8`, "mediamtx:8888"],
+  ["GET", `/hls/${MINT}/video1_stream.m3u8`, "mediamtx:8888"],
+  ["GET", `/hls/${MINT}/9b1d_video1_seg12.mp4`, "mediamtx:8888"],
 ];
 test("house-runner: its stop grace period outlasts the runner's drain cap, so a deploy never kills it mid-window (STOP_DRAIN_MS 110 s + 10 s to close), on the box too", () => {
   const box = read("deploy/indexer/compose.box.yml");
@@ -291,6 +302,12 @@ test("routing: internal routes and the agents' other routes are never reachable 
     ["POST", "/api/v1/admin/meta"], ["POST", "/api/v1/feed-values"], ["GET", "/api/v1/vault-state"], ["GET", "/api/v1/events?kind=feed_checks"], ["GET", "/relay/settlers"],
     ["POST", "/events"], ["GET", "/log"], ["GET", "/signers"], ["GET", "/studio/text"], ["POST", `/text/${HASH}`], ["GET", "/text/short"], ["POST", `/studio/screening/${MINT}`],
     ["POST", "/proof/streams"], ["POST", "/proof/calls"], ["POST", "/studio/ai-status"], ["GET", "/studio/ai-status/x"],
+    // MediaMTX's publish check is the proof worker's internal route; MediaMTX's API, other paths and methods stay internal
+    ["POST", "/proof/mediamtx/auth"], ["GET", "/whip/v3/paths/list"], ["GET", `/whip/${MINT}/whip`], ["POST", `/hls/${MINT}/index.m3u8`],
+    ["GET", "/hls/v3/paths/list"], ["GET", "/hls/not-an-address/index.m3u8"], ["GET", `/hls/${MINT}/../../v3/paths/list`], ["POST", "/whip/short/whip"],
+    // WHIP straight to the viewers' path would skip the AAC transcode; the phone's raw src/ path (Opus) is never served as HLS
+    ["POST", `/whip/${MINT}/whip`], ["PATCH", `/whip/${MINT}/whip/3f2a9c1e-0b7d-4e55-9a10-77c2d1e0f4ab`], ["POST", `/whip/src/src/${MINT}/whip`],
+    ["GET", `/hls/src/${MINT}/index.m3u8`], ["GET", `/hls/src/${MINT}/video1_stream.m3u8`],
   ]) assert.equal(route(method, path).upstream, null, `${method} ${path} must not be proxied`);
 });
 test("routing: every agents / proof studio path the web source calls has a row in the routing table above", () => {
@@ -324,4 +341,211 @@ test("fin-off2: the edge attaches no immutable Cache-Control to /text/<hash> (th
   assert.ok(block, "the @textread handle exists");
   assert.doesNotMatch(block[0], /Cache-Control/i);
   assert.match(read("services/agents/src/server.ts"), /public, max-age=31536000, immutable/);
+});
+
+test("Show Coin metadata: the devnet build registers coins with the box's public /api/v1/coin-meta base, and the box tells the indexer and the screener", () => {
+  const env = read(".env.devnet");
+  const base = /^VITE_COIN_URI_BASE=(https:\/\/[^\s/]+)\/api\/v1\/coin-meta$/m.exec(env);
+  assert.ok(base, "VITE_COIN_URI_BASE is https://<box>/api/v1/coin-meta");
+  assert.equal(base[1], /^VITE_INDEXER_URL=(https:\/\/[^\s/]+)\/api$/m.exec(env)?.[1], "the same box as VITE_INDEXER_URL");
+  assert.match(read("src/data/solana/studio.ts"), /\$\{d\.coinUriBase\.replace\(\/\\\/\+\$\/, ""\)\}\/\$\{mint\.address\}\.json/);
+  const sh = read("deploy/indexer/remote-setup.sh");
+  assert.match(sh, /echo "COIN_META_PUBLIC_BASE=https:\/\/\$DOMAIN\/api\/v1\/coin-meta"/);
+  assert.match(sh, /echo "SCREENING_SKIP_URI_PREFIX=https:\/\/\$DOMAIN\/api\/v1\/coin-meta\/"/);
+  const box = read("deploy/indexer/compose.box.yml");
+  assert.match(box, /\n  indexer:\n    environment:\n      COIN_META_PUBLIC_BASE: \$\{COIN_META_PUBLIC_BASE:-\}/);
+  assert.match(box, /\n  agents:\n    environment:\n      SCREENING_SKIP_URI_PREFIX: \$\{SCREENING_SKIP_URI_PREFIX:-\}/);
+  // the screener skips that uri, so the indexer serves only screened text: the pitch is checked against the agents' digest (only when they run here)
+  assert.match(box, /\n  indexer:\n    environment:\n      COIN_META_PUBLIC_BASE: \$\{COIN_META_PUBLIC_BASE:-\}\n      SCREENING_RESULTS_URL: \$\{SCREENING_RESULTS_URL:-\}/);
+  assert.match(sh, /if \[ "\$HAVE_AI" = 1 \]; then echo "SCREENING_RESULTS_URL=http:\/\/agents:8788\/studio\/screening"; else echo "SCREENING_RESULTS_URL="; fi/);
+});
+
+test("devnet-topup: every 6 hours and by hand, main only, devnet environment, waits for the chain workflows, only the deployer key, shredded", () => {
+  const wf = read(".github/workflows/devnet-topup.yml");
+  assert.match(wf, /schedule:\n    - cron: "\d+ \*\/6 \* \* \*"\n  workflow_dispatch:/);
+  assert.match(wf, /if: github\.ref == 'refs\/heads\/main'/);
+  assert.match(wf, /environment: devnet/);
+  assert.match(wf, /scripts\/ci\/wait-devnet-chain\.sh devnet-topup\.yml/);
+  assert.match(wf, /-pass env:PASS -in devnet\/keys\.enc \| tar -x -C "\$RUNNER_TEMP\/dk" --wildcards '\*deployer\.json'/);
+  assert.match(wf, /node src\/devnet\/top-up\.ts "\$dk" \.\.\/\.\.\/devnet\/bootstrap\.json 3/);
+  assert.match(wf, /if: always\(\)\n        run: \|\n          d="\$RUNNER_TEMP\/dk"; \[ -d "\$d" \] && find "\$d" -type f -exec shred -u \{\} \+/);
+  assert.ok(wf.indexOf("npm ci") < wf.indexOf("devnet/keys.enc | tar"), "dependencies are installed before the key is decrypted");
+  assert.ok(!/ssh|ship\.sh|deploy-programs|contents: write/.test(wf), "it deploys nothing and writes nothing");
+  // indexer-deploy tops up with the same targets file and records the faucet's address for it
+  const dep = read(".github/workflows/indexer-deploy.yml");
+  assert.match(dep, /node src\/devnet\/top-up\.ts "\$dk" \.\.\/\.\.\/devnet\/bootstrap\.json 3/);
+  assert.match(dep, /keeper_target="\$\{KEEPER_TARGET_SOL:-10\}"/);
+  assert.match(dep, /\{faucet: \$faucet\}/);
+  // the two top-ups never send from the deployer at once: one job-level group, next to each workflow's own (unchanged) group
+  const job = /\n    concurrency:\n      group: (\S+)\n      cancel-in-progress: false\n/;
+  assert.equal(job.exec(wf)?.[1], "devnet-deployer-sol", "devnet-topup's job is in the shared group");
+  assert.equal(job.exec(dep)?.[1], "devnet-deployer-sol", "indexer-deploy's job (it holds the top-up step) is in the shared group");
+  assert.match(wf, /\nconcurrency:\n  group: devnet-topup\n  cancel-in-progress: false\n/);
+  assert.match(dep, /\nconcurrency:\n  group: indexer-deploy\n  cancel-in-progress: false\n/);
+});
+
+test("indexer-deploy: FEEDER_ENABLED (default false) and HOUSE_IDLE_PAUSE_MS (default 300000) reach the box, checked there", () => {
+  const dep = read(".github/workflows/indexer-deploy.yml");
+  assert.match(dep, /FEEDER_ENABLED: \$\{\{ \(inputs\.feeder_enabled && 'true'\) \|\| vars\.FEEDER_ENABLED \|\| 'false' \}\}/);
+  assert.match(dep, /HOUSE_IDLE_PAUSE_MS: \$\{\{ vars\.HOUSE_IDLE_PAUSE_MS \|\| '300000' \}\}/);
+  assert.match(read("deploy/indexer/ship.sh"), /for v in [^;]*\bFEEDER_ENABLED HOUSE_IDLE_PAUSE_MS; do/);
+  const sh = read("deploy/indexer/remote-setup.sh");
+  assert.match(sh, /FEEDER_ENABLED=\$\{FEEDER_ENABLED:-false\}/);
+  assert.match(sh, /HOUSE_IDLE_PAUSE_MS=\$\{HOUSE_IDLE_PAUSE_MS:-300000\}/);
+  assert.match(sh, /echo "FEEDER_ENABLED=\$FEEDER_ENABLED"/);
+  assert.match(sh, /echo "HOUSE_IDLE_PAUSE_MS=\$HOUSE_IDLE_PAUSE_MS"/);
+  assert.ok(!/echo "FEEDER_ENABLED=false"/.test(sh), "no longer fixed to false");
+  // the snippet itself refuses anything else
+  const start = sh.indexOf("FEEDER_ENABLED=${FEEDER_ENABLED:-false}");
+  const end = sh.indexOf("umask 077", start);
+  const snippet = "set -euo pipefail\n" + sh.slice(start, end);
+  const run = (env) => { try { execFileSync("bash", ["-c", snippet], { env: { PATH: process.env.PATH, ...env }, stdio: "pipe" }); return true; } catch { return false; } };
+  assert.equal(run({}), true);
+  assert.equal(run({ FEEDER_ENABLED: "true", HOUSE_IDLE_PAUSE_MS: "0" }), true);
+  for (const bad of [{ FEEDER_ENABLED: "yes" }, { FEEDER_ENABLED: "true\nX=1" }, { HOUSE_IDLE_PAUSE_MS: "5m" }, { HOUSE_IDLE_PAUSE_MS: "-1" }, { HOUSE_IDLE_PAUSE_MS: "1$(id)" }]) assert.equal(run(bad), false, JSON.stringify(bad));
+  // the verdict key the feeder signs with is staged for the agents and topped up
+  assert.match(read("deploy/indexer/stage-keys.mjs"), /put\("agents\/verdict\.json"/);
+  assert.match(read("services/indexer/src/devnet/top-up.ts"), /\{ label: "verdict", key: "verdictKey", sol: 0\.5 \}/);
+});
+
+test("devnet-bootstrap: seed_markets input (default off) adds --seed-markets; the seeded market's labels reach the indexer", () => {
+  const wf = read(".github/workflows/devnet-bootstrap.yml");
+  assert.match(wf, /workflow_dispatch:\n    inputs:\n      seed_markets:\n        description: [^\n]+\n        type: boolean\n        default: false/);
+  assert.match(wf, /SEED_MARKETS: \$\{\{ inputs\.seed_markets && 'true' \|\| 'false' \}\}/);
+  assert.match(wf, /if \[ "\$SEED_MARKETS" = true \]; then node src\/devnet\/bootstrap-devnet\.ts --seed-markets; else node src\/devnet\/bootstrap-devnet\.ts; fi/);
+  const src = read("services/indexer/src/devnet/bootstrap-devnet.ts");
+  assert.match(src, /seedMarkets: args\.includes\("--seed-markets"\), seedResolvers: args\.includes\("--seed-resolvers"\)/);
+  assert.match(src, /ks\.get\(name\)/, "resolver keys go to the ops key dir");
+  assert.match(read("scripts/chain/ops-keys.sh"), /\*\.json\) echo ops;;/, "resolver-play-*.json lands in ops-keys.enc");
+  assert.match(read("deploy/indexer/seed-meta.mjs"), /items\.push\(\{ kind: "market", id: m\.link, data: \{ slug: m\.slug, question: m\.question \} \}\)/);
+});
+
+test("MediaMTX: pinned image, bounded memory, config mounted, publish auth asked of the proof worker, ports opened on the box only", () => {
+  const svc = (text, name) => { const i = text.indexOf(`\n  ${name}:`); const rest = text.slice(i + 1); const k = rest.slice(1).search(/\n  [a-z][\w-]*:/m); return k < 0 ? rest : rest.slice(0, k + 2); };
+  const m = svc(compose, "mediamtx");
+  // the -ffmpeg variant (Alpine + FFmpeg) of an exact version: a phone's Opus audio is re-encoded to AAC inside the container
+  assert.match(m, /image: bluenviron\/mediamtx:\d+\.\d+\.\d+-ffmpeg\n/, "pinned to an exact version, FFmpeg variant");
+  assert.match(m, /mem_limit: 768m/);
+  assert.match(m, /cpus: 1\.0/);
+  // an init as PID 1 reaps the transcode scripts' children; threads and processes are bounded
+  assert.match(m, /\n    init: true\n/);
+  assert.match(m, /\n    pids_limit: \d+\n/);
+  assert.match(m, /- \.\/mediamtx\.yml:\/mediamtx\.yml:ro/);
+  assert.match(m, /- \.\/mediamtx-aac\.sh:\/onair\/mediamtx-aac\.sh:ro/);
+  assert.match(m, /ONAIR_TRANSCODER_PASS: \$\{MEDIAMTX_TRANSCODER_PASS:-\}/);
+  // MediaMTX reads MTX_* as config overrides: the transcoder's password must not be one
+  assert.doesNotMatch(m, /^\s+MTX_[A-Z_]*PASS\w*:/m);
+  assert.match(m, /"\$\{MEDIAMTX_RTMP_BIND:-127\.0\.0\.1\}:\$\{MEDIAMTX_RTMP_PORT:-1963\}:1935"/);
+  assert.match(m, /8189:8189\/udp/);
+  assert.match(m, /8189:8189\/tcp/);
+  assert.match(m, /MTX_WEBRTCADDITIONALHOSTS: \$\{MEDIAMTX_PUBLIC_HOST:-127\.0\.0\.1\}/);
+  const cfg = read("deploy/mediamtx.yml");
+  assert.match(cfg, /^authMethod: http$/m);
+  assert.match(cfg, /^authHTTPAddress: http:\/\/proof-worker:8791\/mediamtx\/auth$/m);
+  assert.match(cfg, /^hlsVariant: fmp4$/m);
+  assert.match(cfg, /^hlsSegmentDuration: 2s$/m);
+  assert.match(cfg, /^webrtcLocalTCPAddress: :8189$/m);
+  assert.match(cfg, /^rtmpAddress: :1935$/m);
+  assert.match(cfg, /^rtspAddress: :8554$/m);
+  assert.ok(!/all_others/.test(cfg.replace(/#.*$/gm, "")), "only base58 paths exist");
+  // two paths per stream: the viewers' <address> (OBS, the transcoder) and the phone's src/<address>, whose runOnReady is the AAC transcode
+  const paths = cfg.slice(cfg.indexOf("\npaths:\n")).replace(/^\s*#.*\n/gm, "");
+  assert.equal(paths, [
+    "\npaths:",
+    '  "~^[1-9A-HJ-NP-Za-km-z]{32,44}$":',
+    "    source: publisher",
+    '  "~^src/([1-9A-HJ-NP-Za-km-z]{32,44})$":',
+    "    source: publisher",
+    "    runOnReady: sh /onair/mediamtx-aac.sh",
+    "    runOnReadyRestart: yes",
+    "",
+  ].join("\n"));
+  assert.doesNotMatch(cfg.replace(/#.*$/gm, ""), /runOnReady: [^\n]*(PASS|transcoder:)/, "no password in the config");
+  // the transcode script: video copied, audio to AAC, published to G1 over loopback RTSP as transcoder, its password blanked in the log
+  const aac = read("deploy/mediamtx-aac.sh");
+  assert.match(aac, /-c:v copy -c:a aac -b:a 96k/);
+  // a stalled RTSP read ends FFmpeg after 10 s
+  assert.match(aac, /-rtsp_transport tcp -timeout 10000000 -i "rtsp:\/\/127\.0\.0\.1:\$port\/\$src"/);
+  assert.match(aac, /"rtsp:\/\/transcoder:\$pass@127\.0\.0\.1:\$port\/\$addr"/);
+  assert.match(aac, /-loglevel warning/);
+  // POSIX sh only: the log filter is sed (the password is letters and digits), it keeps a last line without a newline, the traps come first
+  assert.match(aac, /while IFS= read -r line \|\| \[ -n "\$line" \]; do printf '%s\\n' "\$line" \| sed "s\/\$pass\/\*\*\*\/g" >&2; done/);
+  assert.doesNotMatch(aac, /\$\{\w+\/\//, "no bash-only ${var//...} substitution");
+  assert.match(aac, /case "\$pass" in \*\[!0-9A-Za-z\]\*/, "the password is checked to be letters and digits before it becomes a sed pattern");
+  assert.match(aac, /trap 'rm -rf "\$dir"' EXIT/);
+  assert.ok(aac.indexOf("trap 'stop=1;") > 0 && aac.indexOf("trap 'stop=1;") < aac.indexOf("\nffmpeg "), "the signal trap is set before ffmpeg starts");
+  assert.match(aac, /\[ "\$src" != "src\/\$addr" \]/);
+  assert.doesNotMatch(aac, /echo[^\n]*\$pass/, "the password is never echoed");
+  // reads are public and never asked (HLS plays through a proof worker restart); the control API is asked (the worker allows only itself)
+  const excl = /^authHTTPExclude:\n((?:  - .*\n)+)/m.exec(cfg)?.[1] ?? "";
+  assert.match(excl, /^  - action: read$/m);
+  assert.doesNotMatch(excl, /action: api/, "the control API must go through the auth hook");
+  assert.match(cfg, /^pathDefaults:\n(?:  .*\n)*  maxReaders: [1-9]\d*$/m, "public reads are capped per path");
+  // one place sets the announced WebRTC host: the base compose file
+  assert.doesNotMatch(read("deploy/indexer/compose.box.yml"), /MTX_WEBRTCADDITIONALHOSTS/);
+  const pw = svc(compose, "proof-worker");
+  for (const v of ["PROOF_MEDIAMTX_RTSP", "PROOF_MEDIAMTX_API", "PROOF_MEDIAMTX_API_PASS", "PROOF_PUBLIC_RTMP", "PROOF_PUBLIC_WHIP", "PROOF_PUBLIC_HLS"]) assert.ok(pw.includes(`${v}: \${${v}:-}`), `${v} reaches the proof worker`);
+  // one .env value is the transcoder's password on both sides
+  assert.ok(pw.includes("PROOF_MEDIAMTX_TRANSCODER_PASS: ${MEDIAMTX_TRANSCODER_PASS:-}"), "the transcoder password reaches the proof worker");
+  // the cap on live phones (one AAC FFmpeg each), sized to the mediamtx mem_limit
+  assert.ok(pw.includes("PROOF_MAX_LIVE_WHIP: ${PROOF_MAX_LIVE_WHIP:-10}"));
+  assert.match(envExample, /^PROOF_MAX_LIVE_WHIP=10$/m);
+  assert.match(envExample, /^MEDIAMTX_TRANSCODER_PASS=$/m);
+  const sh = read("deploy/indexer/remote-setup.sh");
+  assert.match(sh, /ufw allow 8189\/udp/);
+  assert.match(sh, /ufw allow 8189\/tcp/);
+  assert.match(sh, /ufw allow 1955:1962\/tcp/);
+  assert.match(sh, /echo "PROOF_MEDIAMTX_RTSP=rtsp:\/\/mediamtx:8554"/);
+  assert.match(sh, /echo "MEDIAMTX_RTMP_PORT=1955"/);
+  // the proof worker's own Studio range moves off 1955 so MediaMTX can publish it
+  assert.match(sh, /echo "PROOF_STUDIO_RTMP_BIND=127\.0\.0\.1"/);
+  assert.match(sh, /echo "PROOF_STUDIO_RTMP_HOST_PORTS=21955-21962"/);
+  // the API password is generated once into the box's secrets (which become .env) and never echoed on its own
+  assert.match(sh, /grep -q '\^PROOF_MEDIAMTX_API_PASS=' "\$SECRETS" \|\| echo "PROOF_MEDIAMTX_API_PASS=\$\(openssl rand -hex 32\)" >> "\$SECRETS"/);
+  assert.equal((sh.match(/PROOF_MEDIAMTX_API_PASS/g) ?? []).length, 3, "only the generation line (and its comment) names it");
+  // so is the transcoder's password
+  assert.match(sh, /grep -q '\^MEDIAMTX_TRANSCODER_PASS=' "\$SECRETS" \|\| echo "MEDIAMTX_TRANSCODER_PASS=\$\(openssl rand -hex 32\)" >> "\$SECRETS"/);
+  assert.equal((sh.match(/MEDIAMTX_TRANSCODER_PASS/g) ?? []).length, 3, "only the generation line (and its comment) names it");
+  // an old box's proof worker holds 1955: it is stopped before MediaMTX is recreated on that port
+  const up = sh.indexOf("dc up -d --force-recreate --no-deps mediamtx");
+  const stop = sh.lastIndexOf("dc stop proof-worker", up);
+  assert.ok(up > 0 && stop > 0 && !/\n\s*dc (up|run|start)\b/.test(sh.slice(stop, up)), "dc stop proof-worker runs right before MediaMTX is brought up");
+  assert.ok(sh.indexOf("dc up -d --build --force-recreate --no-deps proof-worker") > up, "the worker comes back after MediaMTX");
+  // no IPv4 address, no deploy: OBS and WebRTC would otherwise get an unusable address
+  const ip = sh.indexOf("IP=$(curl -4");
+  assert.ok(ip > 0 && sh.indexOf("[[ $IP =~ ^([0-9]{1,3}\\.){3}[0-9]{1,3}$ ]] || {", ip) > ip, "the detected address is checked to be IPv4");
+  const box = read("deploy/indexer/compose.box.yml");
+  assert.match(box, /proof-worker:\n(?:    #.*\n)*    depends_on:\n      mediamtx:/);
+});
+
+test("indexer-deploy: before any SSH, the deployed domain's coin metadata base must equal VITE_COIN_URI_BASE in .env.devnet (the snippet itself is run)", () => {
+  const wf = read(".github/workflows/indexer-deploy.yml");
+  const name = "- name: Check the coin metadata base against the deployed domain";
+  const at = wf.indexOf(name);
+  assert.ok(at > 0, "the check exists");
+  for (const ssh of ["ssh-keyscan -T", "ssh $SSH_OPTS", "deploy/indexer/ship.sh \"$HOST\""]) assert.ok(at < wf.indexOf(ssh), `the check runs before ${ssh}`);
+  // the same default domain as the ship step
+  assert.ok(wf.includes('export ONAIR_DOMAIN="${ONAIR_DOMAIN:-${HOST//./-}.sslip.io}"'));
+  const start = wf.indexOf("          set -euo pipefail\n", at);
+  const end = wf.indexOf("\n      - name:", start);
+  const snippet = wf.slice(start, end).split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+  const run = (env, cwd = ROOT) => {
+    try { return { ok: true, out: String(execFileSync("bash", ["-c", snippet], { cwd, env: { PATH: process.env.PATH, ...env }, stdio: "pipe" })) }; }
+    catch (e) { return { ok: false, out: String(e.stdout ?? "") + String(e.stderr ?? "") }; }
+  };
+  const base = /^VITE_COIN_URI_BASE=https:\/\/([^\s/]+)\/api\/v1\/coin-meta$/m.exec(read(".env.devnet"));
+  assert.ok(base, "VITE_COIN_URI_BASE is https://<box>/api/v1/coin-meta");
+  const domain = base[1];
+  // the committed .env.devnet and the default box agree (the sslip.io name of the host input's default)
+  const def = /host:\n        description: [^\n]*\n        default: (\S+)/.exec(wf)?.[1];
+  assert.equal(`${def.replaceAll(".", "-")}.sslip.io`, domain, "the default host input deploys the box .env.devnet names");
+  assert.equal(run({ HOST: def }).ok, true);
+  assert.equal(run({ HOST: "1.2.3.4", ONAIR_DOMAIN: domain }).ok, true, "an explicit INDEXER_DOMAIN wins over the host");
+  const other = run({ HOST: "1.2.3.4" });
+  assert.equal(other.ok, false, "another host with no domain: refused");
+  assert.match(other.out, /::error::VITE_COIN_URI_BASE in \.env\.devnet is 'https:\/\/[^']+', but this run deploys the box as 1-2-3-4\.sslip\.io/);
+  assert.equal(run({ HOST: def, ONAIR_DOMAIN: "onair.example.com" }).ok, false, "a domain .env.devnet does not name: refused");
+  const empty = mkdtempSync(join(tmpdir(), "envdevnet-"));
+  writeFileSync(join(empty, ".env.devnet"), "VITE_DATA=solana\n");
+  assert.match(run({ HOST: def }, empty).out, /is 'unset'/);
 });

@@ -166,4 +166,24 @@ describe.skipIf(!E2E)("e2e: devnet bootstrap on a local validator", () => {
     expect(again.accounts.created).toEqual([]);
   });
 
+  it("--seed-markets (off by default) fills the Oracle and Tempo vaults, opens the house market and perp and stakes three Play resolvers; a re-run creates nothing", { timeout: 600_000 }, async () => {
+    const keys = join(dir, "keys");
+    const r = await bootstrapDevnet(client, { admin: TEST_ADMIN, keysDir: keys, rpcUrl: val.rpcUrl, allowLocalTest: true, seedMarkets: true });
+    expect(r.seeded!.skipped).toEqual([]);
+    expect(r.seeded!.vaultDepositDone).toEqual({ oracle: r.vaults.oracle, tempo: r.vaults.tempo });
+    for (const [vid, cap] of [["oracle", 2_000n], ["tempo", 1_500n]] as const) {
+      const v = await client.account<{ free: bigint; reserved: bigint; outstanding: bigint; deployed: bigint }>("quorum_vaults", r.vaults[vid]!, "Vault");
+      expect(BigInt(v!.free) + BigInt(v!.reserved) + BigInt(v!.outstanding) + BigInt(v!.deployed)).toBeGreaterThanOrEqual(cap * 1_000_000n);
+    }
+    const link = await client.account<{ stream: string; is_house: boolean }>("onair_markets", r.seeded!.market!.link, "MarketLink");
+    expect(link!.stream).toBe(r.houseStreams.botball);
+    expect(await client.fetchRaw(r.seeded!.perp!.address)).not.toBeNull();
+    const reg = await client.account<{ entries: { wallet: string }[] }>("onair_proof", await client.pdas.proof.registry(), "ResolverRegistry");
+    expect(reg!.entries.map((e) => e.wallet).sort()).toEqual(Object.values(r.seeded!.resolvers!).sort());
+    for (const f of readdirSync(keys).filter((n) => n.startsWith("resolver-play-"))) expect(statSync(join(keys, f)).mode & 0o777).toBe(0o600);
+    const again = await bootstrapDevnet(client, { admin: TEST_ADMIN, keysDir: keys, rpcUrl: val.rpcUrl, allowLocalTest: true, seedMarkets: true });
+    expect(again.accounts.created).toEqual([]);
+    expect(again.seeded!.market!.link).toBe(r.seeded!.market!.link);
+  });
+
 });

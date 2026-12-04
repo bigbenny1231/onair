@@ -1,8 +1,11 @@
 # Sets up (first run) or updates (every later run) the devnet box: Caddy with TLS, Postgres and the indexer, following the
 # seven devnet programs, plus the house runner, relay, keeper and settler with the service keys from devnet/ops-keys.enc, and (only
 # when the devnet environment secret ONAIR_SITE_ANTHROPIC_KEY is set) the AI gateway and agents for Studio coin screening.
-# Each run also tops up the keeper (KEEPER_TARGET_SOL, default 5 SOL), settler (1 SOL) and the Play fee faucet (6 SOL) from the deployer, never below a
-# 3 SOL reserve; the deployer key is decrypted on the runner only and shredded at the end.
+# Each run also tops up, in this order, the keeper (KEEPER_TARGET_SOL, default 10 SOL), settler (1 SOL), screening key (0.5), verdict key (0.5) and the
+# Play fee faucet (6 SOL) from the deployer, each as far as the deployer's balance above a 3 SOL reserve allows (partial, services/indexer/src/devnet/top-up.ts;
+# devnet-topup repeats it every 6 hours); the deployer key is decrypted on the runner only and shredded at the end.
+# Optional settings (repository variables of the same name; empty = the default): FEEDER_ENABLED (the agents' feeder: AI verdicts from the verdict key and
+# vault snapshots; default false, also switched on for one run by the feeder_enabled input) and HOUSE_IDLE_PAUSE_MS (default 300000).
 # ONAIR_SITE_ANTHROPIC_KEY is the site's own key: an environment secret of "devnet" only, read by this workflow alone and sent only
 # to the box's AI gateway. No other workflow (CI, reviews) may reference it. deploy/indexer/ship.sh runs deploy/indexer/remote-setup.sh on the box over SSH with the key from
 # indexer-ssh-key; indexer-rehearsal runs the same two scripts on a GitHub runner on every pull request that touches them.
@@ -20,6 +23,10 @@ on:
         description: Box address (IPv4)
         default: 5.161.243.156
         required: true
+      feeder_enabled:
+        description: Switch the agents' feeder on (AI verdicts from the verdict key); off unless this or the FEEDER_ENABLED variable says true
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -28,6 +35,11 @@ concurrency:
 jobs:
   deploy:
     if: github.ref == 'refs/heads/main'
+    # Shared with devnet-topup's job: this job's top-up and the 6-hourly one never send from the deployer at once. Each workflow's own group above
+    # admits one run at a time, so this group never holds two pending jobs and never replaces a queued one.
+    concurrency:
+      group: devnet-deployer-sol
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     environment: devnet
@@ -40,6 +52,9 @@ jobs:
       SOLANA_WS_URL: ${{ vars.DEVNET_WS_URL }}
       # Optional: a private devnet RPC (e.g. Helius) for the house runner only, an environment secret of "devnet".
       HOUSE_RPC_URL: ${{ secrets.DEVNET_HOUSE_RPC_URL }}
+      # Passed through deploy/indexer/ship.sh to remote-setup.sh, which checks them (true/false; a whole number of milliseconds).
+      FEEDER_ENABLED: ${{ (inputs.feeder_enabled && 'true') || vars.FEEDER_ENABLED || 'false' }}
+      HOUSE_IDLE_PAUSE_MS: ${{ vars.HOUSE_IDLE_PAUSE_MS || '300000' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,6 +68,20 @@ jobs:
           [ "${#PASS}" -ge 12 ] || { echo "::error::DEVNET_KEY_PASSPHRASE secret is missing"; exit 1; }
           [ -s devnet/indexer-ssh.enc ] && [ -s devnet/indexer-ssh.pub ] || { echo "::error::run indexer-ssh-key first"; exit 1; }
           jq -e 'del(.deployer) | length == 7' devnet/pubkeys.json >/dev/null || { echo "::error::devnet/pubkeys.json does not list the 7 programs"; exit 1; }
+      # The web build hard-codes the coin metadata base (VITE_COIN_URI_BASE in .env.devnet) that every Studio coin registers with, while the box derives
+      # the metadata's own base and the screener's skip prefix (remote-setup.sh: SCREENING_SKIP_URI_PREFIX) from the domain this run deploys. Both must
+      # name the same address, so it is checked here, before anything reaches the box.
+      - name: Check the coin metadata base against the deployed domain
+        run: |
+          set -euo pipefail
+          domain="${ONAIR_DOMAIN:-${HOST//./-}.sslip.io}"
+          want="https://$domain/api/v1/coin-meta"
+          got=$(sed -n 's/^VITE_COIN_URI_BASE=//p' .env.devnet | tail -1 | tr -d '\r')
+          if [ "$got" != "$want" ]; then
+            echo "::error::VITE_COIN_URI_BASE in .env.devnet is '${got:-unset}', but this run deploys the box as $domain, whose coin metadata base is $want. Coins would register with one address while the box tells the coin screener to skip the other. Make .env.devnet (VITE_COIN_URI_BASE and the other VITE_ addresses) and the INDEXER_DOMAIN variable or the host input name the same box, then run again. Nothing was deployed."
+            exit 1
+          fi
+          echo "coin metadata base: $want (matches .env.devnet)"
       - name: Decrypt the deploy key and pin the host key
         env:
           PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
@@ -106,15 +135,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.18.0
-      - name: Top up the service wallets from the deployer (devnet SOL, up to fixed targets)
+      - name: Top up the service wallets from the deployer (devnet SOL, partial, highest priority first)
         env:
           PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
-          # The keeper pays every crank, close and claim of a busy room: top it up to this many SOL (repository variable KEEPER_TARGET_SOL, default 5, at most 10).
+          # The keeper pays every house window, crank, close and claim of a busy room: top it up to this many SOL (repository variable KEEPER_TARGET_SOL, default 10, at most 10).
           KEEPER_TARGET_SOL: ${{ vars.KEEPER_TARGET_SOL }}
         run: |
           set -euo pipefail
           umask 077
-          keeper_target="${KEEPER_TARGET_SOL:-5}"
+          keeper_target="${KEEPER_TARGET_SOL:-10}"
           if ! printf '%s' "$keeper_target" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || ! awk -v t="$keeper_target" 'BEGIN{exit !(t > 0 && t <= 10)}'; then
             echo "::error::KEEPER_TARGET_SOL must be a number above 0 and at most 10 (got '$keeper_target'); nothing was sent"; exit 1
           fi
@@ -125,12 +154,12 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/keys.enc | tar -x -C "$RUNNER_TEMP/dk" --wildcards '*deployer.json'
           dk=$(find "$RUNNER_TEMP/dk" -name deployer.json | head -1)
           (cd services/indexer && npm ci --ignore-scripts --no-audit --no-fund >/dev/null)
-          targets=$(jq -nc --arg k "$(jq -r .keeper devnet/bootstrap.json)" --arg s "$(jq -r .settler devnet/bootstrap.json)" --arg f "$faucet" --argjson kt "$keeper_target" \
-            '{keeper: [$k, $kt], settler: [$s, 1], faucet: [$f, 6]}')
+          echo "FAUCET_ADDRESS=$faucet" >> "$GITHUB_ENV"
           topup_log="$RUNNER_TEMP/topup.log"
+          # Targets from devnet/bootstrap.json in priority order: keeper, settler, screening, verdict, faucet (top-up.ts DEFAULT_TARGETS).
           (cd services/indexer && EXPECT_DEPLOYER="$(jq -r .deployer ../../devnet/pubkeys.json)" SOLANA_RPC_URL="${SOLANA_RPC_URL:-https://api.devnet.solana.com}" \
-            node src/devnet/top-up.ts "$dk" "$targets" 3) 2>&1 | tee "$topup_log" || echo "::warning::the top-up did not finish; the services run, but check their balances below"
-          if grep -q 'skipped' "$topup_log"; then
+            KEEPER_TARGET_SOL="$keeper_target" FAUCET_ADDRESS="$faucet" node src/devnet/top-up.ts "$dk" ../../devnet/bootstrap.json 3) 2>&1 | tee "$topup_log" || echo "::warning::the top-up did not finish; the services run, but check their balances below"
+          if grep -Eq '::warning::.*(partial|skipped)' "$topup_log"; then
             echo "::error::THE DEPLOYER COULD NOT COVER THE TOP-UP (keeper target ${keeper_target} SOL): a wallet is below its target. Fund the deployer (https://faucet.solana.com) and run this workflow again before a demo."
             echo "### Deployer short on devnet SOL: a service wallet was not topped up to its target (keeper ${keeper_target} SOL). See the top-up step." >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -187,7 +216,7 @@ jobs:
           set -euo pipefail
           RPC=${SOLANA_RPC_URL:-https://api.devnet.solana.com}
           faucet=$(grep -o 'FAUCET_ADDRESS=[1-9A-HJ-NP-Za-km-z]*' "$RUNNER_TEMP/setup.log" | tail -1 | cut -d= -f2 || true)
-          for role in keeper settler house houseFeed screening faucet; do
+          for role in keeper settler house houseFeed screening verdictKey faucet; do
             if [ "$role" = faucet ]; then a="$faucet"; else a=$(jq -r --arg r "$role" '.[$r]' devnet/bootstrap.json); fi
             [ -n "$a" ] && [ "$a" != null ] || { echo "$role: no address"; continue; }
             lam=$(curl -fsS --max-time 15 -H 'content-type: application/json' -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getBalance\",\"params\":[\"$a\"]}" "$RPC" | jq -r '.result.value // empty') || lam=""
@@ -203,7 +232,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${NEW_HOST_KEY:-0}" = 1 ]; then { grep -v "^$HOST " devnet/indexer-host-keys 2>/dev/null || true; cat "$RUNNER_TEMP/known_hosts"; } > devnet/indexer-host-keys.new && mv devnet/indexer-host-keys.new devnet/indexer-host-keys; fi
-          jq -n --arg url "$INDEXER_URL" --arg host "$HOST" --arg commit "$GITHUB_SHA" '{url: $url, host: $host, commit: $commit}' > devnet/indexer.json
+          # The faucet's public address too: devnet-topup reads it from here to top the faucet up between deploys.
+          jq -n --arg url "$INDEXER_URL" --arg host "$HOST" --arg commit "$GITHUB_SHA" --arg faucet "${FAUCET_ADDRESS:-}" '{url: $url, host: $host, commit: $commit} + (if $faucet == "" then {} else {faucet: $faucet} end)' > devnet/indexer.json
           git config user.name "onair-devnet-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add devnet/indexer.json devnet/indexer-host-keys 2>/dev/null || git add devnet/indexer.json

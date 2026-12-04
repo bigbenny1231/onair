@@ -1,4 +1,4 @@
-import { createPublicKey, randomBytes, verify } from "node:crypto";
+import { createPublicKey, randomBytes, timingSafeEqual, verify } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { getAddressEncoder, getProgramDerivedAddress, address, type Address } from "@solana/kit";
@@ -147,35 +147,181 @@ export function verifyStudioRequest<P>(body: unknown, action: string, nowS: numb
 
 /** Where the creator's encoder sends video for one session. */
 export interface IngestSession {
+  /** the session's secret: it authenticates the publisher and names the session in later Studio requests */
   streamKey: string;
   ingestUrl: string;
   whipUrl?: string;
+  /** what the browser sends as its WHIP bearer token (default: streamKey) */
+  whipToken?: string;
+  /** where viewers watch the stream (HLS playlist), when the ingest serves one */
+  hlsUrl?: string;
+  /** the two OBS fields (Settings > Stream > Custom), when they differ from ingestUrl + streamKey */
+  obs?: { server: string; streamKey: string };
   source: SourceSpec;
+  /** what restore() needs besides the key and path to rebuild this session after a restart (absent: the session cannot be restored) */
+  persist?: Record<string, unknown>;
   close(): Promise<void>;
+  /** Disconnects the publisher of this session's path, if the ingest can (MediaMTX). Throws when it could not be done. */
+  kick?(): Promise<void>;
 }
 export interface StudioIngress {
-  kind: "livekit" | "rtmp";
-  open(streamId: string, opts?: { allowScreenShare?: boolean }): Promise<IngestSession>;
+  kind: "livekit" | "rtmp" | "mediamtx";
+  /** `path`: the stream's public on-chain address (MediaMTX names its path after it) */
+  open(streamId: string, opts?: { allowScreenShare?: boolean; path?: string }): Promise<IngestSession>;
+  /** Rebuilds a session saved before a restart (same key, same URLs); undefined when it cannot be. */
+  restore?(saved: { streamId: string; streamKey: string; path: string; persist: Record<string, unknown> }): IngestSession | undefined;
+  /** True when this ingest can take a phone's WHIP publish (known before a session starts). */
+  whip?: boolean;
+  /** Disconnects whoever publishes to `path` (a path whose session is gone); absent when the ingest cannot. */
+  kickPath?(path: string): Promise<void>;
+  /** The paths that have a publisher now; absent when the ingest cannot tell. */
+  publishingPaths?(): Promise<string[]>;
+  /** The paths that have a publisher now, with the publisher's kind (MediaMTX's source type: rtmpConn, webRTCSession, rtspSession, ...). */
+  publishers?(): Promise<{ path: string; type: string }[]>;
 }
 
 /** The worker's own RTMP ingest (an authenticating gate, then ffmpeg on stdin): one per session, on a port from a small pool. */
 export function rtmpIngress(o: { listenUrl: string; publicUrl: string; portBase: number; ports: number }): StudioIngress {
   const used = new Set<number>();
+  const session = (streamId: string, port: number, key: string): IngestSession => {
+    used.add(port);
+    const fill = (t: string) => t.replaceAll("{port}", String(port)).replaceAll("{streamKey}", key).replaceAll("{streamId}", streamId);
+    return {
+      streamKey: key,
+      ingestUrl: fill(o.publicUrl),
+      source: { kind: "url", url: fill(o.listenUrl), listen: true },
+      persist: { port },
+      close: async () => { used.delete(port); },
+    };
+  };
   return {
     kind: "rtmp",
     async open(streamId) {
       let port: number | undefined;
       for (let p = o.portBase; p < o.portBase + o.ports; p++) if (!used.has(p)) { port = p; break; }
       if (port === undefined) throw new InputError("every Studio ingest port is busy; try again in a minute");
-      used.add(port);
-      const key = randomKey();
-      const fill = (t: string) => t.replaceAll("{port}", String(port)).replaceAll("{streamKey}", key).replaceAll("{streamId}", streamId);
-      return {
-        streamKey: key,
-        ingestUrl: fill(o.publicUrl),
-        source: { kind: "url", url: fill(o.listenUrl), listen: true },
-        close: async () => { used.delete(port!); },
-      };
+      return session(streamId, port, randomKey());
+    },
+    restore(saved) {
+      const port = Number(saved.persist.port);
+      if (!Number.isInteger(port) || port < o.portBase || port >= o.portBase + o.ports || used.has(port)) return undefined;
+      return session(saved.streamId, port, saved.streamKey);
+    },
+  };
+}
+
+/** The MediaMTX API calls the Studio makes (kick a publisher whose session ended, find publishers with no session); real HTTP client or a fake in tests. */
+export interface MediaMtxApi {
+  /** Kicks the path's publisher. Resolves when there was none; throws when MediaMTX could not be asked or refused. */
+  kickPublisher(path: string): Promise<void>;
+  /** The paths that have a publisher now (ready or with a source). */
+  listPublishing?(): Promise<string[]>;
+  /** The same, with each publisher's source type (rtmpConn, webRTCSession, rtspSession, ...; "" when MediaMTX gives none). */
+  listSources?(): Promise<{ path: string; type: string }[]>;
+}
+/** The user name the proof worker presents to MediaMTX's control API (its password is PROOF_MEDIAMTX_API_PASS). */
+export const MEDIAMTX_API_USER = "worker";
+/**
+ * MediaMTX's control API (v3) over plain HTTP on the internal network. The API is behind MediaMTX's HTTP auth (the proof worker answers it,
+ * see StudioSessions.authorizeMedia): every call carries Basic worker:<PROOF_MEDIAMTX_API_PASS>.
+ */
+export function mediamtxApi(base: string, pass?: string, fetchImpl: typeof fetch = fetch): MediaMtxApi {
+  const headers: Record<string, string> = pass ? { authorization: `Basic ${Buffer.from(`${MEDIAMTX_API_USER}:${pass}`).toString("base64")}` } : {};
+  const listSources = async () => {
+    const r = await fetchImpl(`${base}/v3/paths/list?itemsPerPage=1000`, { headers, signal: AbortSignal.timeout(3000) });
+    if (!r.ok) throw new Error(`MediaMTX API paths/list answered ${r.status}`);
+    const j = (await r.json()) as { items?: { name?: string; ready?: boolean; source?: { type?: string } | null }[] };
+    return (j.items ?? []).filter((i) => typeof i.name === "string" && (i.ready || i.source)).map((i) => ({ path: i.name!, type: String(i.source?.type ?? "") }));
+  };
+  return {
+    async kickPublisher(path) {
+      const signal = AbortSignal.timeout(3000);
+      const r = await fetchImpl(`${base}/v3/paths/get/${encodeURIComponent(path)}`, { headers, signal });
+      if (r.status === 404) return; // no such path: nobody is publishing
+      if (!r.ok) throw new Error(`MediaMTX API paths/get answered ${r.status}`);
+      const p = (await r.json()) as { source?: { type?: string; id?: string } | null };
+      const kind = { rtmpConn: "rtmpconns", webRTCSession: "webrtcsessions", rtspSession: "rtspsessions", srtConn: "srtconns" }[p.source?.type ?? ""];
+      if (!kind || !p.source?.id) return;
+      const k = await fetchImpl(`${base}/v3/${kind}/kick/${encodeURIComponent(p.source.id)}`, { method: "POST", headers, signal });
+      if (!k.ok && k.status !== 404) throw new Error(`MediaMTX API ${kind}/kick answered ${k.status}`);
+    },
+    async listPublishing() {
+      return (await listSources()).map((p) => p.path);
+    },
+    listSources,
+  };
+}
+
+/** What a creator is told when MediaMTX refuses a publish for one of these reasons (the auth hook's answer reaches a WHIP client). */
+export const MEDIA_REFUSALS = {
+  obs_live: "Your OBS stream is live; stop it to go live from the phone",
+  phone_live: "Your phone is live; stop it to stream from OBS",
+  phone_cap: "Too many phones are live on this server right now; try again in a few minutes, or stream from OBS",
+} as const;
+
+/** The user name a MediaMTX publisher presents; the password is the session's stream key. */
+export const MEDIAMTX_USER = "publisher";
+/** The user name of MediaMTX's own FFmpeg (deploy/mediamtx-aac.sh), which republishes a phone's video with AAC audio; its password is PROOF_MEDIAMTX_TRANSCODER_PASS. */
+export const MEDIAMTX_TRANSCODER_USER = "transcoder";
+/** A phone publishes over WHIP to this hidden path in front of the stream address (src/<address>); viewers and the worker read <address>. */
+export const MEDIAMTX_SRC_PREFIX = "src/";
+/**
+ * The stream a MediaMTX path belongs to: <address> (OBS, or the transcoder) and src/<address> (the phone) are one session's two paths.
+ * undefined for any other name.
+ */
+export function mediaPathStream(path: string): { stream: string; src: boolean } | undefined {
+  const src = path.startsWith(MEDIAMTX_SRC_PREFIX);
+  const stream = src ? path.slice(MEDIAMTX_SRC_PREFIX.length) : path;
+  return B58_RE.test(stream) ? { stream, src } : undefined;
+}
+
+/**
+ * MediaMTX ingest: OBS publishes over RTMP to the path named after the stream's on-chain address; the phone publishes over WHIP to the hidden
+ * path src/<address>, whose H.264 + Opus MediaMTX's own FFmpeg republishes to <address> with the video copied and the audio in AAC (deploy/
+ * mediamtx-aac.sh), so viewers on any iPhone can play it. The creator's password is the session's secret key (MediaMTX asks POST /mediamtx/auth,
+ * see StudioSessions.authorizeMedia). Viewers read <address>'s HLS; the worker reads <address> back over RTSP (inside the compose network) with
+ * the URL source's restart loop, so its frames are what viewers see.
+ * OBS: Server = rtmp://<host>:<port>/<stream address>?user=publisher&pass=<key>, Stream key empty (MediaMTX's documented OBS form).
+ */
+export function mediamtxIngress(o: { rtspBase: string; publicRtmp: string; publicWhip?: string; publicHls?: string; api?: MediaMtxApi }): StudioIngress {
+  const session = (path: string, key: string): IngestSession => {
+    if (!B58_RE.test(path)) throw new InputError("the stream address is not base58");
+    const server = `${o.publicRtmp}/${path}?user=${MEDIAMTX_USER}&pass=${key}`;
+    return {
+      streamKey: key,
+      ingestUrl: server,
+      obs: { server, streamKey: "" },
+      ...(o.publicWhip ? { whipUrl: `${o.publicWhip}/${MEDIAMTX_SRC_PREFIX}${path}/whip`, whipToken: `${MEDIAMTX_USER}:${key}` } : {}),
+      ...(o.publicHls ? { hlsUrl: `${o.publicHls}/${path}/index.m3u8` } : {}),
+      // the path may have no publisher yet (OBS not started): retried every few seconds rather than backing off to a minute
+      source: { kind: "url", url: `${o.rtspBase}/${path}`, retryMaxMs: 5000 },
+      persist: {},
+      close: async () => undefined,
+      // the publisher was let in while the session lived: once it ends, it is kicked (it cannot come back: its key no longer matches a session).
+      // StudioSessions.end() decides whether to (not when the path already belongs to a newer session) and logs a failure.
+      ...(o.api ? { kick: () => kickStream(path) } : {}),
+    };
+  };
+  // A stream address names both of the session's paths: the phone's src/<address> first (its FFmpeg stops with it), then <address> (OBS or the
+  // transcoder, which cannot come back: the auth hook refuses it once the session is gone). A src/ path is kicked alone.
+  const kickStream = async (path: string) => {
+    if (path.startsWith(MEDIAMTX_SRC_PREFIX)) return o.api!.kickPublisher(path);
+    let err: unknown;
+    for (const p of [MEDIAMTX_SRC_PREFIX + path, path]) await o.api!.kickPublisher(p).catch((e) => { err ??= e; });
+    if (err) throw err;
+  };
+  return {
+    kind: "mediamtx",
+    whip: !!o.publicWhip,
+    ...(o.api ? { kickPath: kickStream } : {}),
+    ...(o.api?.listPublishing ? { publishingPaths: () => o.api!.listPublishing!() } : {}),
+    ...(o.api?.listSources ? { publishers: () => o.api!.listSources!() } : {}),
+    async open(_streamId, opts) {
+      if (!opts?.path) throw new InputError("a MediaMTX session needs the stream address");
+      return session(opts.path, randomKey());
+    },
+    restore(saved) {
+      try { return session(saved.path, saved.streamKey); } catch { return undefined; }
     },
   };
 }
@@ -204,6 +350,18 @@ export function livekitIngress(api: LiveKitIngressApi, input: "rtmp" | "whip" = 
   };
 }
 
+/** A loopback address as MediaMTX reports a client's IP (127.0.0.0/8, ::1, or IPv4-mapped 127.x). */
+function isLoopback(ip: unknown): boolean {
+  if (typeof ip !== "string") return false;
+  const v4 = ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+  return v4 === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v4);
+}
+function safeEqual(a: string, b: string): boolean {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
 function randomKey(): string {
   return randomBytes(18).toString("base64url").replace(/[-_]/g, "x");
 }
@@ -214,7 +372,19 @@ export async function creatorPda(authority: string, coreProgram: Address): Promi
 }
 
 /** `tier`: "bonded" = the creator's REAL on-chain bond is at least the configured minimum (the payer covers its frame proofs); "credit" = no such bond, the creator prepays. */
-interface Session { authority: string; stream: string; streamId: string; ingest: IngestSession; startedAt: number; calls: number; tier: "credit" | "bonded"; /** the creator's real bond in lamports (L4); undefined without a chain reader */ bond?: number }
+interface Session {
+  authority: string; stream: string; streamId: string; creator: string; ingest: IngestSession; startedAt: number;
+  /** the last publish refused because the creator's other encoder held the stream: which one held it, and when (shown by the app for 30 s) */
+  blocked?: { by: "obs" | "phone"; at: number };
+  /** when the idle clocks start: the start, or the restart that restored the session (the worker's frame counters start again at 0) */
+  activeSince: number;
+  calls: number; tier: "credit" | "bonded"; /** the creator's real bond in lamports (L4); undefined without a chain reader */ bond?: number;
+}
+/** One saved session (studio-sessions.json). The file holds stream keys: written 0600 in the worker's data dir. */
+interface SavedSession { authority: string; stream: string; streamId: string; creator: string; streamKey: string; startedAt: number; calls: number; tier: "credit" | "bonded"; bond?: number; persist: Record<string, unknown> }
+
+/** What MediaMTX posts to authHTTPAddress (docs: "HTTP-based authentication"); every field may be missing or empty. */
+export interface MediaAuthRequest { user?: string; password?: string; token?: string; ip?: string; action?: string; path?: string; protocol?: string; id?: string | null; query?: string }
 
 /** The worker calls this layer needs (ProofWorker satisfies it). */
 export interface StudioWorker {
@@ -270,12 +440,33 @@ export interface StudioOptions {
   payerAddress?: string;
   /** what one call costs the payer, published so the app can prepay exactly that */
   callFeeLamports?: number;
+  /** live sessions are saved here (JSON, 0600) and reloaded by restore() after a restart (default: memory only) */
+  sessionFile?: string;
+  /** PROOF_MEDIAMTX_API_PASS: MediaMTX's control API is allowed (action "api") only for user "worker" with this password; absent: the API is refused */
+  mediaApiPass?: string;
+  /**
+   * PROOF_MAX_LIVE_WHIP: phones (WHIP publishes) live at once on this MediaMTX, each with its own AAC FFmpeg (~45 MB, a few % of a core);
+   * a phone beyond it is refused (default 10, sized to the mediamtx container's mem_limit). 0 = no cap.
+   */
+  maxLiveWhip?: number;
+  /** PROOF_MEDIAMTX_TRANSCODER_PASS: an RTSP publish to a live session's <address> is allowed only from loopback, as user "transcoder" with this password (MediaMTX's own FFmpeg); absent: refused */
+  transcoderPass?: string;
+  /** warnings (a failed save, a failed kick) */
+  log?: (level: "info" | "warn" | "error", msg: string, fields?: Record<string, unknown>) => void;
 }
 
 export class StudioSessions {
   private readonly byKey = new Map<string, Session>();
   private readonly byAuthority = new Map<string, Session>();
+  /** live sessions by stream address (MediaMTX's path name) */
+  private readonly byStream = new Map<string, Session>();
   private readonly starts = new Map<string, number[]>();
+  /**
+   * Who publishes what on MediaMTX, for the auth hook (which must answer at once: MediaMTX asks it from inside its path manager, so the hook can
+   * never call MediaMTX's API back). `polled` is MediaMTX's own list (refreshPublishers, every 2 s while a session lives); `pending` holds the
+   * publishes this hook allowed in the last 15 s, which MediaMTX may not list yet (a phone's ICE takes a moment).
+   */
+  private readonly publishing = { polled: new Map<string, string>(), pending: new Map<string, number>() };
   /** open_call registrations in flight (one debit per call id, however many requests race). */
   private readonly opening = new Map<string, Promise<unknown>>();
   readonly guard: ReplayGuard;
@@ -296,7 +487,7 @@ export class StudioSessions {
     return { ...this.config(), feedKeys: [...derived, ...this.o.feedKeys] };
   }
   config() {
-    return { feedKeys: this.o.feedKeys, ingest: this.o.ingress.kind, ...(this.o.payerAddress ? { payer: this.o.payerAddress, callFeeLamports: this.o.callFeeLamports ?? 0, minBondLamports: this.o.minBondLamports ?? 0 } : {}) };
+    return { feedKeys: this.o.feedKeys, ingest: this.o.ingress.kind, ...(this.o.ingress.whip ? { whip: true } : {}), ...(this.o.payerAddress ? { payer: this.o.payerAddress, callFeeLamports: this.o.callFeeLamports ?? 0, minBondLamports: this.o.minBondLamports ?? 0 } : {}) };
   }
 
   /**
@@ -320,20 +511,72 @@ export class StudioSessions {
   }
 
   /** Closes sessions that are idle or too old (called on every start and on a timer). Returns how many. */
-  async sweep(): Promise<number> {
+  async sweep(opts: { orphans?: boolean } = {}): Promise<number> {
     const now = this.nowMs();
     let n = 0;
     for (const s of [...this.byKey.values()]) {
       const info = this.o.worker.streamInfo(s.streamId);
       const last = info?.lastFrameAt ?? 0;
-      const noFrames = !info?.frames && !last && now - s.startedAt > this.limits.noFrameIdleMs;
-      const idle = noFrames || now - Math.max(s.startedAt, last) > this.limits.idleMs;
+      const noFrames = !info?.frames && !last && now - s.activeSince > this.limits.noFrameIdleMs;
+      const idle = noFrames || now - Math.max(s.activeSince, last) > this.limits.idleMs;
       if (idle || now - s.startedAt > this.limits.maxSessionMs) {
         await this.end(s).catch(() => undefined);
         n++;
       }
     }
+    if (opts.orphans !== false) await this.kickOrphans();
     return n;
+  }
+
+  /**
+   * Publishers with no live session (left over from a session that ended while its kick failed, or one not restored after a restart):
+   * every path that has a publisher but no entry in byStream is kicked. Best effort; failures are logged. Returns how many were kicked.
+   */
+  async kickOrphans(): Promise<number> {
+    const { publishingPaths, kickPath } = this.o.ingress;
+    if (!publishingPaths || !kickPath) return 0;
+    let paths: string[];
+    try { paths = await publishingPaths(); } catch (e) { this.warn("could not list MediaMTX publishers", e); return 0; }
+    let n = 0;
+    for (const p of paths) {
+      // src/<address> (a phone) belongs to the session of <address>
+      if (this.byStream.has(mediaPathStream(p)?.stream ?? p)) continue;
+      try { await kickPath(p); n++; this.o.log?.("info", "kicked a publisher with no live session", { path: p }); } catch (e) { this.warn("could not kick a publisher with no live session", e, { path: p }); }
+    }
+    return n;
+  }
+
+  /** Reads MediaMTX's publishers for the auth hook's OBS/phone check and phone cap (see `publishing`). Best effort: a failed read keeps the last list. */
+  async refreshPublishers(): Promise<void> {
+    const list = this.o.ingress.publishers;
+    if (!list) return;
+    if (!this.byStream.size) { this.publishing.polled.clear(); return; }
+    try {
+      const rows = await list();
+      this.publishing.polled = new Map(rows.map((r) => [r.path, r.type]));
+    } catch (e) { this.warn("could not list MediaMTX publishers", e); }
+  }
+
+  private pendingLive(path: string) {
+    const t = this.publishing.pending.get(path);
+    if (t === undefined) return false;
+    if (t > this.nowMs()) return true;
+    this.publishing.pending.delete(path);
+    return false;
+  }
+  /** A phone publishes (or was just let in to publish) src/<stream>. */
+  private phoneLive(stream: string) { const p = MEDIAMTX_SRC_PREFIX + stream; return this.publishing.polled.has(p) || this.pendingLive(p); }
+  /** OBS publishes (or was just let in to publish) <stream> over RTMP. The transcoder's RTSP publish of <stream> is the phone, not OBS. */
+  private obsLive(stream: string) { return this.publishing.polled.get(stream) === "rtmpConn" || this.pendingLive(stream); }
+  private livePhones() {
+    const n = new Set<string>();
+    for (const p of this.publishing.polled.keys()) if (p.startsWith(MEDIAMTX_SRC_PREFIX)) n.add(p);
+    for (const p of [...this.publishing.pending.keys()]) if (p.startsWith(MEDIAMTX_SRC_PREFIX) && this.pendingLive(p)) n.add(p);
+    return n.size;
+  }
+
+  private warn(msg: string, e: unknown, fields: Record<string, unknown> = {}) {
+    this.o.log?.("warn", msg, { ...fields, error: e instanceof Error ? e.message : String(e) });
   }
 
   private async isDerivedFeedKey(authority: string, feedKey: string): Promise<boolean> {
@@ -342,7 +585,8 @@ export class StudioSessions {
   }
 
   async start(body: unknown) {
-    await this.sweep();
+    // the orphan check (MediaMTX API calls) is left to the timer: a start must not wait on it
+    await this.sweep({ orphans: false });
     const r = this.verify<{ stream?: unknown; mode?: unknown; allowScreenShare?: unknown }>(body, "start_stream");
     const stream = r.payload.stream;
     if (typeof stream !== "string" || !B58_RE.test(stream)) throw new InputError("payload.stream must be the onair_calls stream address");
@@ -374,7 +618,7 @@ export class StudioSessions {
     const prev = this.byAuthority.get(r.authority);
     if (prev) await this.end(prev);
     const streamId = `studio-${randomBytes(6).toString("hex")}`;
-    const ingest = await this.o.ingress.open(streamId, { allowScreenShare: r.payload.allowScreenShare === true });
+    const ingest = await this.o.ingress.open(streamId, { allowScreenShare: r.payload.allowScreenShare === true, path: stream });
     try {
       this.o.worker.startStream({ streamId, creator, source: ingest.source });
     } catch (e) {
@@ -383,17 +627,147 @@ export class StudioSessions {
     }
     hist.push(now);
     this.starts.set(r.authority, hist);
-    const s: Session = { authority: r.authority, stream, streamId, ingest, startedAt: now, calls: 0, tier, ...(bond !== undefined ? { bond } : {}) };
-    this.byKey.set(ingest.streamKey, s);
-    this.byAuthority.set(r.authority, s);
-    return { streamKey: ingest.streamKey, ingestUrl: ingest.ingestUrl, whipUrl: ingest.whipUrl, kind: this.o.ingress.kind, streamId };
+    // a stream has one live session: another wallet's (the stream's operator) earlier session on it ends here
+    const other = this.byStream.get(stream);
+    if (other) await this.end(other).catch(() => undefined);
+    const s: Session = { authority: r.authority, stream, streamId, creator, ingest, startedAt: now, activeSince: now, calls: 0, tier, ...(bond !== undefined ? { bond } : {}) };
+    this.add(s);
+    this.save();
+    return {
+      streamKey: ingest.streamKey, ingestUrl: ingest.ingestUrl, whipUrl: ingest.whipUrl, kind: this.o.ingress.kind, streamId,
+      ...(ingest.whipToken ? { whipToken: ingest.whipToken } : {}), ...(ingest.hlsUrl ? { hlsUrl: ingest.hlsUrl } : {}), ...(ingest.obs ? { obs: ingest.obs } : {}),
+    };
+  }
+
+  private add(s: Session) {
+    this.byKey.set(s.ingest.streamKey, s);
+    this.byAuthority.set(s.authority, s);
+    this.byStream.set(s.stream, s);
+  }
+
+  /** Writes the live sessions that can be restored (atomic: temp file, fsync, rename). A failed write is logged by the caller's absence of a file, never fatal. */
+  private save() {
+    const file = this.o.sessionFile;
+    if (!file) return;
+    const rows: SavedSession[] = [...this.byKey.values()].filter((s) => s.ingest.persist).map((s) => ({
+      authority: s.authority, stream: s.stream, streamId: s.streamId, creator: s.creator, streamKey: s.ingest.streamKey, startedAt: s.startedAt,
+      calls: s.calls, tier: s.tier, ...(s.bond !== undefined ? { bond: s.bond } : {}), persist: s.ingest.persist!,
+    }));
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ v: 1, sessions: rows }), { mode: 0o600 });
+      const fd = openSync(tmp, "r");
+      try { fsyncSync(fd); } finally { closeSync(fd); }
+      renameSync(tmp, file);
+    } catch (e) { this.warn("studio sessions not saved (they still live in memory; a restart would lose them)", e, { file }); }
+  }
+
+  /**
+   * After a restart: reloads the saved sessions that are still within their maximum age, rebuilds each one's ingest with the same key and URLs
+   * (the creator's OBS and phone keep working) and restarts its frame source under the same stream id, so open calls keep getting frames.
+   * Returns how many were restored.
+   */
+  async restore(): Promise<number> {
+    const file = this.o.sessionFile;
+    if (!file || !existsSync(file)) return 0;
+    let rows: SavedSession[] = [];
+    try { rows = (JSON.parse(readFileSync(file, "utf8")) as { sessions?: SavedSession[] }).sessions ?? []; } catch (e) { rows = []; this.warn("studio sessions file unreadable; publishers without a session are kicked", e, { file }); }
+    const now = this.nowMs();
+    let n = 0;
+    // paths of rows that are not restored: their publishers (still streaming into MediaMTX) have no session any more
+    const skipped: string[] = [];
+    for (const row of rows) {
+      if (!row || typeof row.streamKey !== "string" || typeof row.stream !== "string" || typeof row.streamId !== "string" || typeof row.authority !== "string") continue;
+      if (now - Number(row.startedAt) > this.limits.maxSessionMs || this.byKey.has(row.streamKey) || this.byStream.has(row.stream) || this.byAuthority.has(row.authority)) { skipped.push(row.stream); continue; }
+      const ingest = this.o.ingress.restore?.({ streamId: row.streamId, streamKey: row.streamKey, path: row.stream, persist: row.persist ?? {} });
+      if (!ingest) { skipped.push(row.stream); continue; }
+      try {
+        this.o.worker.startStream({ streamId: row.streamId, creator: row.creator, source: ingest.source });
+      } catch {
+        await ingest.close().catch(() => undefined);
+        skipped.push(row.stream);
+        continue;
+      }
+      this.add({ authority: row.authority, stream: row.stream, streamId: row.streamId, creator: row.creator, ingest, startedAt: Number(row.startedAt), activeSince: now, calls: Number(row.calls) || 0, tier: row.tier === "credit" ? "credit" : "bonded", ...(typeof row.bond === "number" ? { bond: row.bond } : {}) });
+      n++;
+    }
+    this.save();
+    const kick = this.o.ingress.kickPath;
+    if (kick) {
+      for (const p of new Set(skipped)) {
+        if (this.byStream.has(p)) continue; // another restored session owns that path now
+        await kick(p).catch((e) => this.warn("could not kick the publisher of a session that was not restored", e, { path: p }));
+      }
+    }
+    return n;
+  }
+
+  /**
+   * MediaMTX's authHTTPAddress (POST /mediamtx/auth). Publishing is allowed only to a live session's paths: OBS over RTMP to <address> and the
+   * phone over WHIP (WebRTC) to src/<address>, each with that session's key (as the password, a "publisher:<key>" or bare bearer token, or a pass=
+   * query parameter); and MediaMTX's own FFmpeg over RTSP to <address>, from loopback, as user "transcoder" with PROOF_MEDIAMTX_TRANSCODER_PASS.
+   * Reading is public over HLS and WebRTC (viewers) and RTSP (the worker and the transcoder, internal only); RTMP/SRT reads, playback and every
+   * other action are refused.
+   */
+  authorizeMedia(req: MediaAuthRequest): boolean {
+    return this.authorizeMediaDetail(req).ok;
+  }
+
+  /**
+   * authorizeMedia with the reason of a refusal that the creator can act on (MediaMTX passes the hook's answer on to a WHIP client):
+   *   obs_live    a phone's WHIP publish while OBS holds the stream (the two would take <address> from each other in turn)
+   *   phone_live  an OBS publish while the phone holds it
+   *   phone_cap   a phone beyond PROOF_MAX_LIVE_WHIP
+   */
+  authorizeMediaDetail(req: MediaAuthRequest): { ok: boolean; reason?: keyof typeof MEDIA_REFUSALS } {
+    const ok = this.checkMedia(req);
+    if (ok !== true) return ok === false ? { ok: false } : { ok: false, reason: ok };
+    // a creator's publish that is let in counts as live at once (MediaMTX lists it only once it is up)
+    const p = req.action === "publish" && req.protocol !== "rtsp" ? String(req.path ?? "") : "";
+    if (p) this.publishing.pending.set(p, this.nowMs() + 15_000);
+    return { ok: true };
+  }
+
+  private checkMedia(req: MediaAuthRequest): boolean | keyof typeof MEDIA_REFUSALS {
+    const action = String(req.action ?? "");
+    const protocol = String(req.protocol ?? "");
+    // MediaMTX's control API (internal network only): the proof worker itself, with its own password, and nobody else on the network
+    if (action === "api") return !!this.o.mediaApiPass && req.user === MEDIAMTX_API_USER && typeof req.password === "string" && safeEqual(req.password, this.o.mediaApiPass);
+    // reads are excluded from the hook in deploy/mediamtx.yml (HLS keeps playing while the worker restarts); this answers when they are not
+    if (action === "read") return protocol === "hls" || protocol === "webrtc" || protocol === "rtsp";
+    if (action !== "publish") return false;
+    const p = mediaPathStream(String(req.path ?? ""));
+    const s = p ? this.byStream.get(p.stream) : undefined;
+    if (!p || !s) return false;
+    // the transcoder: RTSP to <address> only, from MediaMTX's own loopback (other containers reach 8554 from their network address), with its password
+    if (protocol === "rtsp") {
+      return !p.src && !!this.o.transcoderPass && isLoopback(req.ip) && req.user === MEDIAMTX_TRANSCODER_USER && typeof req.password === "string" && safeEqual(req.password, this.o.transcoderPass);
+    }
+    // the creator: OBS over RTMP to <address>, the phone over WHIP to src/<address> (a WHIP publish to <address> would skip the AAC transcode)
+    const creatorPath = (protocol === "rtmp" && !p.src) || (protocol === "webrtc" && p.src);
+    if (!creatorPath) return false;
+    const want = s.ingest.streamKey;
+    const q = new URLSearchParams(String(req.query ?? ""));
+    const token = String(req.token ?? "");
+    const given = [req.password, token, token.includes(":") ? token.slice(token.indexOf(":") + 1) : undefined, q.get("pass") ?? undefined]
+      .filter((v): v is string => typeof v === "string" && v.length > 0);
+    if (!given.some((g) => safeEqual(g, want))) return false;
+    // One encoder at a time (overridePublisher would let OBS and the phone's transcoder take <address> from each other every few seconds).
+    // The same encoder reconnecting is let in (it takes its own path back).
+    if (protocol === "rtmp" && this.phoneLive(p.stream)) { s.blocked = { by: "phone", at: this.nowMs() }; return "phone_live"; }
+    if (protocol === "webrtc" && this.obsLive(p.stream)) { s.blocked = { by: "obs", at: this.nowMs() }; return "obs_live"; }
+    const cap = this.o.maxLiveWhip ?? 10;
+    if (protocol === "webrtc" && cap > 0 && !this.phoneLive(p.stream) && this.livePhones() >= cap) return "phone_cap";
+    return true;
   }
 
   info(key: string) {
     const s = this.byKey.get(key);
     if (!s) return undefined;
     const i = this.o.worker.streamInfo(s.streamId);
-    return { streamId: s.streamId, stream: s.stream, running: i?.running ?? false, frames: i?.frames ?? 0, lastFrameAt: i?.lastFrameAt ?? null, error: i?.error ?? null };
+    const blocked = s.blocked && this.nowMs() - s.blocked.at < 30_000 ? { blockedBy: s.blocked.by } : {};
+    return { streamId: s.streamId, stream: s.stream, running: i?.running ?? false, frames: i?.frames ?? 0, lastFrameAt: i?.lastFrameAt ?? null, error: i?.error ?? null, ...blocked };
   }
 
   private session(authority: string, key: unknown) {
@@ -405,8 +779,14 @@ export class StudioSessions {
   private async end(s: Session) {
     this.byKey.delete(s.ingest.streamKey);
     if (this.byAuthority.get(s.authority) === s) this.byAuthority.delete(s.authority);
+    if (this.byStream.get(s.stream) === s) this.byStream.delete(s.stream);
+    this.save();
     await this.o.worker.stopStream(s.streamId);
     await s.ingest.close();
+    // kick the publisher, unless the path already belongs to a newer session (started while this one was being ended): that publisher is not ours
+    if (s.ingest.kick && !this.byStream.has(s.stream)) {
+      await s.ingest.kick().catch((e) => this.warn("could not kick the publisher of an ended session (the idle sweep retries)", e, { path: s.stream }));
+    }
   }
 
   async stop(body: unknown) {
@@ -441,6 +821,7 @@ export class StudioSessions {
     try {
       if (!this.o.chain) {
         s.calls++;
+        this.save();
         return this.o.worker.openCall(spec());
       }
       const key = `${s.streamId}:${callId}`;
@@ -457,11 +838,19 @@ export class StudioSessions {
     if (!c) throw new InputError("that call does not exist on chain");
     if (c.stream !== s.stream) throw new InputError("that call belongs to another stream");
     if (c.outcome !== 0) throw new InputError("that call is already settled");
-    if (count) s.calls++;
+    if (count) { s.calls++; this.save(); }
     return this.o.worker.openCall({ callId, streamId: s.streamId, openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000, verified: true });
   }
 
-  async shutdown() {
-    for (const s of [...this.byKey.values()]) await this.end(s).catch(() => undefined);
+  /**
+   * Process exit: stops the worker's readers but keeps the saved sessions (and the publishers) so the next start restores them. Ending them is
+   * what stop() and the idle sweep do.
+   */
+  async shutdown(opts: { endSessions?: boolean } = {}) {
+    if (opts.endSessions || !this.o.sessionFile) {
+      for (const s of [...this.byKey.values()]) await this.end(s).catch(() => undefined);
+      return;
+    }
+    for (const s of [...this.byKey.values()]) await this.o.worker.stopStream(s.streamId).catch(() => undefined);
   }
 }

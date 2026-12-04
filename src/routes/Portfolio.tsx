@@ -54,7 +54,7 @@ export default function Portfolio() {
             <Chip tone={mode === "play" ? "play" : "real"}>{mode === "play" ? "Play mode · free points" : realModeLine}</Chip>
             <div className="mt-4 text-[46px] font-semibold leading-none tracking-[-0.05em] md:text-[72px]"><Ticker value={w.balance[mode]} format={(n) => money(n, mode)} flash /></div>
             <p className="mt-3 text-[14px] text-fg-3">{onChain
-              ? (mode === "play" ? `Points have no cash value. Daily refill +1,000 pts${w.rank ? ` · 30-day rank #${fmt(w.rank)}` : ""}` : `Wallet ${w.address || "not connected"}${w.eligible ? " · eligibility pass active" : ""}`)
+              ? (mode === "play" ? `Points have no cash value. Daily refill +1,000 pts${w.rank ? ` · 30-day rank #${fmt(w.rank)}` : ""}` : `Wallet ${w.address || "not connected"}${w.testWallet ? " · devnet test wallet, saved in this browser" : ""}${w.eligible ? " · eligibility pass active" : ""}`)
               : (mode === "play" ? "Points have no cash value. Daily refill +1,000 pts · Season 4 rank #1,204" : `Wallet ${w.address} (sample) · eligibility pass active`)}</p>
             {/* The header balance already counts the app wallet, so an empty balance means no points in either. */}
             {onChain && mode === "play" && w.freePoints !== false && (!w.address || w.balance.play <= 0) && <div className="mt-4"><FreePoints /></div>}
@@ -98,6 +98,29 @@ export default function Portfolio() {
  * Solana mode: the exits and the safety knob that live next to the balance. Withdraw sends the app wallet back to the owner's own wallet
  * (and ends the session key), Claim takes settled wins and overturned-verdict dispute payouts into the app wallet, and Slippage bounds every swap and perp open.
  */
+/** The devnet test wallet (a key kept in this browser): says so, and can forget it after a second tap. */
+function TestWallet() {
+  const toast = useUI((s) => s.toast);
+  const [sure, setSure] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (!sure) return; const t = setTimeout(() => setSure(false), 5000); return () => clearTimeout(t); }, [sure]);
+  const forget = async () => {
+    if (!sure) { setSure(true); return; }
+    setBusy(true);
+    try { await api.wallet.forgetTestWallet?.(); toast({ title: "Test wallet forgotten", body: "Its key is gone from this browser. The next connect makes a new one.", tone: "neutral" }); }
+    catch (e) { toast({ title: "Couldn't forget the wallet", body: (e as Error).message, tone: "no" }); }
+    finally { setBusy(false); setSure(false); }
+  };
+  return (
+    <div className="flex w-full flex-wrap items-center gap-2 rounded-[12px] bg-white/[.03] px-3 py-2 text-[12.5px] text-fg-3 ring-1 ring-line-1">
+      <Icon name="info" size={14} className="shrink-0" /><span className="min-w-0 flex-1">Devnet test wallet, saved in this browser{forgetWarning(sure)}</span>
+      {api.wallet.forgetTestWallet && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void forget()}>{busy ? "Forgetting…" : sure ? "Tap again to forget" : "Forget this wallet"}</Button>}
+    </div>
+  );
+}
+/** The warning shown while a forget waits for its second tap. */
+const forgetWarning = (sure: boolean) => (sure ? ". Forgetting deletes its key here, and its test SOL and points with it." : "");
+
 function WalletActions() {
   const mode = useUI((s) => s.mode); const toast = useUI((s) => s.toast);
   const w = useWallet();
@@ -119,6 +142,7 @@ function WalletActions() {
       {mode === "real" && (w.wrappedSol ?? 0) > 0 && <div className="num text-[12.5px] text-fg-3">Wrapped SOL waiting <span className="font-semibold text-fg-2">{money(w.wrappedSol!, mode)}</span></div>}
       <Button variant="secondary" size="sm" disabled={busy !== "" || !api.wallet.withdraw} onClick={() => run("withdraw")}><Icon name="download" size={14} />{busy === "withdraw" ? "Withdrawing…" : "Withdraw to wallet"}</Button>
       {due > 0 && <Button variant="secondary" size="sm" disabled={busy !== ""} onClick={() => run("claim")}><Icon name="check" size={14} />{busy === "claim" ? "Claiming…" : `Claim ${due} ${due === 1 ? "payout" : "payouts"}`}</Button>}
+      {w.testWallet && <TestWallet />}
       <div className="ml-auto flex items-center gap-2 text-[12.5px] text-fg-3"><span>Slippage</span>
         <Segmented size="sm" value={String(slip)} onChange={(v) => setSlippageBps(+v)} options={SLIPPAGE_CHOICES.map((b) => ({ v: String(b), l: `${b / 100}%` }))} /></div>
     </div>
@@ -139,7 +163,7 @@ function PosRow({ p }: { p: Position }) {
 function ActivityRow({ p }: { p: Position }) {
   const s = streams.find((x) => x.id === p.streamId);
   const { open } = useUI();
-  const label = p.status === "won" ? `+${money((p.payout ?? 0) - p.size, p.mode)}` : p.status === "lost" ? `−${money(p.size, p.mode)}` : p.kind === "coin" ? `${fmt(p.size)} tokens` : money(p.size, p.mode);
+  const label = p.status === "won" ? ((p.payout ?? 0) - p.size > 0 ? `+${money((p.payout ?? 0) - p.size, p.mode)}` : "Stake back") : p.status === "lost" ? `−${money(p.size, p.mode)}` : p.kind === "coin" ? `${fmt(p.size)} tokens` : money(p.size, p.mode);
   return (
     <div className="flex items-center gap-3 px-5 py-4">
       {s ? <img src={s.poster} alt="" className="h-10 w-16 rounded-[8px] object-cover" /> : <span className="h-10 w-16 rounded-[8px] bg-white/[.05]" />}
@@ -156,10 +180,11 @@ function ActivityRow({ p }: { p: Position }) {
 function VaultsTab() {
   const { open, mode } = useUI();
   // On chain: TVL, NAV and quorum read from quorum_vaults through the indexer; mock: the samples.
-  const { items: list } = useApiList(`vaults:${mode}`, () => api.vaults.list(), vaults);
+  const { items: list, loading, error } = useApiList(`vaults:${mode}`, () => api.vaults.list(), vaults);
   return (
     <div className="mt-6">
       <div className="surface flex items-start gap-4 rounded-[22px] p-5"><IconTile name="agent" size={44} tone="#7d9dff" /><div><div className="text-[15px] font-semibold">Quorum agent vaults</div><p className="mt-1 max-w-[760px] text-[13.5px] leading-relaxed text-fg-3">Agents quote markets with the SOL you deposit. A quorum signs every move, and each one is logged {onChain ? "on chain" : "(demo log)"}.</p></div></div>
+      {!list.length && <div className="surface mt-4 grid place-items-center rounded-[22px] px-5 py-12 text-center text-[13.5px] text-fg-3">{loading ? "Loading…" : error ? "Couldn't load, retrying…" : "No vaults on chain in this mode yet."}</div>}
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         {list.map((v, i) => (
           <motion.button key={v.id} data-vault={v.id} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.06 }} onClick={() => open({ k: "vault", id: v.id })} className="press rounded-[22px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally">

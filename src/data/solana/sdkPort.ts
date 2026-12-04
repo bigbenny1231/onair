@@ -11,7 +11,7 @@ import type { SolanaConfig } from "./config";
 import type { CallView, ChainPort, FundStatus, CoinFundView, CoinVoteView, TxResult, WithdrawRequestView } from "./port";
 import { plainError, withBackoff } from "@/lib/rpcErrors";
 import { slippageBps } from "../settings";
-import type { WalletManager } from "./wallet";
+import { forgetPlayBurner, type WalletManager } from "./wallet";
 import { clearHint, ensureSalt, loadHint, loadSalt, loadSecret, saveHint, seedFromSignature, sessionMessage } from "./sessionStore";
 
 const DEFAULT = "11111111111111111111111111111111";
@@ -378,6 +378,12 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     },
     // A connected Play burner asks for its daily points again (the free refill button); connect() runs this only on the first connect.
     walletKind: () => wallet.kind,
+    async forgetBurner() {
+      if (wallet.kind !== "burner") return false;
+      await wallet.disconnect();
+      forgetPlayBurner(cfg.cluster);
+      return true;
+    },
     /** A Play burner that was started before a browser wallet registered: drop it and connect the wallet. false when there is nothing to swap. */
     async swapBurnerForWallet(prefer) {
       if (wallet.kind !== "burner" || !wallet.hasStandardWallet()) return false;
@@ -473,7 +479,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     async eligible(owner) { return !!(await read.profile(await pda.core.profile(A(owner))))?.eligible; },
     async perp(address) {
       const p = await read.perpMarket(A(address));
-      return p ? { address, mode: mOf(p.mode), lastMark: p.lastMark, lastMarkTs: Number(p.lastMarkTs), borrowBpsHour: p.borrowBpsHour, maxLeverage: p.maxLeverage, gainCapK: p.gainCapK, settled: p.settledAt > 0n } : undefined;
+      return p ? { address, mode: mOf(p.mode), lastMark: p.lastMark, lastMarkTs: Number(p.lastMarkTs), borrowBpsHour: p.borrowBpsHour, maxLeverage: p.maxLeverage, gainCapK: p.gainCapK, settled: p.settledAt > 0n, moment: p.kind === 1 } : undefined;
     },
     async perpPosition(address) {
       const p = await read.perpPosition(A(address));
@@ -490,10 +496,19 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const pool = coin && (await read.virtualPool(coin.pool));
       if (!coin || !pool) return undefined;
       const cfg = await read.poolConfig(coin.dbcConfig).catch(() => null);
+      // A failed config read is not "no curve": say so, so the last good figures stay on screen instead of being wiped by one RPC hiccup.
+      if (!cfg) return { quoteReserve: pool.poolState.quoteReserve, configUnread: true as const };
       // A migrated or full pool no longer swaps on its curve: its quote is not exact (undefined falls back to the estimate and the label drops).
       const done = pool.poolState.isMigrated !== 0 || (cfg ? pool.poolState.quoteReserve >= cfg.migrationQuoteThreshold : false);
       const dbc = cfg && !done ? dbcMath.dbcView(cfg, { sqrtPrice: pool.poolState.sqrtPrice }) : undefined;
-      return { quoteReserve: pool.poolState.quoteReserve, ...(dbc ? { dbc } : {}) };
+      // The pool's own curve and price whatever its fee mode: the price, the supply sold and the graduation point all come from it.
+      const points = cfg ? cfg.curve.filter((p) => p.sqrtPrice > 0n && p.liquidity > 0n).map((p) => ({ sqrtPrice: p.sqrtPrice, liquidity: p.liquidity })) : [];
+      const curve = cfg && points.length ? {
+        sqrtPrice: pool.poolState.sqrtPrice, sqrtStartPrice: cfg.sqrtStartPrice, points, migrationSqrtPrice: cfg.migrationSqrtPrice || undefined,
+        migrationQuoteThreshold: cfg.migrationQuoteThreshold, swapBaseAmount: cfg.swapBaseAmount, baseDecimals: cfg.tokenDecimal,
+        feeNumerator: cfg.poolFees.baseFee.cliffFeeNumerator, feeOnQuote: cfg.collectFeeMode === 0, done,
+      } : undefined;
+      return { quoteReserve: pool.poolState.quoteReserve, ...(dbc ? { dbc } : {}), ...(curve ? { curve } : {}) };
     },
     async verdict(subject) {
       const k = await proofKeys(subject); if (!k) return undefined;
@@ -510,7 +525,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       return c ? { bond: { play: c.bond[0] ?? 0n, real: c.bond[1] ?? 0n }, exposure: { play: c.exposure[0] ?? 0n, real: c.exposure[1] ?? 0n }, feedKey: c.feedKey } : undefined;
     },
     async feedKey(creatorAccount) { return (await read.creator(A(creatorAccount)))?.feedKey; },
-    async resolvers() { return (await list.resolvers()).map(({ data: r }) => ({ wallet: r.wallet, stake: r.stake, votesCorrect: r.votesCorrect, votesWrong: r.votesWrong, votesMissed: r.votesMissed })); },
+    async resolvers() { return (await list.resolvers()).map(({ data: r }) => ({ wallet: r.wallet, stake: r.stake, votesCorrect: r.votesCorrect, votesWrong: r.votesWrong, votesMissed: r.votesMissed, mode: r.mode === 1 ? ("real" as const) : ("play" as const) })); },
     async disputes() {
       const ds = await list.disputes();
       return Promise.all(ds.map(async ({ address, data: x }) => ({ address, verdict: x.verdict, subject: (await read.verdict(x.verdict))?.subject, disputer: x.disputer, bond: x.bond, mode: mOf(x.mode), status: x.status, openedAt: Number(x.openedAt), marketSubject: x.marketSubject === true })));

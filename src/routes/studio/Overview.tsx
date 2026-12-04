@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Icon } from "@/components/icons";
 import { Button, LiveBadge, Stat } from "@/components/ui";
 import { fmt, money, toUnit, useEarnings, useLiveCall, useOwn, useStudio } from "@/data";
+import { holdersLabel } from "@/components/coins/model";
 import { useUI } from "@/state/ui";
 import { BondSummary, SetupChecklist, bondView, useStreamMarkets } from "./shared";
 
@@ -17,10 +18,13 @@ export function Overview() {
   const coin = own.coin;
   const bond = bondView(st, mode);
   const stats = [
-    { label: "Creator earnings · 30d", value: money(toUnit(earnings.total, mode), mode), sub: "calls, markets and coin", tone: "yes" as const },
+    // On chain only the call fees have a source (the indexer's settled calls); none yet: no figure.
+    st.fees30dKnown
+      ? { label: "Creator earnings · 30d", value: st.fees30dKnown.calls && st.fees30d.calls > 0 ? money(toUnit(st.fees30d.calls, mode), mode) : "—", sub: st.fees30dKnown.calls && st.fees30d.calls > 0 ? "from settled calls" : "appear after your first settled call", tone: "yes" as const }
+      : { label: "Creator earnings · 30d", value: money(toUnit(earnings.total, mode), mode), sub: "calls, markets and coin", tone: "yes" as const },
     { label: "Bond", value: `${fmt(bond.u(st.bond), bond.d)} ${bond.unit}`, sub: `cap ${fmt(bond.u(st.exposureCap), bond.d)} ${bond.unit}`, tone: undefined },
     { label: "Exposure", value: `${Math.round(bond.ratio * 100)}%`, sub: `${fmt(bond.u(st.exposure), bond.d)} of ${fmt(bond.u(st.exposureCap), bond.d)} ${bond.unit}`, tone: undefined },
-    { label: coin ? `$${coin.sym} holders` : "Show Coin", value: coin ? fmt(coin.holders) : "Not launched", sub: coin ? "from the coin's pool" : "launch it to start earning", tone: undefined },
+    { label: coin ? `$${coin.sym} holders` : "Show Coin", value: coin ? holdersLabel(coin, fmt) : "Not launched", sub: coin ? "from the indexer" : "launch it to start earning", tone: undefined },
   ];
   const rows = [
     ...(call && st.live ? [{ key: "call", q: call.question, live: true, meta: `30-second call · ${money(toUnit(call.yesPool + call.noPool, mode), mode)} pooled` }] : []),

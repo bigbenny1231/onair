@@ -16,7 +16,7 @@ import { CALL_MS } from "@/data";
  * `steady`: the count is exactly `viewers` (a creator's own stream, so the bug matches the Studio's count). Otherwise the
  * sample build drifts the count, floored at 100, so a house channel looks alive; on chain the relay's number is shown.
  */
-export function OnAirBug({ viewers, segment, className, steady = false }: { viewers: number; segment?: string; className?: string; steady?: boolean }) {
+export function OnAirBug({ viewers, segment, className, steady = false, onAir = true }: { viewers: number; segment?: string; className?: string; steady?: boolean; /** false: the stream is off air (no house feed, no recent call), so the bug says so. */ onAir?: boolean }) {
   const [drifted, setV] = useState(viewers);
   useEffect(() => { setV(viewers); }, [viewers]);
   useEffect(() => {
@@ -28,10 +28,10 @@ export function OnAirBug({ viewers, segment, className, steady = false }: { view
   return (
     <motion.div initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.smooth, delay: 0.15 }} className={cn("flex items-center gap-1.5", className)}>
       <span className="flex h-7 items-center gap-2 rounded-[8px] bg-black/55 pl-2 pr-2.5 backdrop-blur-md ring-1 ring-white/10">
-        <Lamp size={9} /><span className="text-[11px] font-bold tracking-[.16em] text-white">ON AIR</span>
+        {onAir ? <><Lamp size={9} /><span className="text-[11px] font-bold tracking-[.16em] text-white">ON AIR</span></> : <><span aria-hidden className="h-[9px] w-[9px] rounded-full bg-white/35" /><span className="text-[11px] font-bold tracking-[.16em] text-white/70">OFF AIR</span></>}
       </span>
       <span className="num flex h-7 items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 text-[12px] font-semibold text-white/90 backdrop-blur-md ring-1 ring-white/10"><Icon name="eye" size={13} className="opacity-70" /><Ticker value={Math.round(v)} format={(n) => compact(n)} /></span>
-      {segment && <span className="hidden h-7 items-center rounded-[8px] bg-black/45 px-2.5 text-[12px] font-medium text-white/80 backdrop-blur-md ring-1 ring-white/10 sm:flex">{segment}</span>}
+      {segment && onAir && <span className="hidden h-7 items-center rounded-[8px] bg-black/45 px-2.5 text-[12px] font-medium text-white/80 backdrop-blur-md ring-1 ring-white/10 sm:flex">{segment}</span>}
     </motion.div>
   );
 }

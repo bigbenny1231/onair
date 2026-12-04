@@ -22,7 +22,8 @@ const isLoopback = (url: string) => { try { return ["127.0.0.1", "localhost", "[
 export function createSolanaApi(base: BaseServices = staticBase): Services {
   const cfg = solanaConfig();
   const wallet = new WalletManager(cfg);
-  wallet.persistBurner = () => useUI.getState().mode === "play";
+  // Devnet / localnet: the test wallet is kept in this browser in Play and Real alike (playBurner never stores one on mainnet).
+  wallet.persistBurner = () => cfg.cluster !== "mainnet";
   const port = sdkPort(cfg, wallet);
   const indexer = new Indexer(cfg.indexerUrl);
   const feed = cfg.relayUrl ? new HouseFeed(cfg.relayUrl) : undefined;

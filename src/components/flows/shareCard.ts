@@ -1,5 +1,6 @@
 /** Renders a 1080×1350 share card to a PNG blob using Canvas 2D (no server needed). */
 import { tokens } from "@/design/tokens";
+import { chainName, onChain } from "@/data";
 
 export async function renderShareCard(o: { poster: string; question: string; side: string; outcome: string; won: boolean; payout: string; stake: string; stream: string; callId: string; ride?: { rungs: number; index: number } }) {
   const W = 1080, H = 1350; const c = document.createElement("canvas"); c.width = W; c.height = H; const x = c.getContext("2d")!;
@@ -19,10 +20,10 @@ export async function renderShareCard(o: { poster: string; question: string; sid
   x.fillStyle = "#fff"; x.font = "650 58px 'Inter Tight Variable', sans-serif"; wrap(x, o.question, 64, 720, W - 128, 66);
   x.fillStyle = accent; x.font = "700 30px 'Geist Variable', sans-serif"; x.fillText(o.ride ? "RODE IT" : o.won ? `CALLED IT · ${o.side}` : `RESULT · ${o.outcome}`, 64, 960);
   x.fillStyle = "#fff"; x.font = "600 170px 'Geist Mono Variable', monospace"; x.fillText(o.payout, 58, 1130);
-  x.fillStyle = "rgba(255,255,255,.55)"; x.font = "500 30px 'Geist Mono Variable', monospace"; x.fillText(o.ride ? `Rode ${o.ride.rungs} rungs, ${o.ride.index.toFixed(1)}x, ${o.ride.rungs} proofs` : `stake ${o.stake} · call ${o.callId} · proof on Solana devnet`, 64, 1190);
+  x.fillStyle = "rgba(255,255,255,.55)"; x.font = "500 30px 'Geist Mono Variable', monospace"; x.fillText(o.ride ? `Rode ${o.ride.rungs} rungs, ${o.ride.index.toFixed(1)}x, ${o.ride.rungs} proofs` : `stake ${o.stake} · call ${o.callId} · ${onChain ? `proof on ${chainName}` : "demo data"}`, 64, 1190);
   x.fillStyle = "rgba(255,255,255,.1)"; x.fillRect(64, 1236, W - 128, 2);
   x.fillStyle = "#fff"; x.font = "680 46px 'Inter Tight Variable', sans-serif"; x.fillText("onair", 64, 1300);
-  x.fillStyle = "rgba(255,255,255,.5)"; x.font = "500 26px 'Geist Variable', sans-serif"; x.textAlign = "right"; x.fillText("Concept demo · fictional", W - 64, 1296);
+  x.fillStyle = "rgba(255,255,255,.5)"; x.font = "500 26px 'Geist Variable', sans-serif"; x.textAlign = "right"; x.fillText(onChain ? `Settled on ${chainName}` : "Concept demo · fictional", W - 64, 1296);
   return new Promise<Blob>((res) => c.toBlob((b) => res(b!), "image/png"));
 }
 function rr(x: CanvasRenderingContext2D, a: number, b: number, w: number, h: number, r: number) { x.beginPath(); x.roundRect(a, b, w, h, r); }

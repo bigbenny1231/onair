@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCRIPT = join(ROOT, "scripts/ci/wait-devnet-chain.sh");
-const WF = ["devnet-deploy.yml", "devnet-bootstrap.yml", "devnet-authority.yml"];
+const CHAIN = ["devnet-deploy.yml", "devnet-bootstrap.yml", "devnet-authority.yml"];
+const WF = [...CHAIN, "devnet-topup.yml"];
 
 function world(runs) {
   const dir = mkdtempSync(join(tmpdir(), "wait-chain-"));
@@ -71,4 +72,23 @@ test("without a run id the order cannot be decided: it fails", () => {
   const d = world({});
   const r = spawnSync("bash", [SCRIPT, "devnet-deploy.yml"], { encoding: "utf8", env: { ...process.env, PATH: `${d}:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "" } });
   assert.notEqual(r.status, 0);
+});
+
+test("devnet-topup (not a chain workflow itself) waits for older runs of all three chain workflows", () => {
+  for (const w of CHAIN) {
+    const d = world({ [w]: [{ databaseId: 7, status: "in_progress" }] });
+    assert.equal(run(d, "devnet-topup.yml", 50).status, 1, w);
+  }
+  assert.equal(run(world({}), "devnet-topup.yml", 50).status, 0);
+});
+
+test("a chain workflow waits for an older, unfinished devnet-topup run (it spends the same deployer's SOL), not for a newer or finished one", () => {
+  for (const me of CHAIN) {
+    const older = run(world({ "devnet-topup.yml": [{ databaseId: 7, status: "in_progress" }] }), me, 50);
+    assert.equal(older.status, 1, me);
+    assert.match(older.stdout, /older runs of: devnet-topup\.yml/);
+    assert.equal(run(world({ "devnet-topup.yml": [{ databaseId: 99, status: "in_progress" }, { databaseId: 7, status: "completed" }] }), me, 50).status, 0, me);
+  }
+  // a top-up never waits for itself (its own concurrency group orders its runs)
+  assert.equal(run(world({ "devnet-topup.yml": [{ databaseId: 7, status: "in_progress" }] }), "devnet-topup.yml", 50).status, 0);
 });

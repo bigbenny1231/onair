@@ -220,7 +220,7 @@ describe("mock creator", () => {
     }
   }, 20000);
 
-  it("loads a launched Show Coin on its detail route: the lookup finds it, its price and curve read, and its holder moments render before any vote", async () => {
+  it("loads a launched Show Coin on its detail route: the lookup finds it, its price and curve read, and no holder moments before any vote", async () => {
     await studio.saveProfile({ name: "Test Kitchen", handle: "test_kitchen", kind: "IRL" });
     await studio.postBond({ amount: 1000, mode: "play" });
     await drain(studio.launchCoin({ sym: "HAZE", name: "Haze Kitchen", pitch: "Pick the next dish", mode: "play" }));
@@ -234,10 +234,8 @@ describe("mock creator", () => {
     expect(services.coins.price("HAZE")).toBeGreaterThan(0);
     expect(Number.isFinite(services.coins.quote("HAZE", 0).after)).toBe(true);
 
-    // Holder moments: with no vote open there is no vote card, and the holder call still renders.
-    const moments = momentsFor(coin!, streamId);
-    expect(moments.map((m) => m.level)).toEqual([2]);
-    expect(moments[0].title).toBeTruthy();
+    // Holder moments: with no vote open there is nothing to show (no made-up holder call).
+    expect(momentsFor(coin!, streamId)).toEqual([]);
 
     studio.resetDemo?.();
     expect(coinRegistry.some((c) => c.sym === "HAZE")).toBe(false);

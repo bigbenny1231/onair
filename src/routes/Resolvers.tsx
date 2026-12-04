@@ -12,6 +12,15 @@ import { useRemaining } from "@/hooks";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
 
+/** A resolver's stake in its own pool's unit: Play stakes points, Real stakes SOL (stake is SOL-equivalent). */
+const stakeLabel = (r: Resolver) => (r.mode === "real" ? `${fmt(r.stake, 3)} SOL` : `${fmt(r.stake * 100)} pts`);
+/** Total staked, per pool: points in Play, SOL in Real. */
+function stakedLine(list: Resolver[]) {
+  const pts = list.filter((r) => r.mode !== "real").reduce((a, r) => a + r.stake * 100, 0);
+  const solTotal = list.filter((r) => r.mode === "real").reduce((a, r) => a + r.stake, 0);
+  return solTotal > 0 ? `${fmt(pts)} pts · ${fmt(solTotal, 2)} SOL` : `${fmt(pts)} pts`;
+}
+
 /** Resolver registry and open disputes. Resolvers stake to sit on panels; a panel is drawn only when checks disagree or someone disputes. */
 export default function Resolvers() {
   const [tab, setTab] = useState<"disputes" | "registry">("disputes");
@@ -29,7 +38,7 @@ export default function Resolvers() {
       <PageHead kicker="Resolvers" title="Who checks the checkers." sub="Most calls settle from a signed feed, a sealed answer, a replay or two vision models. When they disagree, or someone disputes, a staked panel votes. Wrong votes are slashed." right={<Segmented value={tab} onChange={setTab} options={[{ v: "disputes", l: <>Disputes{open > 0 && <span className="num rounded-full bg-tally px-1.5 text-[10.5px] text-white">{open}</span>}</> }, { v: "registry", l: "Registry" }]} />} />
       <div className="mt-8 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <div className="surface rounded-[20px] p-5"><Stat label="Resolvers" value={list.length} sub={`${list.filter((r) => r.house).length} house, ${list.filter((r) => !r.house).length} community`} /></div>
-        <div className="surface rounded-[20px] p-5"><Stat label="Staked" value={onChain ? `${fmt(staked * 100)} pts` : `${fmt(staked)} SOL`} sub="slashed on a wrong vote" /></div>
+        <div className="surface rounded-[20px] p-5"><Stat label="Staked" value={onChain ? stakedLine(list) : `${fmt(staked)} SOL`} sub="slashed on a wrong vote" /></div>
         <div className="surface rounded-[20px] p-5"><Stat label="Open disputes" value={open} sub="10-minute window" /></div>
         <div className="surface rounded-[20px] p-5"><Stat label="Dispute bond" value="10% of pot" sub={mode === "play" ? "min 5, max 50 pts" : "min 0.05, max 0.5 SOL"} /></div>
       </div>
@@ -102,7 +111,7 @@ function Registry({ list }: { list: Resolver[] }) {
             <Identicon seed={r.name} kind="resolver" size={30} className="rounded-[10px]" />
             <div className="min-w-0"><div className="truncate text-[14px] font-semibold">{r.you ? "You" : r.name}</div><div className="flex items-center gap-1.5 text-[11.5px] text-fg-3"><span className={r.tier === "Gold" ? "text-real" : "text-fg-2"}>{r.tier}</span>{r.house && <span>· house</span>}{r.status === "panel" && <span className="text-tally">· on a panel</span>}{r.status === "cooldown" && <span>· cooldown</span>}</div></div>
           </div>
-          <span className="num text-[13px] md:text-fg-1">{onChain ? `${fmt(r.stake * 100)} pts` : `${fmt(r.stake)} SOL`}</span>
+          <span className="num text-[13px] md:text-fg-1">{onChain ? stakeLabel(r) : `${fmt(r.stake)} SOL`}</span>
           <span className="num hidden text-[13px] text-fg-2 md:block">{r.accuracy.toFixed(1)}%</span>
           <span className="num hidden text-[13px] text-fg-2 md:block">{fmt(r.votes)}</span>
         </motion.div>

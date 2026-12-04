@@ -14,15 +14,16 @@ import { actions, CALL_PHASE, canonicalQuestionText, DISPUTE_STATUS, fromBase, O
 import type { Address } from "@solana/kit";
 import type { CreatorDispute, HostCall, LaunchInput, LaunchResult, ShowService, StudioService, StudioState, Unsub } from "../services/contracts";
 import type { Coin, CreatorKind, CreatorProfile, Mode, OwnCreator, ProfileInput, ShowPack, Side } from "../types";
-import { coins, creators, streams, tiers } from "../fixtures";
+import { coins, creators, streams } from "../fixtures";
 import { forgetDynamic } from "../dynamic";
 import { HANDLE_RE, hueFor, profileToCreator, profileToStream, streamCategory, streamIdFor, validateProfile } from "../creatorProfile";
-import { fnv, GRADUATION_M, MIN_BOND_PLAY_PTS } from "../math";
+import { fnv, MIN_BOND_PLAY_PTS } from "../math";
 import { deriveSalt, fromBase64, isSealedV3, legacyPackKeyMessage, masterKey, PACK_APP_ID, PACK_BACKUP_DOMAIN, packKeyMessage, packKeyMessageV3, seal, sha256Hex, unseal } from "./packVault";
 import { claimHandle, handleHolder, loadOwnCoin, loadProfile, storeOwnCoin, storeProfile, type ProfileStorage } from "./profileStore";
 import type { StudioPort } from "./studioPort";
 import { BUSY_MESSAGE, isRateLimited, plainError, withBackoff } from "@/lib/rpcErrors";
 import { screeningProblems } from "@/lib/screeningCopy";
+import { hlsUrlFor } from "@/lib/hls";
 
 export interface StudioDeps {
   port: StudioPort;
@@ -39,7 +40,7 @@ export interface StudioDeps {
   agentsUrl?: string;
   /** Bridge relay HTTP base; unset = Bridge status comes from the chain only. */
   relayUrl?: string;
-  /** Prefix for the coin metadata uri (the uri is screened and bound on chain; empty by default). */
+  /** Base of the coin metadata uri, `${coinUriBase}/${mint}.json` (the indexer's /v1/coin-meta; the uri is bound on chain; empty by default = no uri). */
   coinUriBase?: string;
   /** Feed keys this build trusts the proof worker to sign frame roots with (VITE_PROOF_FEED_KEYS). With none, the worker must be reached over this origin, https or loopback. */
   feedKeyPins?: string[];
@@ -151,7 +152,6 @@ const b58 = getBase58Decoder();
 /** A hue in degrees (0 to 359) from a word, for the indexer's coin meta. */
 const hueDeg = (w: string) => fnv(w) % 360;
 const KIND_OF_CATEGORY: Record<string, CreatorKind> = { IRL: "IRL", "Game Shows": "Game show", Gaming: "Game stream" };
-const HOLD_LEVELS = [1000, 10000, 100000];
 
 /** Pack leaf (no subject: calls do not exist before air): sha256(question_hash | answer | salt). */
 export async function packLeaf(qHash: Uint8Array, answer: number, salt: Uint8Array) { return sha(qHash, new Uint8Array([answer]), salt); }
@@ -168,7 +168,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   const storage = d.storage === undefined ? (typeof localStorage !== "undefined" ? localStorage : null) : d.storage;
 
   let st: StudioState = {
-    live: false, ingestUrl: "", bond: 0, exposure: 0, exposureCap: 0, fees30d: { calls: 0, markets: 0, coin: 0 },
+    live: false, ingestUrl: "", bond: 0, exposure: 0, exposureCap: 0, fees30d: { calls: 0, markets: 0, coin: 0 }, fees30dKnown: { calls: false, markets: false, coin: false },
     source: "chain", registered: false, bridgeStatus: { state: "no-key", via: "chain" },
   };
   const subs = new Set<() => void>();
@@ -181,6 +181,10 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     const c = ownHandle ? creators.find((x) => x.id === streamIdFor(ownHandle!)) : undefined;
     if (!c) return;
     c.bond = st.bond; c.exposure = st.exposure; c.exposureCap = st.exposureCap; c.coin = st.coinSym;
+    // the own stream's live video follows its on-chain address (the same HLS URL every viewer derives)
+    const sv = streams.find((x) => x.id === streamIdFor(ownHandle!));
+    const video = hlsUrlFor(st.streamAddress);
+    if (sv && video && sv.video !== video) sv.video = video;
   };
   const set = (p: Partial<StudioState>) => { st = { ...st, ...p }; patchOwn(); emit(); };
   const upsert = <T extends { id: string }>(list: T[], row: T) => { const i = list.findIndex((x) => x.id === row.id); if (i >= 0) list[i] = row; else list.push(row); };
@@ -191,7 +195,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     if (ownHandle && (!p || p.handle !== ownHandle)) { removeById(creators, streamIdFor(ownHandle)); removeById(streams, streamIdFor(ownHandle)); }
     if (!p) { ownHandle = undefined; set({ profile: undefined, streamId: undefined }); return; }
     upsert(creators, profileToCreator(p, st.bond, st.exposure, st.exposureCap, coin));
-    upsert(streams, profileToStream(p, coin));
+    upsert(streams, profileToStream(p, coin, st.streamAddress));
     forgetDynamic(streamIdFor(p.handle)); // Studio's own rows: the indexer-driven merge must not overwrite them
     ownHandle = p.handle;
     set({ profile: p, streamId: streamIdFor(p.handle) });
@@ -257,9 +261,13 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     const digest = await sha256Hex(enc.encode(canonicalJson(meta)));
     const key = `${kind}:${address}`;
     if (metaSent.get(key) === digest) return true;
+    // The same words are already being sent again in the background, under a fresh signature: no second wallet prompt.
+    if (metaResendDigest.get(key) === digest && metaResend.has(key)) return false;
     const last = metaTried.get(key);
     if (!force && last !== undefined && now() - last < 20_000) return false;
     metaTried.set(key, now());
+    // Newer words for this row: an older background resend stops, so it can never land after them and put the old words back.
+    metaResend.delete(key); metaResendDigest.delete(key);
     const ts = Math.floor(now() / 1000);
     let sig: string;
     try { sig = b58.decode(await port.signMessage(enc.encode(`${CREATOR_META_DOMAIN}\n${kind}\n${address}\n${digest}\n${ts}`))); } catch { return false; }
@@ -269,16 +277,45 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     for (let i = 0; i < 2 && !r; i++) {
       try { r = await http(url, init); } catch { if (i === 0) await sleep(1500); }
     }
-    if (!r) return false;
-    if (r.status === 409) throw new Error(metaTaken(kind));
-    if (r.ok) { metaSent.set(key, digest); return true; }
-    // 404: the account is not on chain (or not indexed) yet, as for a new creator before registration. Not a refusal: it is sent again later.
-    if (r.status === 404) return false;
+    if (r?.status === 409) throw new Error(metaTaken(kind));
+    if (r?.ok) { metaSent.set(key, digest); return true; }
+    // Not there yet: no answer, a 404 (the account is not on chain, or not indexed yet, as for a new creator before registration lands), a busy
+    // indexer, or a stream slug before its creator row. The same signed body is sent again in the background while its signature is fresh,
+    // so the row lands as soon as the indexer catches up, with no second wallet prompt.
+    if (!r || (await metaWaitsOn(kind, r))) { resendLater(key, digest, url, init, ts); return false; }
     if (r.status >= 400 && r.status < 500 && r.status !== 429) {
       const why = ((await r.json().catch(() => undefined)) as { error?: string } | undefined)?.error;
       throw new MetaRejected(`The list refused the words${why ? `: ${why}` : ""}`);
     }
     return false;
+  }
+  /** Answers that mean "not yet", not "no". A stream's me- slug is refused (403) until its creator row is in, which may still be on its way. */
+  const metaWaits = (kind: MetaKind, status: number) => status === 404 || status === 429 || status >= 500 || (kind === "stream" && status === 403);
+  /** As metaWaits, but a stream's 403 only waits when it is the "publish your profile first" one; a house channel or another wallet's stream is a real no. */
+  const metaWaitsOn = async (kind: MetaKind, r: Response) => {
+    if (!metaWaits(kind, r.status)) return false;
+    if (kind !== "stream" || r.status !== 403) return true;
+    const why = ((await r.clone().json().catch(() => undefined)) as { error?: string } | undefined)?.error ?? "";
+    return /publish your profile first/i.test(why);
+  };
+  /** One background resend per row; a newer publish of the same row replaces it. The indexer takes a signed body for 300 s; this stops at 270 s. */
+  const metaResend = new Map<string, number>();
+  const metaResendDigest = new Map<string, string>();
+  let metaRuns = 0;
+  function resendLater(key: string, digest: string, url: string, init: RequestInit, ts: number) {
+    const run = ++metaRuns; metaResend.set(key, run); metaResendDigest.set(key, digest);
+    void (async () => {
+      for (let i = 0; i < 45 && metaResend.get(key) === run && now() / 1000 - ts < 270; i++) {
+        await sleep(6000);
+        if (metaResend.get(key) !== run || metaSent.get(key) === digest) return;
+        let r: Response | undefined;
+        try { r = await http(url, init); } catch { /* sent again on the next turn */ }
+        if (metaResend.get(key) !== run) return; // newer words took over while this one was on its way
+        if (r?.ok) { metaSent.set(key, digest); metaTried.delete(key); metaResend.delete(key); return; }
+        if (r && !(await metaWaitsOn(key.split(":")[0] as MetaKind, r))) break;
+      }
+      if (metaResend.get(key) === run) { metaResend.delete(key); metaTried.delete(key); }
+    })();
   }
   const metaOf = (p: CreatorProfile) => ({ name: p.name, handle: p.handle, ...(p.avatar && /^[A-Za-z0-9_-]{1,32}$/.test(p.avatar) ? { avatar: p.avatar } : {}) });
   const streamMetaOf = (p: CreatorProfile) => ({ slug: streamIdFor(p.handle), title: `${p.name} live`.slice(0, 60), category: streamCategory(p.kind) });
@@ -293,13 +330,14 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   }
 
   /** Puts the connected creator's own Show Coin into the catalog at once (the way the sample build does), so the Studio shows it without waiting for the indexer. */
-  function ensureOwnCoin(owner: string, c: { sym: string; name: string; pitch: string }) {
+  function ensureOwnCoin(_owner: string, c: { sym: string; name: string; pitch: string }) {
     if (coins.some((x) => x.sym === c.sym)) return;
     const creatorId = ownHandle ? streamIdFor(ownHandle) : "";
     const coin: Coin = {
-      sym: c.sym, name: c.name, creatorId, pitch: c.pitch, hue: st.profile?.hue ?? "#888888", supply: 1, maxSupply: GRADUATION_M, holders: 1, change24h: 0,
-      perks: tiers(c.sym, `Vote on what ${c.name} does next`).slice(0, 3).map((t, i) => ({ ...t, hold: HOLD_LEVELS[i]! })),
-      votes: [], topHolders: [{ name: st.profile?.handle ?? short(owner), amount: 1 }],
+      // No placeholder figures: supply and the graduation point come from the pool once the data layer reads it, holders from the indexer.
+      sym: c.sym, name: c.name, creatorId, pitch: c.pitch, hue: st.profile?.hue ?? "#888888", supply: 0, maxSupply: 0, holders: 0, change24h: 0, known: { supply: false, holders: false, change24h: false },
+      perks: [], // the creator adds perk levels in Studio; none are made up for them
+      votes: [], topHolders: [],
     };
     coins.push(coin);
     forgetDynamic(undefined, c.sym);
@@ -435,14 +473,23 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     }
     return port.creator(owner).catch(() => undefined);
   }
+  /** POST /studio/streams answer (MediaMTX adds whipToken, hlsUrl and the OBS fields). */
+  type StartStreamAnswer = { streamKey: string; ingestUrl: string; whipUrl?: string; whipToken?: string; hlsUrl?: string; obs?: { server: string; streamKey: string }; kind: "livekit" | "rtmp" | "mediamtx" };
+  function ingestOf(r: StartStreamAnswer, frameRoots: boolean): NonNullable<StudioState["ingest"]> {
+    return {
+      kind: r.kind, whipUrl: r.whipUrl, ...(r.whipUrl ? { whip: true } : st.ingest?.whip ? { whip: true } : {}),
+      ...(r.whipToken ? { whipToken: r.whipToken } : {}), ...(r.hlsUrl ? { hlsUrl: r.hlsUrl } : {}), ...(r.obs ? { obs: r.obs } : {}),
+      proof: "running", frameRoots,
+    };
+  }
   async function workerConfig(owner: string) {
     let keys = workerKeysByOwner.get(owner);
     if (!keys) {
-      const c = await withBackoff(() => json<{ feedKeys: string[]; ingest: "livekit" | "rtmp"; payer?: string; callFeeLamports?: number; minBondLamports?: number }>(`${d.proofUrl}/studio/config?authority=${encodeURIComponent(owner)}`));
+      const c = await withBackoff(() => json<{ feedKeys: string[]; ingest: "livekit" | "rtmp" | "mediamtx"; whip?: boolean; payer?: string; callFeeLamports?: number; minBondLamports?: number }>(`${d.proofUrl}/studio/config?authority=${encodeURIComponent(owner)}`));
       keys = c.feedKeys;
       workerKeysByOwner.set(owner, keys);
       // What the worker takes video over is known before going live: an RTMP-only worker has no phone camera path (no WHIP).
-      if (!st.ingest && (c.ingest === "livekit" || c.ingest === "rtmp")) set({ ingest: { kind: c.ingest, proof: "off" } });
+      if (!st.ingest && (c.ingest === "livekit" || c.ingest === "rtmp" || c.ingest === "mediamtx")) set({ ingest: { kind: c.ingest, ...(c.whip ? { whip: true } : {}), proof: "off" } });
       if (c.payer) feeInfo = { payer: c.payer, callFeeLamports: Number(c.callFeeLamports ?? 0), minBondLamports: Number(c.minBondLamports ?? 0) };
     }
     return keys;
@@ -482,7 +529,37 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       ingest: st.ingest ? { ...st.ingest, frameRoots: (workerKeysByOwner.get(owner) ?? []).includes(c.feedKey) } : st.ingest,
     });
   }
-  const quietRefresh = () => { void refresh().catch(() => undefined); };
+  const quietRefresh = () => { void refresh().catch(() => undefined); void refreshFees().catch(() => undefined); };
+
+  /**
+   * The creator's call fees over 30 days, from the indexer's GET /v1/streams/:addr/creator-fees (creator_fee summed over this stream's CallSettled
+   * events since then, at the stream's mode). Markets and coin fees have no indexed per-creator source, so they stay unknown (the Earnings page
+   * leaves them out). When the route fails the call fees are unknown too ("—"), never a partial sum. Read at most once a minute per stream and mode.
+   */
+  let feesRead = { key: "", at: 0 };
+  /** The stream and mode the shown call fees were read for ("" = none shown). */
+  let feesKey = "";
+  async function refreshFees() {
+    const owner = port.owner(); if (!owner || !d.indexerUrl) return;
+    const md = mode.get();
+    const stream = st.streamAddress; if (!stream) return;
+    const key = `${stream}:${md}`;
+    if (feesRead.key === key && now() - feesRead.at < 60_000) return;
+    feesRead = { key, at: now() };
+    // Another mode or stream than the figure on screen: it is not this one's, so it goes before the read (no Play fee shown as Real).
+    if (feesKey && feesKey !== key) { feesKey = ""; set({ fees30d: { calls: 0, markets: 0, coin: 0 }, fees30dKnown: { calls: false, markets: false, coin: false } }); }
+    const base = d.indexerUrl.replace(/\/+$/, "");
+    const since = Math.floor(now() - 30 * 86_400_000);
+    let r: { fee?: unknown; mode?: unknown; stream?: unknown } | undefined;
+    try { const res = await http(`${base}/v1/streams/${stream}/creator-fees?since=${since}`); r = res.ok ? ((await res.json()) as typeof r) : undefined; } catch { r = undefined; }
+    if (mode.get() !== md || st.streamAddress !== stream) return;
+    const fee = Number(r?.fee);
+    const ok = !!r && r.stream === stream && (r.mode === undefined || r.mode === md) && Number.isFinite(fee) && fee >= 0;
+    // A failed read keeps the last figure read for this same stream and mode; anything else (another mode's or stream's figure) is unknown, not 0.
+    if (!ok) { if (feesKey !== key) { feesKey = ""; set({ fees30d: { calls: 0, markets: 0, coin: 0 }, fees30dKnown: { calls: false, markets: false, coin: false } }); } return; }
+    feesKey = key;
+    set({ fees30d: { calls: fee, markets: 0, coin: 0 }, fees30dKnown: { calls: true, markets: false, coin: false } });
+  }
 
   // Poll while someone watches: Bridge status, encoder frames, bond cooldown.
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -490,9 +567,12 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     quietRefresh();
     if (streamKey) {
       try {
-        const s = await json<{ running: boolean; frames: number; lastFrameAt: number | null }>(`${d.proofUrl}/studio/streams/${streamKey}`);
+        const s = await json<{ running: boolean; frames: number; lastFrameAt: number | null; blockedBy?: unknown }>(`${d.proofUrl}/studio/streams/${streamKey}`);
         const live = s.running && s.lastFrameAt !== null && now() - s.lastFrameAt < 15_000;
         if (live !== st.live) set({ live });
+        // one encoder at a time: the worker says for 30 s which one held the stream when the other was refused
+        const blocked = s.blockedBy === "obs" || s.blockedBy === "phone" ? s.blockedBy : undefined;
+        if (blocked !== st.encoderBlockedBy) set({ encoderBlockedBy: blocked });
       } catch (e) {
         // The worker no longer knows this key (it restarted, or closed an idle session): the session is over, so the page stops showing "on air".
         if (e instanceof HttpFail && e.status === 404) {
@@ -563,20 +643,30 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       set({ streamAddress: stream });
       // The creator and stream rows are published once the accounts exist on chain (best effort; the video does not wait for them).
       await syncMeta(false, true).catch(() => undefined);
-      const r = await post<{ streamKey: string; ingestUrl: string; whipUrl?: string; kind: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/streams`, await signStudio(port, "start_stream", { stream, mode: md, ...(opts?.allowScreenShare ? { allowScreenShare: true } : {}) }, now(), d.audience));
+      const r = await post<StartStreamAnswer>(`${d.proofUrl}/studio/streams`, await signStudio(port, "start_stream", { stream, mode: md, ...(opts?.allowScreenShare ? { allowScreenShare: true } : {}) }, now(), d.audience));
       streamKey = r.streamKey;
-      set({ streamKey: r.streamKey, ingestUrl: r.ingestUrl, streamAddress: stream, live: false, ingest: { kind: r.kind, whipUrl: r.whipUrl, proof: "running", frameRoots: keys.includes(account?.feedKey ?? "") } });
+      set({ streamKey: r.streamKey, ingestUrl: r.ingestUrl, streamAddress: stream, live: false, ingest: ingestOf(r, keys.includes(account?.feedKey ?? "")) });
       await refresh().catch(() => undefined);
       return { ingestUrl: r.ingestUrl, streamKey: r.streamKey };
     },
     async endLive() {
-      if (streamKey) {
-        // A worker that restarted (or closed an idle session) no longer knows the key: the stream is already stopped, so ending it must not fail.
-        try { await post(`${d.proofUrl}/studio/streams/stop`, await signStudio(port, "stop_stream", { streamKey }, now(), d.audience)); }
-        catch (e) { if (!/unknown stream key/i.test((e as Error).message)) throw e; }
+      const key = streamKey;
+      try {
+        if (key) {
+          // A worker that restarted (or closed an idle session) no longer knows the key: the stream is already stopped, so ending it must not fail.
+          try { await post(`${d.proofUrl}/studio/streams/stop`, await signStudio(port, "stop_stream", { streamKey: key }, now(), d.audience)); }
+          catch (e) {
+            if (/unknown stream key/i.test((e as Error).message)) return;
+            // Any other failure (the worker restarting answers 502 for a while): the page still goes off air, and the worker's idle sweep ends
+            // the session it may still hold. The caller shows this message.
+            throw new Error(`You're off air here, but the proof worker didn't confirm the stop (${errText(e)}). It closes the session by itself within a few minutes.`);
+          }
+        }
+      } finally {
+        // Always: a stuck key would keep the page "on air" and send open calls to a session that is gone.
+        if (streamKey === key) streamKey = undefined;
+        set({ live: false, streamKey: undefined, ingest: st.ingest ? { ...st.ingest, proof: "off", whipUrl: undefined, whipToken: undefined, obs: undefined } : undefined });
       }
-      streamKey = undefined;
-      set({ live: false, streamKey: undefined, ingest: st.ingest ? { ...st.ingest, proof: "off" } : undefined });
     },
     async connectGame({ game, key }) {
       const k = (key ?? "").trim();
@@ -605,7 +695,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
         throw new Error(now && now.wallet < toBase(md, amount) ? bondShortfall(md, amount, now) : "This wallet is short on funds for the bond and its network fee. Top it up, then post the bond.");
       });
       await refresh();
-      await syncMeta(false).catch(() => undefined);
+      // Forced: the profile was usually saved seconds ago, and its row could not land before the creator account existed.
+      await syncMeta(false, true).catch(() => undefined);
       return { tx: tx.signature };
     },
     async withdrawBond({ amount, mode: md }) {
@@ -633,7 +724,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       if (existing) throw new Error("You already have a Show Coin (one per creator)");
       yield { step: "Creator bond checked", ok: true };
       const mint = await port.newMint();
-      const uri = d.coinUriBase ? `${d.coinUriBase}${sym}` : "";
+      // The indexer serves the coin's metadata at <base>/<mint>.json (GET /v1/coin-meta, built from the screened name and symbol and the pitch published below).
+      const uri = d.coinUriBase ? `${d.coinUriBase.replace(/\/+$/, "")}/${mint.address}.json` : "";
       // The fresh mint key signs the very same request: the screening is keyed by the mint address, and only whoever holds its key may claim it (RT-C-4).
       const signedReq = await signStudio(port, "screen_coin", { mint: mint.address, name, symbol: sym, uri, description: pitch, mode: md }, now(), d.agentsAudience);
       const mintSignature = hex(await port.signWithMint(mint, enc.encode(signedReq.message)));

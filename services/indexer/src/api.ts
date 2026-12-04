@@ -11,7 +11,8 @@ import type { Ingestor } from "./ingest.ts";
 import { ipKey, isPrivatePeer as isPrivate, parseTarget } from "./net.ts";
 import { parseFeedEvent } from "./feed-score.ts";
 import { CREATOR_META_KINDS, MetaError, UNIQUE_FIELDS, creatorMetaMessage, normalizeMeta, type CreatorMetaKind } from "./creator-meta.ts";
-import { FEED_VALUE_KIND, Views, type Mode } from "./views.ts";
+import { FEED_VALUE_KIND, Views, coinSymbol, type Mode } from "./views.ts";
+import { COIN_META_FILE, coinMetaJson, coinSvg, parseScreened, type ScreenedCoin } from "./coin-meta.ts";
 
 export interface ApiOptions {
   db: Db;
@@ -51,6 +52,31 @@ export interface ApiOptions {
   limits?: { scan?: number; board?: number; events?: number; reads?: number };
   /** POST /v1/creator-meta: reads the on-chain owner of a stream / coin / creator (tests inject a fake; default reads the indexed accounts). */
   creatorMetaPerMin?: number;
+  /**
+   * Public base of GET /v1/coin-meta (COIN_META_PUBLIC_BASE, e.g. https://<box>/api/v1/coin-meta): the metadata JSON's image points at `${base}/<mint>.svg`.
+   * Unset: derived from the request (https and /api in front when Caddy forwarded it).
+   */
+  coinMetaBase?: string;
+  /**
+   * The coin screener's results (SCREENING_RESULTS_URL, e.g. http://agents:8788/studio/screening): GET <url>/<mint> answers the screening whose
+   * bound.description is sha256 of the description the screener judged. GET /v1/coin-meta serves a creator's pitch only when it matches that digest.
+   * Unset (or the screener unreachable): no description is served.
+   */
+  screeningResultsUrl?: string;
+  /** Tests inject the screener read (default: fetch screeningResultsUrl). null = no passed screening for this mint. */
+  screenedCoin?: (mint: string) => Promise<ScreenedCoin | null>;
+}
+
+/** A route answer that is not JSON (the coin image): sent as is with its own content type. */
+class RawBody {
+  readonly contentType: string;
+  readonly body: string;
+  readonly cacheControl: string;
+  constructor(contentType: string, body: string, cacheControl: string) {
+    this.contentType = contentType;
+    this.body = body;
+    this.cacheControl = cacheControl;
+  }
 }
 
 /** Peers on the internal network (loopback, RFC 1918, ULA): the only ones whose X-Forwarded-For is believed. */
@@ -361,6 +387,18 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     }
     return scan(req, "scan", `markets:${st ?? ""}`, () => views.markets(st));
   };
+  // The creator fees of one stream's calls settled since a time (unix ms; at most a year back): Studio's 30-day earnings. One cache entry per
+  // (stream, minute of `since`); a stream the indexer does not know is a 404 from memory, without a query (not a zero that reads as known).
+  route("GET", "/v1/streams/:id/creator-fees", async (p, q, req) => {
+    const st = addr(p.id, "stream");
+    const raw = q.get("since");
+    const sinceMs = raw === null ? Date.now() - 30 * 86_400_000 : Number(raw);
+    if (raw !== null && (raw.trim() === "" || !Number.isSafeInteger(sinceMs) || sinceMs < 0)) throw new HttpError(400, "since must be unix milliseconds");
+    const since = Math.max(sinceMs, Date.now() - 366 * 86_400_000);
+    const minute = Math.floor(since / 60_000) * 60_000;
+    if (!(await streamKnown(st))) { heavyGate(req, "scan", true); throw new HttpError(404, "no such stream"); }
+    return scan(req, "scan", `s-fees:${st}:${minute}`, () => views.creatorFees(st, minute));
+  });
   route("GET", "/v1/streams/:id/markets", async (p, _q, req) => marketsOf(req, addr(p.id, "stream")));
   route("GET", "/v1/creators", async (_p, _q, req) => scan(req, "scan", "creators", () => views.creators()));
   route("GET", "/v1/creators/:id", async (p) => found(await views.creator(addr(p.id, "creator")), "creator"));
@@ -545,6 +583,57 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     rememberSigned(b.signature.toLowerCase());
     if (seenSigs.size > 5000) seenSigs.delete(seenSigs.keys().next().value!);
     return { ok: true };
+  });
+
+  /* ---------------- Show Coin metadata (GET /v1/coin-meta/<mint>.json | .svg) ---------------- */
+
+  // The uri a Studio coin is registered with: Metaplex-style JSON built from the indexed Coin and its creator-published meta, and a plain
+  // SVG image (the symbol on the coin's colour). Public reads: the per-address read gate applies, and a short cache keeps a wallet storm off Postgres.
+  const coinMetaCache = new TtlCache<unknown>(30_000, 500);
+  const coinMetaBase = (req: IncomingMessage): string => {
+    if (o.coinMetaBase) return o.coinMetaBase.replace(/\/+$/, "");
+    const host = String(req.headers.host ?? "");
+    if (!/^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/.test(host)) return "/v1/coin-meta";
+    const viaProxy = isPrivatePeer(req.socket.remoteAddress ?? "") && req.headers["x-forwarded-proto"] !== undefined;
+    return viaProxy ? `https://${host}/api/v1/coin-meta` : `http://${host}/v1/coin-meta`;
+  };
+  // The screener's digest of what it judged, per mint: a found or absent screening is kept for 10 minutes, a failed read is not kept (and serves no description).
+  const screenedCache = new TtlCache<ScreenedCoin | null>(600_000, 2000);
+  const screeningBase = o.screeningResultsUrl && /^https?:\/\/[^\s"'<>]+$/.test(o.screeningResultsUrl) ? o.screeningResultsUrl.replace(/\/+$/, "") : "";
+  const readScreened = async (mint: string): Promise<ScreenedCoin | null> => {
+    if (o.screenedCoin) return o.screenedCoin(mint);
+    if (!screeningBase) return null;
+    const r = await fetch(`${screeningBase}/${mint}`, { signal: AbortSignal.timeout(4000), redirect: "error" });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`screening read answered ${r.status}`);
+    return parseScreened(await r.json(), mint);
+  };
+  const screenedFor = async (mint: string): Promise<ScreenedCoin | null> => {
+    if (!o.screenedCoin && !screeningBase) return null;
+    try {
+      return await screenedCache.get(mint, () => readScreened(mint));
+    } catch (e) {
+      o.log?.("coin-meta: the screener's result could not be read; no description served", { mint, error: e instanceof Error ? e.message : String(e) });
+      return null;
+    }
+  };
+  route("GET", "/v1/coin-meta/:file", async (p, _q, req) => {
+    const m = COIN_META_FILE.exec(p.file ?? "");
+    if (!m) throw new HttpError(404, "not found (use /v1/coin-meta/<mint>.json or .svg)");
+    const [, mint, ext] = m as unknown as [string, string, "json" | "svg"];
+    const input = await scan(req, "scan", `coin-meta:${mint}`, async () => {
+      const coin = (await o.db.accountsByName("Coin", "AND data->>'base_mint' = $2", [mint]))[0];
+      if (!coin) return null;
+      return { mint, chainSymbol: coinSymbol(coin.data), metaHash: typeof coin.data.meta_hash === "string" ? coin.data.meta_hash : undefined, meta: (await o.db.meta("coin", [mint])).get(mint) ?? undefined };
+    }, coinMetaCache);
+    if (!input) throw new HttpError(404, "coin not found");
+    if (ext === "svg") return new RawBody("image/svg+xml", coinSvg(input), "public, max-age=300");
+    // Only screened text (coin-meta.ts): the name when meta_hash proves it for the uri this document is served at (or the screened uri), the pitch
+    // when it matches the screener's digest.
+    const base = coinMetaBase(req);
+    const screened = await screenedFor(mint);
+    const uris = [`${base}/${mint}.json`, ...(screened?.uri ? [screened.uri] : [])];
+    return new RawBody("application/json", JSON.stringify(coinMetaJson(input, `${base}/${mint}.svg`, uris, screened)), "public, max-age=60");
   });
 
   /* ---------------- creator meta (POST /v1/creator-meta) ---------------- */
@@ -826,6 +915,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
           throw new HttpError(400, "malformed percent-escape in the path");
         }
         const out = await h(p, url.searchParams, req);
+        if (out instanceof RawBody) return void res.writeHead(200, { "content-type": out.contentType, "cache-control": out.cacheControl, "x-content-type-options": "nosniff", ...(out.contentType.startsWith("image/svg") ? { "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" } : {}) }).end(out.body);
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(out));
         return;
       }

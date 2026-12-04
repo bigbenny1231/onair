@@ -14,6 +14,7 @@ import { NotFound } from "@/components/layout/NotFound";
 import type { Perp } from "@/data/types";
 import { PerpCard } from "@/components/markets/PerpCard";
 import { RefundButton, refundNote } from "@/components/markets/RefundButton";
+import { markAvgLabel, markFeedLabel } from "@/components/markets/markLabels";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { tokens } from "@/design/tokens";
@@ -24,7 +25,9 @@ export default function Markets() {
   // Mock: the sample lists. On chain: only what the indexer catalogs, with live marks, odds and volume.
   const perpList = useApiList(`perps:${mode}`, () => api.perps.list(), perps);
   const marketList = useApiList(`markets:${mode}`, () => api.markets.list(), segmentMarkets);
-  const empty = (what: string) => <div className="grid place-items-center px-5 py-12 text-center text-[13.5px] text-fg-3">{perpList.loading || marketList.loading ? "Loading…" : perpList.error || marketList.error ? "Couldn't load, retrying…" : `No ${what} on chain in this mode yet.`}</div>;
+  const empty = (what: "perps" | "markets") => { const l = what === "perps" ? perpList : marketList; return <div data-empty={what} className="grid place-items-center px-5 py-12 text-center text-[13.5px] text-fg-3">{l.loading ? "Loading…" : l.error ? "Couldn't load, retrying…" : what === "perps" ? "No perps open yet." : "No markets open yet."}</div>; };
+  // Only rows whose stream this page can show (a market on a stream the app does not list is left out rather than drawn without one).
+  const rows = marketList.items.map((m) => ({ m, s: streams.find((x) => x.id === m.streamId) })).filter((r): r is { m: typeof r.m; s: NonNullable<typeof r.s> } => !!r.s);
   return (
     <Page className="pt-10">
       <PageHead kicker="Markets" title="Trade the odds." sub="Long if the chance rises, short if it falls. Every perp settles at 0 or 100¢." right={<Segmented value={tab} onChange={setTab} options={[{ v: "perps", l: "Odds Perps" }, { v: "all", l: "All markets" }]} />} />
@@ -33,8 +36,8 @@ export default function Markets() {
       ) : (
         <div className="surface mt-8 overflow-hidden rounded-[22px]">
           <div className="hidden grid-cols-[1fr_140px_120px_200px] gap-4 border-b border-line-1 px-5 py-3 text-micro uppercase text-fg-3 md:grid"><span>Market</span><span>Chance</span><span>Volume</span><span /></div>
-          {!marketList.items.length && empty("markets")}
-          {marketList.items.map((m) => { const s = streams.find((x) => x.id === m.streamId)!; return (
+          {!rows.length && empty("markets")}
+          {rows.map(({ m, s }) => { return (
             <div key={m.id} data-market={m.id} className="grid gap-3 border-b border-line-1 px-5 py-4 last:border-0 md:grid-cols-[1fr_140px_120px_200px] md:items-center md:gap-4">
               <Link to={`/live/${s.id}`} className="flex min-w-0 items-center gap-3"><span className="relative h-10 w-16 shrink-0 overflow-hidden rounded-[8px]"><img src={s.poster} alt="" className="h-full w-full object-cover" /></span><span className="min-w-0"><span className="line-clamp-2 block text-[14.5px] font-semibold leading-snug">{m.question}</span><span className="block truncate text-[12px] text-fg-3">{s.title} · {m.kind} · {m.voided ? refundNote(m) : `closes in ${m.closesIn}`}</span></span></Link>
               <div className="flex items-center gap-2"><Bar value={m.yes} color="#23e5a1" className="w-16" /><span className="num text-[13px]">{m.voided ? "Void" : `${m.yes}%`}</span></div>
@@ -59,13 +62,18 @@ export function PerpDetail() {
 
 function PerpView({ p }: { p: Perp }) {
   const mode = useUI((s) => s.mode);
-  const s = streams.find((x) => x.id === p.streamId)!;
+  const s = streams.find((x) => x.id === p.streamId);
   const mark = useMark(p.sym, p.mark);
   const [tf, setTf] = useState<"1H" | "4H" | "10H">("4H");
   const history = p.series;
   const data = useMemo(() => history.slice(-({ "1H": 60, "4H": 240, "10H": 600 }[tf])), [history, tf]);
   const first = data[0]?.value ?? mark;
   const up = mark >= first;
+  // The mark's words come from the market itself: its averaging window and the cadence marks really land at (no fixed figures).
+  const [nowMs, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 5000); return () => clearInterval(t); }, []);
+  const feed = markFeedLabel(p, nowMs);
+  const avg = markAvgLabel(p);
   const color = up ? tokens.color.yes.DEFAULT : tokens.color.no.DEFAULT;
   return (
     <Page className="pt-6 md:pt-8">
@@ -85,21 +93,21 @@ function PerpView({ p }: { p: Perp }) {
             </div>
             <div className="mt-4 flex items-center justify-between">
               <Segmented size="sm" value={tf} onChange={setTf} options={[{ v: "1H", l: "1H" }, { v: "4H", l: "4H" }, { v: "10H", l: "10H" }]} />
-              <span className="flex items-center gap-1.5 text-[12px] text-fg-3"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Live · 1s marks</span>
+              <span data-mark-feed className="flex items-center gap-1.5 text-[12px] text-fg-3">{feed.live && <span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />}{feed.text}</span>
             </div>
             <div className="mt-3">{data.length > 1 || !onChain ? <LiveChart key={`${p.sym}-${tf}-${up}`} data={data} color={color} height={340} mobileHeight={240} decimals={2} subscribe={(cb) => api.perps.subscribeMark(p.sym, cb)} /> : <div className="grid h-[240px] place-items-center rounded-[16px] border border-dashed border-line-2 text-center text-[13px] text-fg-3 md:h-[340px]">The chart builds as marks arrive.</div>}</div>
             <div className="mt-4 grid grid-cols-2 gap-5 border-t border-line-1 pt-5 md:grid-cols-4">
               <Stat label="Open interest" value={compact(toUnit(p.oi, mode))} sub={mode === "play" ? "pts" : "SOL"} />
               <Stat label="Borrow / 1h" value={`${(p.borrowPerHour * 100).toFixed(3)}%`} sub="on notional" />
-              <Stat label="Mark" value="15s avg" sub="pm-AMM price" />
+              {avg && <Stat label="Mark" value={avg} sub="pm-AMM price" />}
               <Stat label="Settles" value="0 or 100¢" sub="when the show ends" />
             </div>
           </div>
-          <Link to={`/live/${s.id}`} className="surface group flex items-center gap-4 rounded-[20px] p-3 pr-5 transition hover:bg-white/[.04]">
+          {s && <Link to={`/live/${s.id}`} className="surface group flex items-center gap-4 rounded-[20px] p-3 pr-5 transition hover:bg-white/[.04]">
             <span className="relative h-16 w-28 shrink-0 overflow-hidden rounded-[12px]"><StreamVideo src={s.video} poster={s.poster} /></span>
-            <span className="min-w-0 flex-1"><span className="flex items-center gap-1.5 text-[12px] font-semibold text-tally"><Icon name="live" size={13} />Underlying stream is live</span><span className="line-clamp-2 block text-[15px] font-semibold leading-snug">{s.title}</span></span>
+            <span className="min-w-0 flex-1"><span className="flex items-center gap-1.5 text-[12px] font-semibold text-tally"><Icon name="live" size={13} />{onChain ? "Underlying stream" : "Underlying stream is live"}</span><span className="line-clamp-2 block text-[15px] font-semibold leading-snug">{s.title}</span></span>
             <span className="flex items-center gap-1 text-[13px] font-semibold text-fg-2 group-hover:text-fg-1">Watch<Icon name="arrowRight" size={14} className="transition-transform group-hover:translate-x-0.5" /></span>
-          </Link>
+          </Link>}
           <PerpPositions sym={p.sym} />
         </div>
         <OrderPanel perp={p} mark={mark} />

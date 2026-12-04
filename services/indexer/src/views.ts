@@ -6,6 +6,7 @@
  */
 import { parseFeedEvent, verifyFeedSig } from "./feed-score.ts";
 import type { AccountRow, Db, EventRow, Json } from "./db.ts";
+import { CHANGE_TOLERANCE_S, DAY_S, coinChange } from "./coin-stats.ts";
 
 export type Mode = "play" | "real";
 export type Side = "YES" | "NO";
@@ -55,6 +56,48 @@ export function closesIn(endMs: number, now: number): string {
 const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 
 /* ---------------- pure shapes ---------------- */
+
+/** The median gap (whole seconds) between the last `window` + 1 mark samples, or null with fewer than three samples. */
+export function markCadenceSecs(series: { time: number }[], window = 20): number | null {
+  const pts = series.slice(-(window + 1));
+  const gaps: number[] = [];
+  for (let i = 1; i < pts.length; i++) { const g = pts[i]!.time - pts[i - 1]!.time; if (g > 0) gaps.push(g); }
+  if (gaps.length < 2) return null;
+  gaps.sort((a, b) => a - b);
+  const mid = gaps.length >> 1;
+  return Math.round(gaps.length % 2 ? gaps[mid]! : (gaps[mid - 1]! + gaps[mid]!) / 2);
+}
+
+/** A coin_stats row (src/coin-stats.ts) with its 24 h reference sample. */
+export interface CoinStatsRow {
+  mint: string; holders: number | null; top: unknown[] | null; holders_at: number | null;
+  price: number | null; price_at: number | null; start_price: number | null; launched_at: number | null; migrated: boolean;
+  ref?: { at: number; price: number } | null; now?: number;
+}
+
+/** A stored holder count older than this (s) is stale: served as unknown (or the meta numbers), never as current. */
+export const HOLDERS_FRESH_S = 3600;
+
+/**
+ * A coin row's holders, top holders, price and change. Holders and top holders: the chain count (holdersSource "chain"), else
+ * numbers an admin published in meta ("meta"), else null (unknown; 0 is a real count). A chain count older than
+ * HOLDERS_FRESH_S (the loop has not managed to read the coin for an hour) is not served as current. change24h is a percent: against the
+ * price ~24 h ago (changeBasis "24h") or, for a coin younger than 24 h, since launch ("since_launch"); null when unknown.
+ */
+export function coinFigures(st: CoinStatsRow | undefined, m: Json | undefined): Json {
+  const out: Json = {};
+  const nowS = st?.now ?? Math.floor(Date.now() / 1000);
+  const fresh = !!st && st.holders != null && st.holders_at != null && nowS - Number(st.holders_at) <= HOLDERS_FRESH_S;
+  if (st && fresh) Object.assign(out, { holders: Number(st.holders), holdersSource: "chain", holdersAt: n(st.holders_at) * 1000, topHolders: Array.isArray(st.top) ? st.top : [] });
+  else if (typeof m?.holders === "number") Object.assign(out, { holders: m.holders, holdersSource: "meta", topHolders: (m.topHolders as unknown[]) ?? [] });
+  else Object.assign(out, { holders: null, topHolders: (m?.topHolders as unknown[]) ?? [] });
+  const ch = st ? coinChange({ price: st.price == null ? null : Number(st.price), priceAt: st.price_at == null ? null : Number(st.price_at), startPrice: st.start_price == null ? null : Number(st.start_price), launchedAt: st.launched_at == null ? null : Number(st.launched_at), migrated: !!st.migrated }, st.ref ?? null, nowS) : null;
+  if (ch) Object.assign(out, { change24h: +(ch.change * 100).toFixed(2), changeBasis: ch.basis, changeSince: ch.since * 1000 });
+  else if (typeof m?.change24h === "number") Object.assign(out, { change24h: m.change24h, changeBasis: "24h" });
+  else out.change24h = null;
+  if (st && st.price != null && !st.migrated) Object.assign(out, { price: Number(st.price), priceAt: n(st.price_at) * 1000 });
+  return out;
+}
 
 /** onair_calls HOUSE_VOID window (20 calls), cap (3 no-reveal voids) and cool-off (3600 s after the last void). */
 const HOUSE_VOID_MASK = 0xfffff;
@@ -453,21 +496,29 @@ export class Views {
         borrowPerHour: n(d.borrow_bps_hour) / 10_000,
         moment: n(d.kind) === 1,
         series,
+        // What the mark is and how often it moves, from the chain: the TWAP window PerpMarket.twap_window_secs (onair_perps TWAP_WINDOW_SECS
+        // at creation), the typical gap between MarkPoked samples, and when the last one landed (PerpMarket.last_mark_ts).
+        twapSecs: n(d.twap_window_secs) > 0 ? n(d.twap_window_secs) : null,
+        markEverySecs: markCadenceSecs(series),
+        lastMarkAt: n(d.last_mark_ts) > 0 ? ms(d.last_mark_ts) : null,
         settled: n(d.settle_kind) !== 0,
       });
     }
     return out;
   }
 
-  /* ---- coins (best effort: supply and holders live in the DBC pool, which is not indexed) ---- */
+  /* ---- coins: holders, top holders, price and change from the coin-stats loop (src/coin-stats.ts), read off the chain ---- */
 
   async coins(nowMs = Date.now()): Promise<Json[]> {
     const rows = await this.db.accountsByName("Coin");
-    const meta = await this.db.meta("coin", rows.map((r) => String(r.data.base_mint)));
+    const mints = rows.map((r) => String(r.data.base_mint));
+    const meta = await this.db.meta("coin", mints);
+    const stats = await this.coinStats(mints, Math.floor(nowMs / 1000));
     const out: Json[] = [];
     for (const r of rows) {
       const d = r.data;
       const m = meta.get(String(d.base_mint));
+      const st = stats.get(String(d.base_mint));
       const funds = await this.db.accountsByName("CreatorFund", "AND data->>'coin' = $2 ORDER BY (data->>'id')::bigint DESC LIMIT 1", [r.address]);
       const votes = await this.db.accountsByName("Vote", "AND data->>'coin' = $2 AND (data->>'status')::int = 0", [r.address]);
       const f = funds[0]?.data;
@@ -481,8 +532,7 @@ export class Views {
         pitch: (m?.pitch as string) ?? "",
         supply: n(m?.supply),
         maxSupply: n(m?.maxSupply ?? 800),
-        holders: n(m?.holders),
-        change24h: n(m?.change24h),
+        ...coinFigures(st, m),
         perks: (m?.perks as unknown[]) ?? [],
         votes: votes.map((v) => {
           const t = (v.data.tally as string[]).map(Number);
@@ -490,10 +540,25 @@ export class Views {
           return { id: v.address, q: String(vq[String(v.data.question_hash)] ?? "Holder vote"), options: ["Yes", "No"], split: total > 0 ? t[0]! / total : 0.5, endsIn: closesIn(ms(v.data.ends_at), nowMs), spawnsMarket: false };
         }),
         ...(f ? { fund: { title: String(m?.fundTitle ?? "Creator fund"), raised: sol(f.raised, n(d.mode)), goal: sol(f.goal, n(d.mode)), backers: n(f.backers) } } : {}),
-        topHolders: (m?.topHolders as unknown[]) ?? [],
       });
     }
     return out;
+  }
+
+  /** coin_stats rows of `mints` with the price sample nearest to 24 h before `nowS` (within CHANGE_TOLERANCE_S). */
+  async coinStats(mints: string[], nowS: number): Promise<Map<string, CoinStatsRow>> {
+    if (!mints.length) return new Map();
+    const rows = await this.db.q<CoinStatsRow>(
+      "SELECT mint, holders, top, holders_at, price, price_at, start_price, launched_at, migrated FROM coin_stats WHERE mint = ANY($1)",
+      [mints],
+    );
+    const target = nowS - DAY_S;
+    const refs = await this.db.q<{ mint: string; at: number; price: number }>(
+      "SELECT DISTINCT ON (mint) mint, at, price FROM coin_prices WHERE mint = ANY($1) AND at BETWEEN $2 AND $3 ORDER BY mint, abs(at - $4)",
+      [mints, target - CHANGE_TOLERANCE_S, target + CHANGE_TOLERANCE_S, target],
+    );
+    const rm = new Map(refs.map((x) => [x.mint, { at: Number(x.at), price: Number(x.price) }]));
+    return new Map(rows.map((x) => [x.mint, { ...x, ref: rm.get(x.mint) ?? null, now: nowS }]));
   }
 
   /* ---- vaults ---- */
@@ -620,11 +685,15 @@ export class Views {
       const total = right + n(d.votes_wrong) + n(d.votes_missed);
       const wallet = String(d.wallet);
       const m = meta.get(wallet);
+      // One Resolver account per wallet and pool: its own mode says the pool and the scale of its stake (Play points, or Real lamports).
+      const mode = n(d.mode);
       return {
         name: (m?.name as string) ?? short(wallet),
         wallet,
+        address: r.address,
+        mode: mode === 0 ? "play" : "real",
         tier: total >= 50 && right / Math.max(1, total) > 0.9 ? "Gold" : total >= 10 ? "Silver" : "Bronze",
-        stake: sol(d.stake, 0),
+        stake: sol(d.stake, mode),
         accuracy: total ? right / total : 0,
         votes: total,
         ...(m?.house ? { house: true } : {}),
@@ -739,6 +808,29 @@ export class Views {
       resolver: resolvers.length > 0,
       creator: creators.length > 0,
     };
+  }
+
+  /**
+   * The creator fees of one stream's calls settled at or after `sinceMs` (unix ms): the sum of creator_fee over the stored CallSettled events
+   * (they outlive the Call accounts the keeper closes). A call belongs to the stream by its CallOpened event, else its Call account. `fee` is
+   * SOL-equivalent at the stream's mode, `feeBase` the raw u64 sum, `calls` how many settled calls it covers.
+   */
+  async creatorFees(stream: string, sinceMs: number): Promise<{ stream: string; since: number; mode: Mode; fee: number; feeBase: string; calls: number }> {
+    const sinceS = Math.max(0, Math.floor(sinceMs / 1000));
+    const [row] = await this.db.q<{ fee: string | null; calls: number; mode: number | null }>(
+      `SELECT COALESCE(sum((s.data->>'creator_fee')::numeric), 0)::text AS fee, count(*)::int AS calls,
+              COALESCE((SELECT (a.data->>'mode')::int FROM accounts a WHERE a.name = 'Stream' AND a.address = $1),
+                       (SELECT (sc.data->>'mode')::int FROM events sc WHERE sc.name = 'StreamCreated' AND sc.data->>'stream' = $1 LIMIT 1), 0) AS mode
+         FROM (SELECT DISTINCT ON (x.data->>'call') x.data FROM events x
+                WHERE x.name = 'CallSettled' AND (x.data->>'settled_at')::bigint >= $2
+                  AND (EXISTS (SELECT 1 FROM events o WHERE o.name = 'CallOpened' AND o.data->>'call' = x.data->>'call' AND o.data->>'stream' = $1)
+                       OR EXISTS (SELECT 1 FROM accounts c WHERE c.name = 'Call' AND c.address = x.data->>'call' AND c.data->>'stream' = $1))
+                ORDER BY x.data->>'call') s`,
+      [stream, sinceS],
+    );
+    const mode = n(row?.mode);
+    const feeBase = /^\d+$/.test(String(row?.fee ?? "")) ? String(row!.fee) : "0";
+    return { stream, since: sinceS * 1000, mode: mode === 0 ? "play" : "real", fee: sol(feeBase, mode), feeBase, calls: n(row?.calls) };
   }
 
   /* ---- wallet holdings and leaderboard ---- */

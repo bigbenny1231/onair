@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useScroll, useTransform } from "framer-motion";
-import { api, useCatalogVersion, coins, compact, copy, fmt, listedCreators as creators, listedStreams, onChain, perps, segmentMarkets, streams, useApiList, useLiveCall, useMark, yesShare } from "@/data";
-import type { Category, Perp, Stream } from "@/data/types";
+import { api, useCatalogVersion, coins, compact, copy, fmt, listedCreators as creators, listedStreams, onChain, perps, segmentMarkets, streams, useApiList, useLiveCall, useMark, useOnAir, useOnAirCount, yesShare } from "@/data";
+import type { Category, Creator, Perp, Resolver, Stream } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { StreamTile } from "@/components/stream/StreamTile";
 import { CallCard } from "@/components/stream/CallCard";
@@ -23,13 +23,14 @@ import { ease, spring } from "@/design/tokens";
 
 const FEATURED_DEMO = ["botball", "pulse-main", "night-run"];
 /** The hero's streams: the demo picks where they are listed, else the first listed streams (solana mode lists only what is on chain). */
-const FEATURED = (() => { const f = FEATURED_DEMO.filter((id) => listedStreams.some((s) => s.id === id)); return (f.length >= Math.min(3, listedStreams.length) ? f : listedStreams.slice(0, 3).map((s) => s.id)); })();
+// Worked out on every render, not once at load: in solana mode the catalog (and so listedStreams) arrives after this module loads.
+const featuredIds = () => { const f = FEATURED_DEMO.filter((id) => listedStreams.some((s) => s.id === id)); return (f.length >= Math.min(3, listedStreams.length) ? f : listedStreams.slice(0, 3).map((s) => s.id)); };
 
 export default function Home() {
   useCatalogVersion(); // a creator's stream appears here for everyone
   return (
     <>
-      <Hero />
+      {featuredIds().length > 0 && <Hero />}
       <Page className="relative z-10 -mt-4 space-y-24 md:-mt-8 md:space-y-32">
         <StartShow />
         <ClosingSoon />
@@ -68,16 +69,20 @@ function StartShow() {
 
 /* ================= HERO ================= */
 function Hero() {
-  const [i, setI] = useState(0);
+  useCatalogVersion();
+  const FEATURED = featuredIds();
+  const [i0, setI] = useState(0);
+  const i = FEATURED.length ? i0 % FEATURED.length : 0;
   const s = streams.find((x) => x.id === FEATURED[i])!;
   const c = api.streams.creator(s.creatorId)!;
+  const onAir = useOnAir(s);
   const ref = useRef<HTMLDivElement>(null);
   const { scrollYProgress } = useScroll({ target: ref, offset: ["start start", "end start"] });
   const y = useTransform(scrollYProgress, [0, 1], [0, 140]);
   const scale = useTransform(scrollYProgress, [0, 1], [1.02, 1.14]);
   const fade = useTransform(scrollYProgress, [0, 0.7], [1, 0]);
   const ly = useTransform(scrollYProgress, [0, 1], [0, -60]);
-  useEffect(() => { const t = setTimeout(() => setI((x) => (x + 1) % FEATURED.length), 14000); return () => clearTimeout(t); }, [i]);
+  useEffect(() => { const t = setTimeout(() => setI((x) => (x + 1) % Math.max(1, FEATURED.length)), 14000); return () => clearTimeout(t); }, [i, FEATURED.length]);
   const nav = useNavigate();
   return (
     <section ref={ref} className="relative h-[82svh] min-h-[600px] overflow-hidden md:h-[88vh] md:min-h-[680px]">
@@ -97,12 +102,12 @@ function Hero() {
         <div className="grid items-end gap-8 lg:grid-cols-[1fr_400px]">
           <AnimatePresence mode="wait">
             <motion.div key={s.id} initial="a" animate="b" exit="c" variants={{ a: {}, b: { transition: { staggerChildren: 0.08 } }, c: {} }}>
-              <motion.div variants={{ a: { opacity: 0, y: 14 }, b: { opacity: 1, y: 0 }, c: { opacity: 0 } }}><OnAirBug viewers={s.viewers} segment={s.segment} steady={s.kind === "creator"} /></motion.div>
+              <motion.div variants={{ a: { opacity: 0, y: 14 }, b: { opacity: 1, y: 0 }, c: { opacity: 0 } }}><OnAirBug viewers={s.viewers} segment={s.segment} steady={s.kind === "creator"} onAir={onAir} /></motion.div>
               <motion.h1 variants={{ a: { opacity: 0, y: 40, filter: "blur(8px)" }, b: { opacity: 1, y: 0, filter: "blur(0px)", transition: { duration: 0.9, ease: ease.out } }, c: { opacity: 0, y: -10 } }} className="display mt-5 max-w-[900px] text-d1 text-balance">{s.title.split(" · ")[0]}</motion.h1>
               <motion.p variants={{ a: { opacity: 0, y: 14 }, b: { opacity: 1, y: 0 }, c: { opacity: 0 } }} className="mt-4 max-w-[520px] text-[17px] leading-relaxed text-fg-2 md:text-[19px]">{s.tagline}</motion.p>
               <motion.div variants={{ a: { opacity: 0, y: 14 }, b: { opacity: 1, y: 0 }, c: { opacity: 0 } }} className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-4">
                 <Button variant="primary" size="xl" onClick={() => nav(`/live/${s.id}`)}><Icon name="play" size={18} />Watch &amp; call</Button>
-                <div className="flex items-center gap-3"><CreatorMark name={c.name} hue={c.hue} size={42} live verified={c.verified} /><div className="text-[13px] leading-tight"><div className="font-semibold">{c.name}</div><div className="text-fg-3">{s.category} · {s.markets} markets</div></div></div>
+                <div className="flex items-center gap-3"><CreatorMark name={c.name} hue={c.hue} size={42} live={onAir} verified={c.verified} /><div className="text-[13px] leading-tight"><div className="font-semibold">{c.name}</div><div className="text-fg-3">{s.category} · {s.markets} markets</div></div></div>
               </motion.div>
             </motion.div>
           </AnimatePresence>
@@ -128,7 +133,7 @@ function HeroCall({ s }: { s: Stream }) {
   const yes = yesShare(call);
   return (
     <motion.div key={s.id} initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.smooth, delay: 0.4 }} className="glass hidden rounded-[24px] p-5 shadow-float lg:block">
-      <div className="flex items-center justify-between"><LiveBadge label="LIVE CALL" /><span className="num text-[12px] text-fg-3">{call.id}</span></div>
+      <div className="flex items-center justify-between">{call.status === "resolved" ? <span className="text-[11px] font-bold tracking-[.08em] text-fg-3">LAST CALL</span> : <LiveBadge label="LIVE CALL" />}<span className="num text-[12px] text-fg-3">{call.id}</span></div>
       <div className="mt-4 flex items-center gap-4"><CountdownRing call={call} size={62} /><div className="text-[18px] font-semibold leading-snug tracking-[-0.02em]">{call.question}</div></div>
       <SplitBar yes={yes} className="mt-5" />
       <div className="mt-4 grid grid-cols-2 gap-2">
@@ -210,6 +215,7 @@ function Trending() {
 function LeadMarket({ p }: { p: Perp }) {
   const s = streams.find((x) => x.id === p.streamId)!;
   const mark = useMark(p.sym, p.mark);
+  const onAir = useOnAir(s);
   const up = p.change24h >= 0;
   return (
     <Link to={`/markets/${p.sym}`} className="group block rounded-[24px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally">
@@ -217,7 +223,7 @@ function LeadMarket({ p }: { p: Perp }) {
         <img src={s.poster} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover opacity-25 transition-transform duration-[1.2s] ease-out group-hover:scale-105" />
         <div className="absolute inset-0 bg-gradient-to-t from-ink-1 via-ink-1/80 to-ink-1/30" />
         <div className="relative z-[2] flex h-full flex-col">
-          <div className="flex items-center gap-2"><LiveBadge /><span className="text-[12.5px] font-semibold text-fg-2">{s.title}</span></div>
+          <div className="flex items-center gap-2"><LiveBadge off={!onAir} /><span className="text-[12.5px] font-semibold text-fg-2">{s.title}</span></div>
           <div className="mt-auto pt-16">
             <div className="num flex items-center gap-1.5 text-[12px] font-semibold text-fg-3"><Icon name="perps" size={13} className="text-play" />{p.sym} · Odds Perp</div>
             <h3 className="mt-2 max-w-[460px] text-[26px] font-semibold leading-[1.1] tracking-[-0.03em] md:text-[30px]">{p.title}</h3>
@@ -244,14 +250,15 @@ function LiveGrid() {
   const [cat, setCat] = useState<(typeof CATS)[number]["k"]>("All");
   const list = listedStreams.filter((s) => !s.vertical && (cat === "All" || s.category === cat)).slice(0, 9);
   const count = (k: string) => listedStreams.filter((s) => k === "All" || s.category === k).length;
+  const live = useOnAirCount(listedStreams);
   return (
     <section>
-      <SectionHead n="03" kicker="Live now" title="Pick a stream. Call the moment." sub={`${listedStreams.length} streams on air · ${listedStreams.reduce((a, s) => a + s.markets, 0)} open markets`} to="/live" cta="Browse live" />
+      <SectionHead n="03" kicker="Live now" title="Pick a stream. Call the moment." sub={`${live} of ${listedStreams.length} streams on air · ${listedStreams.reduce((a, s) => a + s.markets, 0)} open markets`} to="/live" cta="Browse live" />
       <div role="tablist" aria-label="Categories" className="scrollbar-none -mx-4 mt-8 flex gap-2.5 overflow-x-auto px-4 pb-1 md:mx-0 md:grid md:grid-cols-7 md:px-0">
         {CATS.map((c) => { const on = cat === c.k; return (
           <button key={c.k} role="tab" aria-selected={on} onClick={() => setCat(c.k)} className={cn("press relative flex min-w-[104px] shrink-0 flex-col items-start gap-3 rounded-[18px] border p-3 text-left transition-colors md:min-w-0", on ? "border-white/25 bg-white/[.07]" : "border-line-1 bg-white/[.02] hover:border-line-2 hover:bg-white/[.04]")}>
             <IconTile name={c.icon} size={36} tone={c.tone} />
-            <span><span className="block text-[13.5px] font-semibold">{c.k}</span><span className="num block text-[11.5px] text-fg-3">{count(c.k)} live</span></span>
+            <span><span className="block text-[13.5px] font-semibold">{c.k}</span><span className="num block text-[11.5px] text-fg-3">{count(c.k)} {count(c.k) === 1 ? "stream" : "streams"}</span></span>
             {on && <motion.span layoutId="cat-on" transition={spring.snappy} className="absolute inset-x-4 -bottom-px h-[2px] rounded-full bg-tally" />}
           </button>); })}
       </div>
@@ -293,25 +300,45 @@ function CoinsSection() {
 /* ================= 05 CREATORS ================= */
 function CreatorsSection() {
   const toast = useUI((s) => s.toast);
-  const [following, setFollowing] = useState<Record<string, boolean>>({});
+  // Follows are per stream, signed to the indexer (the room's Follow does the same); mock mode keeps them on this page.
+  const [following, setFollowing] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState<string | null>(null);
+  useEffect(() => { let live = true; void api.streams.follows?.().then((f) => live && setFollowing(new Set(f)), () => undefined); return () => { live = false; }; }, []);
+  const toggle = async (c: Creator, sid: string) => {
+    const on = following.has(sid);
+    const set = (v: boolean) => setFollowing((f) => { const n = new Set(f); if (v) n.add(sid); else n.delete(sid); return n; });
+    if (!api.streams.follow || !api.streams.unfollow) { set(!on); if (!on) toast({ title: `Following ${c.name}`, body: "Live alerts aren't available yet", tone: "neutral" }); return; }
+    if (busy) return;
+    setBusy(sid);
+    try { await (on ? api.streams.unfollow(sid) : api.streams.follow(sid)); set(!on); if (!on) toast({ title: `Following ${c.name}`, body: "You'll get a ping when they go live", tone: "neutral" }); }
+    catch (e) { toast({ title: "Couldn't update your follow", body: (e as Error).message, tone: "no" }); }
+    setBusy(null);
+  };
   const ref = useRef<HTMLDivElement>(null);
   return (
     <section>
-      <SectionHead n="05" kicker="Creators" title="Bonded. Verified. On air." sub={<>Every creator posts a fair-play bond (exposure capped at 80% of it) and can launch a Show Coin. <Link to="/studio/start" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Become a creator</Link></>} right={<RailControls target={ref} />} />
+      <SectionHead n="05" kicker="Creators" title="Bonded. Verified. On air." sub={<>Every creator can post a fair-play bond (exposure capped at a share of it) and launch a Show Coin. <Link to="/studio/start" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Become a creator</Link></>} right={<RailControls target={ref} />} />
       <div ref={ref} className="scrollbar-none -mx-4 mt-8 flex snap-x gap-4 overflow-x-auto px-4 pb-2 md:-mx-8 md:px-8">
-        {creators.map((c) => { const s = streams.find((x) => x.creatorId === c.id); const on = following[c.id]; return (
-          <div key={c.id} className="surface relative flex w-[236px] shrink-0 snap-start flex-col items-center rounded-[22px] px-5 pb-5 pt-6 text-center">
-            <Link to={s ? `/live/${s.id}` : "/live"} aria-label={`Watch ${c.name}`} className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally"><CreatorMark name={c.name} hue={c.hue} size={76} live={!!s} verified={c.verified} /></Link>
-            <div className="mt-3 flex items-center gap-1.5 text-[15px] font-semibold">{c.name}</div>
-            <div className="text-[12.5px] text-fg-3">@{c.handle}</div>
-            <div className="mt-4 grid w-full grid-cols-2 divide-x divide-line-1 rounded-[14px] bg-white/[.025] py-2.5 ring-1 ring-line-1">
-              <div><div className="num text-[14px] font-semibold">{fmt(c.bond)} SOL</div><div className="flex items-center justify-center gap-1 text-[11px] text-fg-3"><Icon name="bond" size={11} />bond</div></div>
-              <div><div className="num flex items-center justify-center gap-1 text-[14px] font-semibold">{c.coin ? <><Coin sym={c.coin} size={15} />${c.coin}</> : "—"}</div><div className="text-[11px] text-fg-3">coin</div></div>
-            </div>
-            <Button size="sm" variant={on ? "ghost" : "secondary"} className="mt-4 w-full" onClick={() => { setFollowing((f) => ({ ...f, [c.id]: !on })); if (!on) toast({ title: `Following ${c.name}`, tone: "neutral" }); }}>{on ? <><Icon name="check" size={14} />Following</> : <><Icon name="bell" size={14} />Follow</>}</Button>
-          </div>); })}
+        {creators.map((c) => <CreatorCard key={c.id} c={c} following={following} busy={busy} onToggle={toggle} />)}
       </div>
     </section>
+  );
+}
+function CreatorCard({ c, following, busy, onToggle }: { c: Creator; following: Set<string>; busy: string | null; onToggle: (c: Creator, sid: string) => void }) {
+  const s = listedStreams.find((x) => x.creatorId === c.id);
+  const onAir = useOnAir(s);
+  const on = !!s && following.has(s.id);
+  return (
+    <div className="surface relative flex w-[236px] shrink-0 snap-start flex-col items-center rounded-[22px] px-5 pb-5 pt-6 text-center">
+      <Link to={s ? `/live/${s.id}` : "/live"} aria-label={`Watch ${c.name}`} className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally"><CreatorMark name={c.name} hue={c.hue} size={76} live={onAir} verified={c.verified} /></Link>
+      <div className="mt-3 flex items-center gap-1.5 text-[15px] font-semibold">{c.name}</div>
+      <div className="text-[12.5px] text-fg-3">@{c.handle}{s && !onAir ? " · off air" : ""}</div>
+      <div className="mt-4 grid w-full grid-cols-2 divide-x divide-line-1 rounded-[14px] bg-white/[.025] py-2.5 ring-1 ring-line-1">
+        <div><div className="num text-[14px] font-semibold">{c.bond > 0 ? `${fmt(c.bond, c.bond < 10 ? 2 : 1)} SOL` : "None"}</div><div className="flex items-center justify-center gap-1 text-[11px] text-fg-3"><Icon name="bond" size={11} />{c.bond > 0 ? "bond" : "no bond posted"}</div></div>
+        <div><div className="num flex items-center justify-center gap-1 text-[14px] font-semibold">{c.coin ? <><Coin sym={c.coin} size={15} />${c.coin}</> : "—"}</div><div className="text-[11px] text-fg-3">coin</div></div>
+      </div>
+      <Button size="sm" variant={on ? "ghost" : "secondary"} className="mt-4 w-full" disabled={!s || busy === s.id} onClick={() => s && onToggle(c, s.id)}>{on ? <><Icon name="check" size={14} />Following</> : <><Icon name="bell" size={14} />Follow</>}</Button>
+    </div>
   );
 }
 
@@ -321,6 +348,9 @@ function ProofBand() {
   // Demo: the sample rows below. On chain: the latest calls the indexer has settled, or an empty state.
   const [recent, setRecent] = useState<{ id: string; question: string; outcome?: "YES" | "NO"; voided?: boolean }[] | undefined>();
   useEffect(() => { if (onChain) void api.proof.recent?.(5).then(setRecent).catch(() => setRecent([])); }, []);
+  const [resolvers, setResolvers] = useState<Resolver[] | undefined>();
+  useEffect(() => { let live = true; void api.resolvers.list().then((r) => live && setResolvers(r), () => live && setResolvers([])); return () => { live = false; }; }, []);
+  const panel = (resolvers ?? []).filter((r) => r.status !== "cooldown");
   const feed: readonly (readonly [string, string, string, string])[] = onChain ? (recent ?? []).map((c) => [c.id, c.question, c.voided ? "VOID" : c.outcome ?? "", ""] as const) : SAMPLE_FEED;
   return (
     <section className="relative overflow-hidden rounded-[32px] border border-line-1 bg-[radial-gradient(120%_120%_at_0%_0%,rgba(35,229,161,.09),transparent_45%),radial-gradient(90%_90%_at_100%_100%,rgba(255,79,26,.10),transparent_50%),#09090c] p-6 md:p-12">
@@ -351,10 +381,10 @@ function ProofBand() {
           <div className="flex flex-col justify-between gap-4 rounded-[20px] border border-line-1 bg-black/30 p-5">
             <div>
               <div className="text-micro uppercase text-fg-3">Resolver panel</div>
-              <div className="mt-3 flex -space-x-2">{["panel-7", "panel-2", "panel-9", "panel-4", "panel-11"].map((s) => <Identicon key={s} seed={s} kind="resolver" size={36} className="rounded-[11px] ring-2 ring-ink-0" />)}</div>
-              <p className="mt-3 text-[13px] leading-relaxed text-fg-3">Five staked resolvers and two vision models. Wrong votes are slashed.</p>
+              {panel.length > 0 && <div className="mt-3 flex -space-x-2">{panel.slice(0, 5).map((r) => <Identicon key={r.name} seed={r.name} kind="resolver" size={36} className="rounded-[11px] ring-2 ring-ink-0" />)}</div>}
+              <p className="mt-3 text-[13px] leading-relaxed text-fg-3">{!resolvers ? "Loading resolvers…" : panel.length ? `${panel.length} staked ${panel.length === 1 ? "resolver" : "resolvers"} can be drawn onto a dispute panel. Wrong votes are slashed.` : "No resolvers have staked yet. Disputes wait for a staked panel."}</p>
             </div>
-            <Link to="/live/hilo" className="press group flex h-11 items-center justify-center gap-2 rounded-[14px] bg-fg-1 text-[14px] font-semibold text-ink-0 hover:bg-white">Watch a call settle<Icon name="arrowRight" size={15} className="transition-transform group-hover:translate-x-0.5" /></Link>
+            <Link to={`/live/${(listedStreams.find((x) => x.id === "hilo") ?? listedStreams[0])?.id ?? ""}`} className="press group flex h-11 items-center justify-center gap-2 rounded-[14px] bg-fg-1 text-[14px] font-semibold text-ink-0 hover:bg-white">Watch a call settle<Icon name="arrowRight" size={15} className="transition-transform group-hover:translate-x-0.5" /></Link>
           </div>
         </div>
       </div>
@@ -377,7 +407,7 @@ function HowItWorks() {
           </motion.li>
         ))}
       </ol>
-      <div className="mt-8 flex justify-center"><Button variant="primary" size="lg" onClick={() => nav("/live/botball")}>Make your first call<Icon name="arrowRight" size={16} /></Button></div>
+      <div className="mt-8 flex justify-center"><Button variant="primary" size="lg" onClick={() => nav(listedStreams.some((x) => x.id === "botball") ? "/live/botball" : listedStreams[0] ? `/live/${listedStreams[0].id}` : "/live")}>Make your first call<Icon name="arrowRight" size={16} /></Button></div>
     </section>
   );
 }

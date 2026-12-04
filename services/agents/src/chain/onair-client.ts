@@ -499,7 +499,17 @@ export class OnairClient {
    * 1232 bytes without. Returns the map for SendOptions.lookupTables.
    */
   async ensureLookupTable(authority: TransactionSigner, addresses: readonly string[]): Promise<Record<string, string[]>> {
-    const recent = await this.rpc.getSlot({ commitment: "finalized" }).send();
+    // The newest block before the newest finalized slot: the bank's own slot (a single-node validator finalizes at once, so a simulation can run
+    // on exactly that bank) is not yet in its SlotHashes, and a skipped slot never is (devnet skips some); the lookup table program refuses
+    // either ("<slot> is not a recent slot"). getBlocks lists only slots that produced a block.
+    const fin = await this.rpc.getSlot({ commitment: "finalized" }).send();
+    let recent = fin > 0n ? fin - 1n : fin;
+    try {
+      const from = fin > 32n ? fin - 32n : 0n;
+      const blocks = fin > 0n ? await this.rpc.getBlocks(from, fin - 1n, { commitment: "finalized" }).send() : [];
+      const last = blocks.length ? blocks[blocks.length - 1] : undefined;
+      if (last !== undefined) recent = BigInt(last);
+    } catch { /* an RPC without getBlocks: the slot before finalized, as before */ }
     const slotBytes = u64le(recent);
     const [table, bump] = await getProgramDerivedAddress({ programAddress: ADDRESS_LOOKUP_TABLE_PROGRAM, seeds: [base58Decode(authority.address), slotBytes] });
     const metas = (): { address: Address; role: AccountRole; signer?: TransactionSigner }[] => [

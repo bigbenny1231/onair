@@ -42,7 +42,8 @@ export function Chip({ className, tone = "neutral", children, ...r }: HTMLAttrib
   return <span className={cn("inline-flex h-6 w-fit items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12px] font-semibold", t, className)} {...r}>{children}</span>;
 }
 
-export function LiveBadge({ className, label = "LIVE" }: { className?: string; label?: string }) {
+export function LiveBadge({ className, label = "LIVE", off = false }: { className?: string; label?: string; /** the stream is off air: a grey "Off air" tag instead */ off?: boolean }) {
+  if (off) return <span className={cn("inline-flex h-[22px] items-center gap-1.5 rounded-[6px] bg-black/55 px-2 text-[11px] font-bold tracking-[.08em] text-white/70 ring-1 ring-white/10 backdrop-blur-md", className)}><span className="h-1.5 w-1.5 rounded-full bg-white/40" />OFF AIR</span>;
   return <span className={cn("inline-flex h-[22px] items-center gap-1.5 rounded-[6px] bg-tally px-2 text-[11px] font-bold tracking-[.08em] text-white shadow-[0_0_20px_-2px_rgba(255,79,26,.7)]", className)}><span className="live-dot h-1.5 w-1.5 rounded-full bg-white" />{label}</span>;
 }
 

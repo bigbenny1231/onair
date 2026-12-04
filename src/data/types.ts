@@ -80,6 +80,12 @@ export interface Perp {
   /** On chain (wave 1h): open notional cap per side at a 50% price, and the notional each side can still open at the mark (mode units). */
   oiCap?: number;
   room?: { long: number; short: number };
+  /** The window (s) the mark averages the pm-AMM price over (PerpMarket.twap_window_secs); unset when no source says. */
+  twapSecs?: number | null;
+  /** How often a new mark lands (s): the median gap between recent mark samples (the mock ticks every second); unset = unknown. */
+  markEverySecs?: number | null;
+  /** When the last mark landed (unix ms, PerpMarket.last_mark_ts); unset = unknown. */
+  lastMarkAt?: number | null;
 }
 export interface PerpQuote { notional: number; openFee: number; knockOut: number; maxGain: number; maxGainAt: number; borrowPerHour: number; maxLev: number; lev: number }
 
@@ -87,6 +93,8 @@ export interface PerpQuote { notional: number; openFee: number; knockOut: number
 export interface PerkTier { tier: string; name: string; hold: number; desc: string; icon: "chat" | "vote" | "spark" | "gift" | "studio" }
 export interface Vote {
   id: string; q: string; options: [string, string]; split: number; endsIn: string; spawnsMarket: boolean;
+  /** Solana mode: when the vote ends (unix ms, from the chain). */
+  endsAt?: number;
   /** Solana mode: the vote on chain (a holder's tokens are locked on a side until it ends). */
   chain?: { open: boolean; passed?: boolean; canExecute: boolean; /** A passed spend vote (holder fund or holder base): it can be paid out once its payee timelock ran, and a holder with 1% of the supply may veto it while it runs. */ spend?: { canPay: boolean; canVeto: boolean; timelockEndsAt?: number; /** the vote is still open: a veto staked now counts twice and decides when the vote is settled */ vetoWhileOpen?: boolean; /** while open: the stake still counts twice (false in the vote's last 5 minutes, when it counts once) */ vetoDoubles?: boolean; vetoed?: boolean; /** the wallet staked tokens against it (held in the vote's escrow) and whether the lock ran out so they can be taken back */ vetoStaked?: boolean; canReleaseVeto?: boolean }; /** the wallet's own lock: side, and whether it can take its tokens back */ mine?: { option: number; canUnlock: boolean }; /** yes and no tokens locked, whole tokens */ tally: [number, number] };
 }
@@ -98,6 +106,8 @@ export interface Coin {
   pitchAt?: number;
   supply: number; maxSupply: number; // in millions of tokens; maxSupply is the graduation point
   holders: number; change24h: number;
+  /** What change24h measures (Solana mode): the last 24 h, or since launch for a coin younger than a day. Unset = 24 h. */
+  changeBasis?: "24h" | "since_launch";
   perks: PerkTier[]; votes: Vote[];
   fund?: {
     title: string; raised: number; goal: number; backers: number;
@@ -105,6 +115,11 @@ export interface Coin {
     chain?: ChainFundState;
   };
   topHolders: { name: string; amount: number }[];
+  /**
+   * Solana mode: which figures have a real source yet. A figure marked false is unknown (shown as "—", not as 0): supply and
+   * maxSupply until the coin's DBC pool was read, holders and change24h when the indexer has no number for them. Unset = all known (mock).
+   */
+  known?: { supply?: boolean; holders?: boolean; change24h?: boolean };
 }
 
 /** A creator fund on chain (a viewer challenge is one with a single milestone). */
@@ -180,7 +195,7 @@ export interface Ride {
 export interface ShowQuestion { q: string; answer: Side; salt: string; hash?: string; /** Bridge-judged calls: the game template and its params, published with the question text so the relay can hand the call to the creator's Bridge. */ template?: string; params?: Record<string, unknown> }
 export interface ShowPack { id: string; title: string; root: string; questions: ShowQuestion[]; committedAt: number; /** Solana mode: whether the sealed backup reached the indexer (the pack always stays on this device). */ backup?: { state: "saved" | "failed"; reason?: string; at: number } }
 export type ResolverTier = "Bronze" | "Silver" | "Gold";
-export interface Resolver { name: string; tier: ResolverTier; stake: number; accuracy: number; votes: number; house?: boolean; you?: boolean; status: "active" | "panel" | "cooldown" }
+export interface Resolver { name: string; tier: ResolverTier; stake: number; accuracy: number; votes: number; house?: boolean; you?: boolean; status: "active" | "panel" | "cooldown"; /** Solana mode: the pool the stake sits in (Play stakes points, Real stakes wrapped SOL); `stake` is SOL-equivalent either way. */ mode?: Mode }
 export interface Dispute { /** Solana mode: a bond or reward the ruling parked in the escrow for this wallet (SOL-equivalent): claim_dispute_refund pulls it. */ refundDue?: number; id: string; callId: string; question: string; bond: number; opener: string; status: "open" | "upheld" | "rejected"; endsAt: number; votes: { uphold: number; reject: number }; panel: number; marketSubject?: boolean; /** The stream of the disputed call, when this app knows it (the stream room lists its challenges). */ streamId?: string }
 
 export interface BotballTick { kind: "botball"; t: number; ball: [number, number]; cars: { team: "red" | "blue"; x: number; y: number; a: number }[]; score: { red: number; blue: number } }

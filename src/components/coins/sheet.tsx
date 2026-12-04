@@ -1,9 +1,9 @@
 /** Show Coin buy flow + sheet. Lives in the lazily-loaded overlay chunk (and the coin page). */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, coinPx, coinPxFmt, coins, compact, fmt, money, pxPer1K, realModeLine, useWallet } from "@/data";
+import { api, catalogMemo, coinPx, coinPxFmt, coins, compact, fmt, money, pxPer1K, realModeLine, useWallet } from "@/data";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
@@ -13,7 +13,7 @@ import { Ticker } from "@/components/ui/Ticker";
 import { HoldButton } from "@/components/ui/HoldButton";
 import { Sheet } from "@/components/ui/Sheet";
 import { Segmented } from "@/components/ui";
-import { costIn, levelOf, momentsFor, useShowCoin } from "./model";
+import { canAct, changeLabel, changePeriod, changeTone, costIn, holdersLabel, levelOf, momentsFor, useShowCoin } from "./model";
 import { HolderMomentCard, LevelPill, RisksDisclosure, ShowCoinTip, TierLadder, tint } from "./index";
 
 /* ================= buy ================= */
@@ -31,7 +31,9 @@ export function CoinBuy({ sym, focus, onBought, className }: { sym: string; focu
   const amt = pick === "custom" ? custom : (targets.find((t) => t.i === pick)?.cost ?? 0);
   const roundAmt = amt;
   const sol = mode === "play" ? roundAmt / 100 : roundAmt;
-  const q = useMemo(() => api.coins.quote(c.sym, sol), [c.sym, sol]);
+  // Worked out again when the coin's pool arrives (useShowCoin re-renders on that), not only when the amount changes.
+  const [quoteOf] = useState(() => catalogMemo((s: string, x: number) => api.coins.quote(s, x)));
+  const q = quoteOf(c.sym, sol);
   const after = held + q.tokens; const lvlAfter = levelOf(c, after);
   const newly = c.perks.filter((_, i) => i > lvl.idx && i <= lvlAfter.idx);
   const short = w.balance[mode] < roundAmt;
@@ -48,7 +50,7 @@ export function CoinBuy({ sym, focus, onBought, className }: { sym: string; focu
             <div className="num mt-1 text-[17px] font-semibold tracking-[-0.02em]">{money(t.cost, mode)}</div>
             <div className="mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-fg-3">{t.p.name}</div>
           </button>); })}
-        {!targets.length && <div className="col-span-2 rounded-[14px] bg-white/[.03] p-3 text-[13px] text-fg-2">You're at the top level. Buy more any time to back {v.cr.name}.</div>}
+        {!targets.length && <div className="col-span-2 rounded-[14px] bg-white/[.03] p-3 text-[13px] text-fg-2">{v.c.perks.length ? <>You're at the top level. Buy more any time to back {v.cr.name}.</> : <>No holder levels set yet. Buy any amount to back {v.cr.name}.</>}</div>}
       </div>
       <button type="button" onClick={() => setPick("custom")} className={cn("mt-2 flex h-11 w-full items-center gap-2 rounded-[12px] px-3 text-[13px] ring-1 transition", pick === "custom" ? "bg-white/[.06] ring-white/20" : "bg-white/[.02] text-fg-3 ring-line-1")}>
         <span className="font-semibold">Custom</span>
@@ -87,7 +89,8 @@ export function CoinSell({ sym, className }: { sym: string; className?: string }
   const [share, setShare] = useState(50);
   const [st, setSt] = useState<"idle" | "pending" | "done">("idle");
   const tokens = Math.floor((held * share) / 100);
-  const q = useMemo(() => api.coins.sellQuote(c.sym, tokens), [c.sym, tokens]);
+  const [quoteOf] = useState(() => catalogMemo((s: string, n: number) => api.coins.sellQuote(s, n)));
+  const q = quoteOf(c.sym, tokens);
   const out = mode === "play" ? q.sol * 100 : q.sol;
   const lvlAfter = levelOf(c, held - tokens);
   const lost = c.perks.filter((_, i) => i <= lvl.idx && i > lvlAfter.idx);
@@ -152,27 +155,29 @@ function CoinSheetBody({ sym, streamId, focus }: { sym: string; streamId?: strin
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><h2 className="num text-[24px] font-semibold tracking-[-0.03em]">${sym}</h2><span className="rounded-full px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-[.1em]" style={{ color: c.hue, background: tint(c.hue, 14) }}>Show Coin</span><ShowCoinTip /></div>
         <div className="num mt-0.5 flex flex-wrap items-center gap-x-2 text-[12.5px] text-fg-3">
           <span className="font-semibold text-fg-1"><Ticker value={coinPx(sym, mode)} format={coinPxFmt(mode)} flash /> {mode === "play" ? "pts" : "SOL"}<span className="font-normal text-fg-3"> / 1K</span></span>
-          <span className={cn("font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}% 24h</span>
-          <span>{fmt(c.holders)} holders</span>
+          <span className={cn("font-semibold", changeTone(c))}>{changeLabel(c)} {changePeriod(c)}</span>
+          <span>{holdersLabel(c, fmt)} holders</span>
         </div>
       </div>
     </div>
   );
-  const lead = <p className="mt-4 text-[19px] font-semibold leading-snug tracking-[-0.02em] md:text-[21px]">Back {cr.name}. <span className="text-fg-2">Hold ${sym} to unlock perks in their streams.</span></p>;
+  const lead = <p className="mt-4 text-[19px] font-semibold leading-snug tracking-[-0.02em] md:text-[21px]">Back {cr.name}. <span className="text-fg-2">{c.perks.length ? <>Hold ${sym} to unlock perks in their streams.</> : <>Hold ${sym} to back their show.</>}</span></p>;
   const status = (
     <div className="rounded-[16px] p-3.5 ring-1" style={{ background: tint(c.hue, 7), ["--tw-ring-color" as string]: tint(c.hue, 22) }}>
-      <div className="flex items-center justify-between gap-2"><span className="text-[12.5px] text-fg-3">You hold <b className="num font-semibold text-fg-1">{fmt(held)}</b> ${sym}</span><LevelPill c={c} idx={lvl.idx} size="sm" /></div>
-      <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[.08]"><motion.div className="h-full rounded-full" style={{ background: c.hue }} initial={{ width: 0 }} animate={{ width: `${lvl.prog}%` }} transition={spring.smooth} /></div>
-      <div className="mt-1.5 text-[12px] text-fg-3">{lvl.next ? <>{compact(lvl.toNext)} more to <b className="font-semibold text-fg-2">{lvl.next.tier}</b> · {lvl.next.name.toLowerCase()}</> : "Top level. Thanks for backing them."}</div>
+      <div className="flex items-center justify-between gap-2"><span className="text-[12.5px] text-fg-3">You hold <b className="num font-semibold text-fg-1">{fmt(held)}</b> ${sym}</span>{c.perks.length > 0 && <LevelPill c={c} idx={lvl.idx} size="sm" />}</div>
+      {c.perks.length > 0 && <>
+        <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[.08]"><motion.div className="h-full rounded-full" style={{ background: c.hue }} initial={{ width: 0 }} animate={{ width: `${lvl.prog}%` }} transition={spring.smooth} /></div>
+        <div className="mt-1.5 text-[12px] text-fg-3">{lvl.next ? <>{compact(lvl.toNext)} more to <b className="font-semibold text-fg-2">{lvl.next.tier}</b> · {lvl.next.name.toLowerCase()}</> : "Top level. Thanks for backing them."}</div>
+      </>}
     </div>
   );
-  const moments = (
+  const moments = ms.length ? (
     <div>
-      <div className="mb-2 flex items-center gap-2 text-[10.5px] font-bold uppercase tracking-[.12em] text-fg-3"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />{streamId ? "Live in this stream" : "Live for holders now"}</div>
-      <div className="space-y-2">{ms.map((m) => <HolderMomentCard key={m.id} c={c} m={m} unlocked={lvl.idx >= m.level} streamId={streamId} dense />)}</div>
+      <div className="mb-2 flex items-center gap-2 text-[10.5px] font-bold uppercase tracking-[.12em] text-fg-3"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Holder votes open now</div>
+      <div className="space-y-2">{ms.map((m) => <HolderMomentCard key={m.id} c={c} m={m} unlocked={canAct(m, held, lvl.idx)} streamId={streamId} dense />)}</div>
     </div>
-  );
-  const ladder = <div><div className="mb-2 flex items-center justify-between"><span className="text-[10.5px] font-bold uppercase tracking-[.12em] text-fg-3">Holder levels</span><span className="text-[11.5px] text-fg-4">Costs from the live price</span></div><TierLadder c={c} held={held} mode={mode} focus={focus} /></div>;
+  ) : null;
+  const ladder = !c.perks.length ? null : <div><div className="mb-2 flex items-center justify-between"><span className="text-[10.5px] font-bold uppercase tracking-[.12em] text-fg-3">Holder levels</span><span className="text-[11.5px] text-fg-4">Costs from the live price</span></div><TierLadder c={c} held={held} mode={mode} focus={focus} /></div>;
   const buy = <CoinTrade sym={sym} focus={focus} onBought={onBought} />;
   const footer = (
     <div className="mt-5 flex items-center justify-between gap-3 border-t border-line-1 pt-4">

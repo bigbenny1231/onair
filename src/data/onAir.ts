@@ -1,6 +1,7 @@
 /**
  * Solana mode: which of the app's streams are actually on chain. The indexer's catalog names the stream accounts by app id
- * (their slug label); only those streams are listed as on air, with their real open-market count and no sample viewer count
+ * (their slug label); only those streams are listed, with their real open-market count and no sample viewer count. Listed is
+ * not live: whether a listed stream is on air right now is useOnAir's call (house feed, an open or recent call, your own session)
  * (the relay's presence fills that in). The sample creator streams stay out of a chain build, so nothing is shown as live
  * that has no calls behind it. When the catalog names none yet, the house streams are listed (they are the ones the devnet
  * box runs).

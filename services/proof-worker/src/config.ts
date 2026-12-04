@@ -39,7 +39,14 @@ export interface Config {
   studio: {
     budget: { dailyLamports: number; perWalletCalls: number; lamportsPerCall: number; walletShare: number; bondMultiple: number; minBondLamports: number; file: string };
     ipLimit: { burst: number; refillS: number };
-    ingest: "livekit" | "rtmp";
+    ingest: "livekit" | "rtmp" | "mediamtx";
+    /**
+     * MediaMTX media server (PROOF_MEDIAMTX_RTSP): creators publish to MediaMTX (OBS over RTMP, a phone over WHIP), viewers watch its HLS,
+     * and the worker reads each session's frames back over RTSP. Takes precedence over LiveKit and the worker's own RTMP gate.
+     */
+    mediamtx: { rtspBase: string; publicRtmp: string; publicWhip?: string; publicHls?: string; apiUrl?: string; /** PROOF_MEDIAMTX_API_PASS: Basic worker:<pass> on MediaMTX's control API */ apiPass?: string; /** PROOF_MEDIAMTX_TRANSCODER_PASS: MediaMTX's FFmpeg (phone audio to AAC) publishes to <stream address> over RTSP as transcoder:<pass> */ transcoderPass?: string; /** PROOF_MAX_LIVE_WHIP: phones live at once (each costs one AAC FFmpeg in the mediamtx container); 0 = no cap */ maxLiveWhip: number } | null;
+    /** Live sessions are written here and reloaded at start, so a restart does not drop an open session (D). */
+    sessionFile: string;
     livekitInput: "rtmp" | "whip";
     rtmp: { listenUrl: string; publicUrl: string; portBase: number; ports: number };
     coreProgramId: string;
@@ -109,7 +116,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     studio: env.PROOF_STUDIO === "on"
       ? {
           ipLimit: { burst: num(env.PROOF_STUDIO_IP_BURST, 30, "PROOF_STUDIO_IP_BURST", 1), refillS: num(env.PROOF_STUDIO_IP_REFILL_S, 2, "PROOF_STUDIO_IP_REFILL_S", 1) },
-          ingest: lkUrl ? "livekit" : "rtmp",
+          ingest: s(env.PROOF_MEDIAMTX_RTSP) ? "mediamtx" : lkUrl ? "livekit" : "rtmp",
+          mediamtx: s(env.PROOF_MEDIAMTX_RTSP)
+            ? {
+                rtspBase: s(env.PROOF_MEDIAMTX_RTSP)!.replace(/\/+$/, ""),
+                publicRtmp: (s(env.PROOF_PUBLIC_RTMP) ?? "").replace(/\/+$/, ""),
+                publicWhip: s(env.PROOF_PUBLIC_WHIP)?.replace(/\/+$/, ""),
+                publicHls: s(env.PROOF_PUBLIC_HLS)?.replace(/\/+$/, ""),
+                apiUrl: s(env.PROOF_MEDIAMTX_API)?.replace(/\/+$/, ""),
+                apiPass: s(env.PROOF_MEDIAMTX_API_PASS) ?? undefined,
+                transcoderPass: s(env.PROOF_MEDIAMTX_TRANSCODER_PASS) ?? undefined,
+                maxLiveWhip: num(env.PROOF_MAX_LIVE_WHIP, 10, "PROOF_MAX_LIVE_WHIP", 0),
+              }
+            : null,
+          sessionFile: env.PROOF_STUDIO_SESSION_FILE ?? `${env.PROOF_DATA_DIR ?? "/data"}/studio-sessions.json`,
           livekitInput: env.PROOF_STUDIO_LIVEKIT_INPUT === "whip" ? "whip" : "rtmp",
           rtmp: {
             listenUrl: env.PROOF_STUDIO_RTMP_LISTEN ?? "rtmp://0.0.0.0:{port}/live/{streamKey}",
@@ -156,6 +176,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   if (cfg.livekit && cfg.livekit.listenUrl.includes("{streamKey}") && !cfg.livekit.pushUrl.includes("{streamKey}")) {
     throw new Error("PROOF_RTMP_PUSH_URL must contain {streamKey} (the listener only accepts a publisher that uses it), e.g. rtmp://host:{port}/live/{streamKey}");
+  }
+  const mtx = cfg.studio?.mediamtx;
+  if (mtx) {
+    if (!/^rtsp:\/\//.test(mtx.rtspBase)) throw new Error("PROOF_MEDIAMTX_RTSP must be rtsp://host:port (MediaMTX's internal RTSP listener)");
+    // a host is required: OBS and the app are handed this server, and "rtmp://:1955" or "rtmp:///" would reach nothing
+    if (!/^rtmps?:\/\/[^/:]+/.test(mtx.publicRtmp)) throw new Error("PROOF_MEDIAMTX_RTSP needs PROOF_PUBLIC_RTMP, the RTMP server OBS dials (rtmp://<public host>:<port>)");
+    // MediaMTX's control API is behind its HTTP auth (deploy/mediamtx.yml): without the password every kick would be refused
+    if (mtx.apiUrl && !mtx.apiPass) throw new Error("PROOF_MEDIAMTX_API needs PROOF_MEDIAMTX_API_PASS (the worker's password on MediaMTX's control API)");
+    if (mtx.apiPass && mtx.apiPass.length < 16) throw new Error("PROOF_MEDIAMTX_API_PASS must be at least 16 characters");
+    if (mtx.publicWhip && !/^https?:\/\//.test(mtx.publicWhip)) throw new Error("PROOF_PUBLIC_WHIP must be an http(s) URL");
+    // a phone's WHIP publish reaches viewers only through MediaMTX's FFmpeg (Opus -> AAC), whose RTSP publish the worker allows with this password
+    if (mtx.publicWhip && !mtx.transcoderPass) throw new Error("PROOF_PUBLIC_WHIP needs PROOF_MEDIAMTX_TRANSCODER_PASS (the password of MediaMTX's AAC transcoder, MEDIAMTX_TRANSCODER_PASS in deploy/.env)");
+    if (mtx.transcoderPass && mtx.transcoderPass.length < 16) throw new Error("PROOF_MEDIAMTX_TRANSCODER_PASS must be at least 16 characters");
+    if (mtx.publicHls && !/^https?:\/\//.test(mtx.publicHls)) throw new Error("PROOF_PUBLIC_HLS must be an http(s) URL");
   }
   if (cfg.studio && chain === "solana" && !cfg.payerKeypair) {
     throw new Error("PROOF_STUDIO=on with PROOF_CHAIN=solana needs a dedicated PROOF_PAYER_KEYPAIR (it pays FrameRoot rent; never the feed key)");

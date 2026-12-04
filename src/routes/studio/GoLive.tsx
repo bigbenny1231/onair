@@ -7,7 +7,7 @@ import { HoldButton } from "@/components/ui/HoldButton";
 import { Lamp } from "@/components/brand/Logo";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
-import { cameraSupported, phoneHold, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, swapPhoneStream, whipConfigured, type Facing } from "@/lib/phoneCamera";
+import { cameraSupported, keepScreenOn, letScreenSleep, phoneHold, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopPhoneSession, swapPhoneStream, whipConfigured, WhipRefused, type Facing, type PhoneSession } from "@/lib/phoneCamera";
 import { Field, StepRows } from "./shared";
 
 /** Go live: encoder details (OBS or Streamlabs), the game feed, the phone camera, and the on-air switch. */
@@ -26,6 +26,8 @@ export function GoLive() {
   const [camError, setCamError] = useState<string | null>(null);
   const [camBusy, setCamBusy] = useState(false);
   const [phoneLive, setPhoneLive] = useState(() => !!phoneHold().session);
+  const [phoneDropped, setPhoneDropped] = useState(false);
+  const [sending, setSending] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const sample = st.source !== "chain";
@@ -36,10 +38,13 @@ export function GoLive() {
   const needBond = sample && !bondOk;
   const kind = st.profile?.kind;
   const gameCreator = kind === "Game stream" || kind === "Game show";
-  const steps = ["Paste the server URL and stream key into OBS or Streamlabs", "Start streaming from your encoder", hashing ? "Onair picks up the feed and starts hashing frames every 2 s" : "Onair picks up the feed"];
+  // MediaMTX: the session's key rides in the server URL (MediaMTX's documented OBS form) and the OBS stream key field stays empty.
+  const obs = ing?.obs;
+  const steps = [obs ? "Paste the server URL into OBS or Streamlabs and leave the stream key empty" : "Paste the server URL and stream key into OBS or Streamlabs", "Start streaming from your encoder", hashing ? "Onair picks up the feed and starts hashing frames every 2 s" : "Onair picks up the feed"];
   const poster = own?.stream.poster;
   // A worker that takes video over RTMP only has no WHIP address, so the phone camera has nowhere to send: that card is not shown.
-  const noPhoneVideo = !sample && !!ing && (ing.kind === "rtmp" || (!!st.streamKey && !ing.whipUrl));
+  // MediaMTX says before a session whether it takes WHIP (GET /studio/config "whip"), so the camera can be started before going live.
+  const noPhoneVideo = !sample && !!ing && (ing.kind === "rtmp" || (ing.kind === "mediamtx" && !ing.whip && !ing.whipUrl) || (!!st.streamKey && !ing.whipUrl));
 
   // Keep the preview in step with the camera stream.
   useEffect(() => {
@@ -65,6 +70,50 @@ export function GoLive() {
     setPhone(null);
     setCamOn(true);
   };
+  // Leaving Studio with the camera on but not sending: stop it, so the camera light does not stay on. A live publish keeps it (End stops it).
+  useEffect(() => () => { if (!phoneHold().session) swapPhoneStream(null); }, []);
+
+  /** The phone's publish dropped (connection failed): end that session, keep the camera, offer Reconnect. */
+  const onPhoneDrop = () => {
+    stopPhoneSession();
+    letScreenSleep();
+    setPhoneLive(false);
+    setPhoneDropped(true);
+    toast({ title: "Your phone stopped sending video", body: "Check your connection, then tap Reconnect", tone: "no" });
+  };
+
+  /** Publishes the held camera to the session's WHIP address. True only once the stream server took it. */
+  const publishPhone = async (): Promise<boolean> => {
+    const cur = api.studio.state();
+    const url = cur.ingest?.whipUrl;
+    const camera = phoneHold().stream;
+    if (!url || !camera) return false;
+    setSending(true);
+    setCamError(null);
+    let session: PhoneSession | null = null;
+    let dropped = false;
+    const onFail = () => {
+      dropped = true;
+      if (session && phoneHold().session === session) onPhoneDrop(); // a stale session (already replaced or ended) is ignored
+    };
+    try {
+      // MediaMTX takes "publisher:<key>" as the bearer token; LiveKit takes the stream key itself
+      session = await publishWhip(url, camera, cur.ingest?.whipToken ?? cur.streamKey, { onFail });
+      if (dropped) { session.stop(); throw new Error("the connection failed"); }
+      setPhoneSession(session);
+      setPhoneLive(true);
+      setPhoneDropped(false);
+      keepScreenOn();
+      return true;
+    } catch (e) {
+      // OBS already live, or too many phones: the server's own words say what to do
+      setCamError(e instanceof WhipRefused ? e.message : `The phone couldn't start sending video: ${(e as Error).message}`);
+      return false;
+    } finally {
+      setSending(false);
+    }
+  };
+
   const toggleCam = () => {
     const next = !camOn;
     phoneHold().stream?.getVideoTracks().forEach((t) => { t.enabled = next; });
@@ -82,21 +131,12 @@ export function GoLive() {
       return;
     }
     // Read after the go-live: the WHIP address only exists once the worker has opened the session (before, the screen could not know it).
+    const sent = await publishPhone();
     const cur = api.studio.state();
-    const url = cur.ingest?.whipUrl;
-    const camera = phoneHold().stream;
-    if (url && camera) {
-      try {
-        setPhoneSession(await publishWhip(url, camera, cur.streamKey));
-        setPhoneLive(true);
-      } catch (e) {
-        setCamError(`The phone couldn't start sending video: ${(e as Error).message}`);
-      }
-    }
     // "Preview only" is the sample build's note; on chain the honest state is "waiting for your encoder" (see the On air section).
     setPreviewOnly(sample && !whipConfigured(cur));
     setBusy("done");
-    toast({ title: "Stream key ready", body: url && camera ? "Your phone is sending video" : "Start your encoder to go on air", tone: "tally" });
+    toast({ title: "Stream key ready", body: sent ? "Your phone is sending video" : "Start your encoder to go on air", tone: "tally" });
     setTimeout(() => setBusy("idle"), 1200);
   };
 
@@ -109,7 +149,9 @@ export function GoLive() {
       toast({ title: (e as Error).message, tone: "no" });
     }
     releasePhone();
+    letScreenSleep();
     setPhoneLive(false);
+    setPhoneDropped(false);
     setPreviewOnly(false);
     setPhone(null);
     setCamOn(true);
@@ -122,11 +164,14 @@ export function GoLive() {
         <div className="surface rounded-[24px] p-5 md:p-6">
           <Micro>1 · OBS or Streamlabs</Micro>
           <div className="mt-3 space-y-4">
-            {st.ingestUrl ? <Field label="Server URL" value={st.ingestUrl} mono /> : null}
-            {ing?.whipUrl && <Field label="WHIP URL" value={ing.whipUrl} mono secret />}
-            {st.streamKey ? <Field label="Stream key" value={st.streamKey} mono secret /> : <div className="rounded-[14px] border border-dashed border-line-2 p-4 text-[13px] text-fg-3">{st.ingestUrl ? "Your stream key appears here when you go live. It's new every session." : "Your server URL and stream key appear here when you go live. The key is new every session."}</div>}
+            {obs ? <Field label="Server URL" value={obs.server} mono secret /> : st.ingestUrl ? <Field label="Server URL" value={st.ingestUrl} mono /> : null}
+            {ing?.whipUrl && <Field label="WHIP URL" value={ing.whipUrl} mono secret={!ing.whipToken} />}
+            {ing?.whipUrl && ing.whipToken && <Field label="WHIP bearer token" value={ing.whipToken} mono secret />}
+            {obs ? <p className="text-[12.5px] leading-relaxed text-fg-3">Stream key: leave it empty. Your key is already in the server URL, so keep that URL private. It's new every session.</p>
+              : st.streamKey ? <Field label="Stream key" value={st.streamKey} mono secret /> : <div className="rounded-[14px] border border-dashed border-line-2 p-4 text-[13px] text-fg-3">{st.ingestUrl ? "Your stream key appears here when you go live. It's new every session." : "Your server URL and stream key appear here when you go live. The key is new every session."}</div>}
           </div>
-          <p className="mt-3 text-[12.5px] leading-relaxed text-fg-3">In OBS: Settings &gt; Stream &gt; Service: Custom{ing?.whipUrl || ing?.kind === "livekit" ? " (RTMP) or WHIP" : ""}. Nothing is on air until your encoder is sending.</p>
+          {st.encoderBlockedBy === "phone" && <p role="alert" className="mt-4 rounded-[14px] bg-no/10 p-3.5 text-[13px] leading-relaxed text-fg-1 ring-1 ring-no/25">Your phone is live; stop it to stream from OBS.</p>}
+          <p className="mt-3 text-[12.5px] leading-relaxed text-fg-3">In OBS: Settings &gt; Stream &gt; Service: Custom{ing?.whipUrl || ing?.whip || ing?.kind === "livekit" ? " (RTMP) or WHIP" : ""}. Nothing is on air until your encoder is sending.</p>
           <Micro className="mt-7">2 · Then</Micro>
           <div className="mt-3"><StepRows steps={steps} done={st.live && st.streamKey ? 3 : st.streamKey ? 1 : 0} /></div>
         </div>
@@ -158,7 +203,14 @@ export function GoLive() {
                   </>}
             </div>
           )}
+          {/* Went live first, or the publish dropped: send the held camera to this session (same publish as going live). */}
+          {st.streamKey && ing?.whipUrl && phone && !phoneLive && (
+            <div className="mt-3">
+              <Button onClick={() => void publishPhone()} disabled={sending} className="min-h-10"><Icon name="live" size={15} />{sending ? "Connecting…" : phoneDropped ? "Reconnect" : "Send phone video"}</Button>
+            </div>
+          )}
           {phone && phoneLive && <p className="mt-2 text-[12px] text-fg-3">Flip the camera after you end the stream.</p>}
+          {!camError && st.encoderBlockedBy === "obs" && <p role="alert" className="mt-4 rounded-[14px] bg-no/10 p-3.5 text-[13px] leading-relaxed text-fg-1 ring-1 ring-no/25">Your OBS stream is live; stop it to go live from the phone.</p>}
           {camError && <p role="alert" className="mt-4 rounded-[14px] bg-no/10 p-3.5 text-[13px] leading-relaxed text-fg-1 ring-1 ring-no/25">{camError}</p>}
         </div>}
 
@@ -206,8 +258,8 @@ export function GoLive() {
           </div>
           <div className="flex flex-wrap gap-2 p-4">
             {sample || !ing
-              ? <><Chip><Icon name="live" size={12} />LiveKit ingress · RTMPS or WHIP</Chip><Chip><Icon name="hash" size={12} />Frame hash every 2 s</Chip><Chip tone="yes"><Icon name="proof" size={12} />{sample ? "Grade M proofs" : "Frame-checked calls"}</Chip></>
-              : <><Chip><Icon name="live" size={12} />{ing.kind === "livekit" ? `LiveKit ingress · RTMP${ing.whipUrl ? " or WHIP" : ""}` : "Onair RTMP ingest"}</Chip>{ing.proof === "running" && <Chip><Icon name="hash" size={12} />Frame hash every 2 s</Chip>}<Chip tone={ing.frameRoots ? "yes" : "neutral"}><Icon name="proof" size={12} />{ing.frameRoots ? "Frame roots posted on chain" : "Frame roots kept by the proof worker"}</Chip></>}
+              ? <><Chip><Icon name="live" size={12} />OBS over RTMP or this phone's camera</Chip><Chip><Icon name="hash" size={12} />Frame hash every 2 s</Chip><Chip tone="yes"><Icon name="proof" size={12} />{sample ? "Grade M proofs" : "Frame-checked calls"}</Chip></>
+              : <><Chip><Icon name="live" size={12} />{ing.kind === "livekit" ? `LiveKit ingress · RTMP${ing.whipUrl ? " or WHIP" : ""}` : ing.kind === "mediamtx" ? `RTMP${ing.whip || ing.whipUrl ? " or phone camera" : ""} · viewers watch live` : "Onair RTMP ingest"}</Chip>{ing.proof === "running" && <Chip><Icon name="hash" size={12} />Frame hash every 2 s</Chip>}<Chip tone={ing.frameRoots ? "yes" : "neutral"}><Icon name="proof" size={12} />{ing.frameRoots ? "Frame roots posted on chain" : "Frame roots kept by the proof worker"}</Chip></>}
           </div>
         </div>
         <p className="mt-3 flex items-start gap-1.5 text-[12px] text-fg-3"><Icon name="info" size={13} className="mt-px shrink-0" />Playing a supported game? Connect it for signed-feed (Grade F) calls.</p>

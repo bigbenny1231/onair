@@ -18,15 +18,24 @@ export * from "./timing";
 export * from "./fixtures";
 import { creators as fxCreators, streams as fxStreams } from "./fixtures";
 import { loadOnAir, onAirStreams } from "./onAir";
-import { applyGates, bumpCatalog, mergeIndexed } from "./dynamic";
+import { applyGates, bumpCatalog, dropSampleCoins, dropSampleStreamCoins, mergeIndexed } from "./dynamic";
 import { coins as fxCoins } from "./fixtures";
-export { useCatalogVersion } from "./dynamic";
+export { catalogMemo, useCatalogVersion } from "./dynamic";
 // What the lists show (Home, Live, search). Solana mode lists only the streams the indexer's catalog names (see onAir.ts) and their
 // creators, plus the streams and Show Coins that exist only on the indexer (dynamic.ts, refreshed about every 10 s so a creator's stream and coin
 // appear for everyone); `streams` and `creators` stay the full fixtures for lookups by id. Mock mode: the fixtures as they are.
 const INDEXER = import.meta.env.VITE_INDEXER_URL as string | undefined;
 const onAir = DATA_SOURCE === "solana" ? await loadOnAir(INDEXER) : undefined;
 const fixtures = { streams: fxStreams, creators: fxCreators, coins: fxCoins };
+// Solana mode: nothing sample is shown as if it were on chain. The sample creators' bonds and the sample coins' perks, votes, holders and fund
+// are cleared before the indexer's numbers are merged in (a creator with no Creator account reads "No bond posted"; a coin shows only what its creator set).
+if (DATA_SOURCE === "solana") {
+  for (const c of fxCreators) Object.assign(c, { bond: 0, exposure: 0, exposureCap: 0 });
+  for (const c of fxCoins) { Object.assign(c, { perks: [], votes: [], topHolders: [], holders: 0, change24h: 0 }); delete c.fund; }
+}
+// A chain build lists only the Show Coins the chain has: the sample coins go before the catalog is merged in, and so do the demo symbols on the
+// fixture streams (a house channel's "BOTS" must not pick up a creator's real $BOTS: mergeHouse sets the coin its Stream account holds).
+if (DATA_SOURCE === "solana") { dropSampleCoins(fixtures); dropSampleStreamCoins(fixtures, onAir?.catalog); }
 if (onAir?.catalog?.streams.length) { mergeIndexed(fixtures, onAir.catalog, onAir.rows ?? [], onAir.coinRows, onAir.creatorRows); applyGates(fxStreams, onAir.catalog, onAir.rows ?? []); }
 const listedNow = (o: NonNullable<typeof onAir>, reset: boolean) => onAirStreams(fxStreams, o, reset);
 const creatorsOf = (list: Stream[]) => fxCreators.filter((c) => list.some((s) => s.creatorId === c.id));
@@ -55,7 +64,10 @@ if (onAir && INDEXER && typeof window !== "undefined") {
   setInterval(() => void refresh(), 10_000);
 }
 export { slippageBps, setSlippageBps, onSlippage, SLIPPAGE_CHOICES } from "./settings";
-export { DATA_SOURCE, demoFallback, onChain, copy, realFunds, realModeLine } from "./source";
+export { DATA_SOURCE, demoFallback, onChain, chainName, copy, realFunds, realModeLine, NO_DEMO, serverStatus } from "./source";
+import { onServerStatus, serverStatus as readServerStatus } from "./source";
+/** "retrying" while a devnet build can't reach the Onair server (it keeps asking with backoff instead of showing demo data). */
+export function useServerStatus() { return useSyncExternalStore(onServerStatus, readServerStatus, readServerStatus); }
 export type * from "./types";
 
 // Only the layer that runs is loaded: the mock (and its engine timers) never ships in or runs from a chain build.
@@ -174,6 +186,67 @@ export function useHouseOnline(streamId: string | undefined) {
   return on;
 }
 
+/** How long after its newest call a creator stream still reads as on air (the indexer's own "went live" gap, LIVE_GAP_MS). */
+export const RECENT_CALL_MS = 10 * 60_000;
+const callSeen = new Map<string, { open: boolean; at: number; read: number }>();
+const callReads = new Map<string, Promise<void>>();
+/** Read a stream's newest call from the indexer (shared by every tile that shows the stream, at most every 10 s). */
+function readRecentCall(id: string): Promise<void> {
+  const seen = callSeen.get(id);
+  if (!api.streams.recentCall || (seen && Date.now() - seen.read < 10_000)) return Promise.resolve();
+  let p = callReads.get(id);
+  if (!p) {
+    p = api.streams.recentCall(id).then((c) => { callSeen.set(id, c ? { ...c, read: Date.now() } : { open: false, at: 0, read: Date.now() }); }, () => undefined).finally(() => callReads.delete(id));
+    callReads.set(id, p);
+  }
+  return p;
+}
+/** Whether a stream is on air right now, from what actually runs (pure: used by useOnAir and tests). */
+export function onAirNow(s: Pick<Stream, "id" | "kind">, at = Date.now()): boolean {
+  if (DATA_SOURCE !== "solana") return true; // the mock engine runs every stream
+  if (s.kind === "house" && api.house.online?.(s.id)) return true; // the house feed is flowing
+  const st = api.studio.state();
+  if (st.live && (st.streamId === s.id || api.studio.own()?.stream.id === s.id)) return true; // your own stream: the proof worker sees frames
+  const c = callSeen.get(s.id);
+  return !!c && (c.open || (c.at > 0 && at - c.at < RECENT_CALL_MS)); // an open call, or one in the last 10 minutes
+}
+/**
+ * Live status of a stream: in solana mode a house channel is on air while its house feed flows, a creator stream while the indexer shows an
+ * open or recent call (or, for your own stream, while the proof worker has your session). Everything else is off air. Mock: always on air.
+ */
+export function useOnAir(s: Pick<Stream, "id" | "kind"> | undefined): boolean {
+  const id = s?.id, kind = s?.kind;
+  const read = () => (id && kind ? onAirNow({ id, kind }) : false);
+  const [on, set] = useState(read);
+  useEffect(() => {
+    set(read());
+    if (!id || DATA_SOURCE !== "solana") return;
+    let live = true;
+    const poll = () => { if (typeof document !== "undefined" && document.hidden) return; void readRecentCall(id).then(() => live && set(read())); };
+    poll();
+    const tick = setInterval(() => set(read()), 1000);
+    const fetchT = setInterval(poll, 15_000);
+    return () => { live = false; clearInterval(tick); clearInterval(fetchT); };
+  }, [id, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  return on;
+}
+
+/** How many of `list` are on air now (the same test as useOnAir), for "N on air" counts. Mock: all of them. */
+export function useOnAirCount(list: Stream[]): number {
+  const count = () => (DATA_SOURCE === "solana" ? list.filter((s) => onAirNow(s)).length : list.length);
+  const [n, set] = useState(count);
+  useEffect(() => {
+    set(count());
+    if (DATA_SOURCE !== "solana") return;
+    const fetchAll = () => { if (!(typeof document !== "undefined" && document.hidden)) for (const s of list) void readRecentCall(s.id); };
+    fetchAll();
+    const tick = setInterval(() => set(count()), 2000);
+    const fetchT = setInterval(fetchAll, 15_000);
+    return () => { clearInterval(tick); clearInterval(fetchT); };
+  }, [list, list.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  return n;
+}
+
 /** While a house stream is on screen: ping the runner that someone watches, and return why it has no call yet (if it says). */
 export function useHouseWatch(streamId: string | undefined, active = true): string | undefined {
   const [note, set] = useState<string | undefined>();
@@ -203,7 +276,7 @@ export function useVaultLog(vault?: string, max = 20) {
 export const fmt = (n: number, d = 0) => n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 export const compact = (n: number) => (Math.abs(n) >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : Math.abs(n) >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : Math.abs(n) >= 1e4 ? `${(n / 1e3).toFixed(1)}K` : fmt(n));
 /** amount in the mode's unit → label */
-export const money = (v: number, mode: Mode, d?: number) => (mode === "play" ? `${fmt(Math.round(v))} pts` : `${fmt(v, d ?? (Math.abs(v) < 10 ? 3 : 2))} SOL`);
+export const money = (v: number, mode: Mode, d?: number) => (!Number.isFinite(v) ? "—" : mode === "play" ? `${fmt(Math.round(v))} pts` : `${fmt(v, d ?? (Math.abs(v) < 10 ? 3 : 2))} SOL`);
 export const pct = (v: number, d = 0) => `${v.toFixed(d)}%`;
 /** Parimutuel multiplier for a side at today's pools. The 2% fee comes from the losing pool, so it never drops below 1. */
 export const multiplier = (c: LiveCall, side: "YES" | "NO") => api.calls.multiplier(c, side);
@@ -222,14 +295,21 @@ export function phaseClock(c: LiveCall): { endsAt: number; total: number } {
 /** Show Coin price per 1K tokens in the active mode's unit (1K tokens = the first holder level, so it's the price people actually think in). */
 export const coinPx = (sym: string, mode: Mode) => api.coins.price(sym) * 1e3 * (mode === "play" ? 100 : 1);
 /** Format a per-token SOL price as a per-1K label in the active mode. */
-export const pxPer1K = (solPerToken: number, mode: Mode) => { const v = solPerToken * 1e3 * (mode === "play" ? 100 : 1); return mode === "play" ? `${fmt(v, v < 100 ? 1 : 0)} pts` : `${v.toFixed(3)} SOL`; };
-export const coinPxLabel = (sym: string, mode: Mode) => pxPer1K(api.coins.price(sym), mode);
-export const coinPxFmt = (mode: Mode) => (v: number) => (mode === "play" ? fmt(v, v < 100 ? 1 : 0) : v.toFixed(3));
+export const pxPer1K = (solPerToken: number, mode: Mode) => { const v = solPerToken * 1e3 * (mode === "play" ? 100 : 1); if (!(v > 0)) return "—"; return mode === "play" ? `${smallPx(v, 1) ?? fmt(v, v < 100 ? 1 : 0)} pts` : `${smallPx(v) ?? v.toFixed(3)} SOL`; };
+/** A fresh curve's price can sit far below the usual decimals: two significant digits rather than a rounded 0.000. */
+const smallPx = (v: number, below = 0.01) => (v > 0 && v < below ? v.toPrecision(2) : undefined);
+export const coinPxLabel = (sym: string, mode: Mode) => (api.coins.graduated?.(sym) ? "Graduated" : pxPer1K(api.coins.price(sym), mode));
+/** A price of 0 is one not read yet (Solana mode, before the pool): "—", never a price of zero. */
+export const coinPxFmt = (mode: Mode) => (v: number) => (!(v > 0) ? "—" : smallPx(v) ?? (mode === "play" ? fmt(v, v < 100 ? 1 : 0) : v.toFixed(3)));
 /** SOL needed (from the current curve) to end up holding `tokens` more. Binary search on the quote. */
 export const costForTokens = (sym: string, tokens: number) => {
   if (tokens <= 0) return 0;
+  // No price yet (Solana mode, before the coin's pool is read): no cost rather than the search's upper bound.
+  if (!(api.coins.quote(sym, 0.001).tokens > 0)) return NaN;
   let lo = 0, hi = 1;
   while (api.coins.quote(sym, hi).tokens < tokens && hi < 1e6) hi *= 2;
+  // Even the search's cap does not buy that many (past the end of the curve, or a pool that stops swapping): no cost ("—"), never ~1e6 SOL.
+  if (api.coins.quote(sym, hi).tokens < tokens) return NaN;
   for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (api.coins.quote(sym, mid).tokens < tokens) lo = mid; else hi = mid; }
   return hi;
 };

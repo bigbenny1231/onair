@@ -116,13 +116,13 @@ function memStorage() {
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 }
 
-function setup(o: { calls?: Route; credit?: Route; config?: Route; text?: Route; relay?: Route; screen?: Route; mode?: Mode; audience?: string; agentsAudience?: string; indexer?: Route; storage?: ReturnType<typeof memStorage> } = {}) {
+function setup(o: { start?: Route; stop?: Route; calls?: Route; credit?: Route; config?: Route; text?: Route; relay?: Route; screen?: Route; mode?: Mode; audience?: string; agentsAudience?: string; indexer?: Route; storage?: ReturnType<typeof memStorage>; routes?: Record<string, Route> } = {}) {
   const port = fakePort();
   let md: Mode = o.mode ?? "play";
   const http = fakeHttp({
     "/studio/config": o.config ?? (() => ({ body: { feedKeys: [WORKER_KEY], ingest: "rtmp" } })),
-    "/studio/streams/stop": () => ({ body: { stopped: true } }),
-    "/studio/streams$": () => ({ body: { streamKey: "key-abc-123456", ingestUrl: "rtmp://127.0.0.1:1955/live", kind: "rtmp", streamId: "studio-1" } }),
+    "/studio/streams/stop": o.stop ?? (() => ({ body: { stopped: true } })),
+    "/studio/streams$": o.start ?? (() => ({ body: { streamKey: "key-abc-123456", ingestUrl: "rtmp://127.0.0.1:1955/live", kind: "rtmp", streamId: "studio-1" } })),
     "/studio/streams/key-abc-123456": () => ({ body: { running: true, frames: 4, lastFrameAt: T0 * 1000 } }),
     "/studio/calls": o.calls ?? ((b) => ({ body: { callId: JSON.parse(b.message).payload.callId } })),
     ...(o.credit ? { "/studio/credit": o.credit } : {}),
@@ -130,6 +130,7 @@ function setup(o: { calls?: Route; credit?: Route; config?: Route; text?: Route;
     ...(o.text ? { "/studio/text": o.text } : {}),
     ...(o.relay ? { "/bridges/": o.relay } : {}),
     ...(o.indexer ? { "/v1/questions$": o.indexer } : {}),
+    ...(o.routes ?? {}),
   });
   const s = createSolanaStudio({
     port, mode: { get: () => md, subscribe: () => () => {} }, proofUrl: "http://proof.test", feedKeyPins: [WORKER_KEY], agentsUrl: o.screen || o.text ? "http://agents.test" : undefined,
@@ -137,6 +138,53 @@ function setup(o: { calls?: Route; credit?: Route; config?: Route; text?: Route;
   });
   return { port, http, ...s, setMode: (m: Mode) => { md = m; } };
 }
+
+describe("creator earnings from the indexer", () => {
+  const feesRoute = (body: (stream: string, since: number) => unknown, status = 200) => (_b: unknown, url: string) => {
+    const m = /\/v1\/streams\/([^/]+)\/creator-fees\?since=(\d+)/.exec(url)!;
+    return { body: body(m[1]!, Number(m[2])), status };
+  };
+  it("reads the stream's 30-day creator fees from the indexer's creator-fees route; markets and coin stay unknown", async () => {
+    const asked: number[] = [];
+    const { port, http, studio } = setup({
+      indexer: () => ({ body: { ok: true } }),
+      routes: { "/v1/streams/[^/]+/creator-fees": feesRoute((stream, since) => (asked.push(since), { stream, since, mode: "play", fee: 0.025, feeBase: "2500000", calls: 2 })) },
+    });
+    expect(studio.state().fees30dKnown).toEqual({ calls: false, markets: false, coin: false });
+    await studio.goLive();
+    await port.connect();
+    studio.subscribe(() => {});
+    await vi.waitFor(() => expect(studio.state().fees30dKnown?.calls).toBe(true));
+    expect(studio.state().fees30d).toEqual({ calls: 0.025, markets: 0, coin: 0 });
+    // since = 30 days before the chain clock, and no global capped event list is read any more
+    expect(asked[0]).toBe(T0 * 1000 - 30 * 86_400_000);
+    expect(http.calls.some((c) => c.url.includes("/v1/events"))).toBe(false);
+  });
+  it("a failed route leaves the call fees unknown (shown as \u2014), never a zero that reads as known", async () => {
+    const { port, studio, http } = setup({
+      indexer: () => ({ body: { ok: true } }),
+      routes: { "/v1/streams/[^/]+/creator-fees": feesRoute(() => ({ error: "busy" }), 503) },
+    });
+    await studio.goLive();
+    await port.connect();
+    studio.subscribe(() => {});
+    await vi.waitFor(() => expect(http.calls.some((c) => c.url.includes("/creator-fees"))).toBe(true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(studio.state().fees30dKnown).toEqual({ calls: false, markets: false, coin: false });
+  });
+  it("an answer for another mode than the one on screen is not shown", async () => {
+    const { port, studio, http } = setup({
+      indexer: () => ({ body: { ok: true } }),
+      routes: { "/v1/streams/[^/]+/creator-fees": feesRoute((stream) => ({ stream, mode: "real", fee: 4 })) },
+    });
+    await studio.goLive();
+    await port.connect();
+    studio.subscribe(() => {});
+    await vi.waitFor(() => expect(http.calls.some((c) => c.url.includes("/creator-fees"))).toBe(true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(studio.state().fees30dKnown?.calls).toBe(false);
+  });
+});
 
 describe("audience binding", () => {
   it("signs the worker's audience into every request to it, and into none for the agents", async () => {
@@ -203,6 +251,38 @@ describe("Go live", () => {
     await studio.endLive();
     expect(http.calls.some((c) => c.url.endsWith("/studio/streams/stop") && JSON.parse(c.body.message).payload.streamKey === "key-abc-123456")).toBe(true);
     expect(studio.state()).toMatchObject({ live: false, streamKey: undefined, ingest: { proof: "off" } });
+  });
+
+  it("ends the session here even when the worker answers 502 (restarting): the key and on-air state are cleared, the error is clear", async () => {
+    const { http, studio } = setup({ stop: () => ({ status: 502, body: { error: "bad gateway" } }) });
+    await studio.goLive();
+    expect(studio.state().streamKey).toBe("key-abc-123456");
+    await expect(studio.endLive()).rejects.toThrow(/off air here, but the proof worker didn't confirm the stop/);
+    expect(studio.state()).toMatchObject({ live: false, streamKey: undefined, ingest: { proof: "off" } });
+    // nothing is left to stop: a second End sends no request with the old key
+    const stops = http.calls.filter((c) => c.url.endsWith("/studio/streams/stop")).length;
+    await studio.endLive();
+    expect(http.calls.filter((c) => c.url.endsWith("/studio/streams/stop")).length).toBe(stops);
+  });
+
+  it("MediaMTX: knows WHIP before going live, then keeps the WHIP token, the HLS URL and the OBS fields of the session", async () => {
+    const server = `rtmp://203.0.113.5:1955/${STREAM_PLAY}?user=publisher&pass=k3yk3yk3yk3yk3yk3yk3yk3y`;
+    const { port, studio } = setup({
+      config: () => ({ body: { feedKeys: [WORKER_KEY], ingest: "mediamtx", whip: true } }),
+      start: () => ({ body: { streamKey: "k3yk3yk3yk3yk3yk3yk3yk3y", ingestUrl: server, obs: { server, streamKey: "" }, whipUrl: `https://box.test/whip/src/${STREAM_PLAY}/whip`, whipToken: "publisher:k3yk3yk3yk3yk3yk3yk3yk3y", hlsUrl: `https://box.test/hls/${STREAM_PLAY}/index.m3u8`, kind: "mediamtx", streamId: "studio-2" } }),
+    });
+    await port.connect();
+    studio.subscribe(() => {});
+    await new Promise((r) => setTimeout(r, 50));
+    expect(studio.state().ingest).toMatchObject({ kind: "mediamtx", whip: true, proof: "off" });
+    await studio.goLive();
+    expect(studio.state()).toMatchObject({
+      streamKey: "k3yk3yk3yk3yk3yk3yk3yk3y", ingestUrl: server,
+      ingest: { kind: "mediamtx", whip: true, whipUrl: `https://box.test/whip/src/${STREAM_PLAY}/whip`, whipToken: "publisher:k3yk3yk3yk3yk3yk3yk3yk3y", hlsUrl: `https://box.test/hls/${STREAM_PLAY}/index.m3u8`, obs: { server, streamKey: "" }, proof: "running" },
+    });
+    await studio.endLive();
+    expect(studio.state().ingest).toMatchObject({ kind: "mediamtx", proof: "off" });
+    expect(studio.state().ingest?.whipToken).toBeUndefined();
   });
 
   it("says plainly when the proof worker is down", async () => {
@@ -315,8 +395,8 @@ describe("Launch coin", () => {
     const it = studio.launchCoin({ sym: "KETTLE", name: "Kettle Club", pitch: "Vote on the next stall.", mode: "play" });
     for (;;) { const r = await it.next(); if (r.done) break; steps.push(r.value.step); }
     expect(steps).toHaveLength(5);
-    expect(seen).toMatchObject({ action: "screen_coin", authority: OWNER, payload: { mint: "FqUwnBMN1shpeqKVm7W5fN73tvrjVr19TQFFgkoFFzhq", name: "Kettle Club", symbol: "KETTLE", uri: "https://meta.test/KETTLE" } });
-    expect(port.registerCoin).toHaveBeenCalledWith(expect.objectContaining({ name: "Kettle Club", symbol: "KETTLE", uri: "https://meta.test/KETTLE", mode: "play" }));
+    expect(seen).toMatchObject({ action: "screen_coin", authority: OWNER, payload: { mint: "FqUwnBMN1shpeqKVm7W5fN73tvrjVr19TQFFgkoFFzhq", name: "Kettle Club", symbol: "KETTLE", uri: "https://meta.test/FqUwnBMN1shpeqKVm7W5fN73tvrjVr19TQFFgkoFFzhq.json" } });
+    expect(port.registerCoin).toHaveBeenCalledWith(expect.objectContaining({ name: "Kettle Club", symbol: "KETTLE", uri: "https://meta.test/FqUwnBMN1shpeqKVm7W5fN73tvrjVr19TQFFgkoFFzhq.json", mode: "play" }));
     expect(studio.state()).toMatchObject({ coinLaunched: "KETTLE", screening: { status: "passed", signer: "Screen1111", tx: "attest-sig" } });
     await expect(studio.launchCoin({ sym: "TWO", name: "Two", pitch: "", mode: "play" }).next()).rejects.toThrow(/one per creator/);
   });

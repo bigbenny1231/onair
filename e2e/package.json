@@ -1,0 +1,14 @@
+{
+  "name": "onair-e2e",
+  "private": true,
+  "version": "0.0.0",
+  "description": "End-to-end browser test of the app against a local copy of devnet (.github/workflows/e2e.yml).",
+  "type": "module",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "playwright": "1.65.1"
+  }
+}

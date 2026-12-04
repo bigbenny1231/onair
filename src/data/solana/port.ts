@@ -28,8 +28,20 @@ export interface CallView {
 export interface RideView { address: string; stream: string; id: number; status: number; surviveSide: number; questionHash: string; index: bigint; totalShares: bigint; balance: bigint; rungCall?: string; rungs: number; riders: number }
 export interface CallPositionView { yes: bigint; no: bigint; claimed: boolean; payout: bigint; disputeClaimed?: boolean }
 export interface RiderView { shares: bigint; stake: bigint; entryIndex: bigint; cashedOut: boolean; payout: bigint; disputeClaimed?: boolean }
-export interface PerpView { address: string; mode: Mode; lastMark: bigint; lastMarkTs: number; borrowBpsHour: number; maxLeverage: number; gainCapK: number; settled: boolean }
+export interface PerpView { address: string; mode: Mode; lastMark: bigint; lastMarkTs: number; borrowBpsHour: number; maxLeverage: number; gainCapK: number; settled: boolean; /** PerpMarket.kind 1: a moment market (gain capped at 2x) */ moment?: boolean }
 export interface PerpPositionView { address: string; market: string; side: "LONG" | "SHORT"; leverage: number; collateral: bigint; notional: bigint; entry: bigint; koYes: bigint; reserve: bigint; openFee: bigint; openedAt: number }
+/** A Show Coin's DBC curve as its config and pool hold it (Q64.64 sqrt prices, base and quote in base units). */
+export interface CoinCurveView {
+  sqrtPrice: bigint; sqrtStartPrice: bigint; points: { sqrtPrice: bigint; liquidity: bigint }[];
+  /** config.migrationSqrtPrice (the curve stops there), migrationQuoteThreshold (the raise that graduates it), swapBaseAmount (base sold on the curve by then) */
+  migrationSqrtPrice?: bigint; migrationQuoteThreshold: bigint; swapBaseAmount?: bigint;
+  /** config.tokenDecimal (the base mint's decimals) */
+  baseDecimals: number;
+  /** the flat base fee (numerator over 1e9) and where it is taken; estimates only when the pool has a fee schedule */
+  feeNumerator: bigint; feeOnQuote: boolean;
+  /** migrated, or the curve is full */
+  done: boolean;
+}
 export interface MarketView {
   link: string; mode: Mode; reserveYes: bigint; reserveNo: bigint; resolved: boolean; outcome: number;
   /** MarketLink.status (0 open, 1 resolved, 2 void, 3 collected), end_ts and void_at (unix s, 0 = never) */
@@ -40,7 +52,7 @@ export interface MarketView {
 export interface VerdictView { subject: string; grade: number; status: number; outcome: number; originalOutcome?: number; settledBy?: string; evidenceRoot: string; drandRound: number; settledAt: number; disputeEndsAt: number; confidenceBps: number; modelsAgree: boolean; pot: bigint; mode: Mode }
 export interface FrameRootView { subject: string; root: string; frameCount: number; firstTs: number; lastTs: number; committedAt: number }
 export interface CreatorView { bond: Record<Mode, bigint>; exposure: Record<Mode, bigint>; feedKey: string }
-export interface ResolverView { wallet: string; stake: bigint; votesCorrect: number; votesWrong: number; votesMissed: number }
+export interface ResolverView { wallet: string; stake: bigint; votesCorrect: number; votesWrong: number; votesMissed: number; /** the pool: Play (PTS stake) or Real (wSOL stake) */ mode?: Mode }
 export interface WithdrawRequestView { address: string; vault: string; kind: number; mode: Mode; seq: number; shares: bigint; requestedAt: number; readyAt: number }
 export interface DisputeView { address: string; verdict: string; subject?: string; disputer: string; bond: bigint; mode: Mode; status: number; openedAt: number; marketSubject?: boolean }
 
@@ -73,6 +85,8 @@ export interface ChainPort {
   lamports?(owner: string): Promise<bigint>;
   /** Which wallet is connected: only the devnet Play burner can be refilled with free points. */
   walletKind?(): "standard" | "burner" | undefined;
+  /** Devnet / localnet: drop the connected test wallet (burner) and delete its key from this browser; false when no burner is connected. */
+  forgetBurner?(): Promise<boolean>;
   /** An unused Play burner (made before a browser wallet registered) is replaced by that wallet. false when there is no wallet to swap to. */
   swapBurnerForWallet?(prefer?: string): Promise<boolean>;
   /** Signs raw bytes with the connected wallet (chat sign-in); absent when the wallet cannot. */
@@ -115,7 +129,9 @@ export interface ChainPort {
   tokenBalance(owner: string, mint: string): Promise<bigint>;
   /** A Show Coin's DBC pool: the quote it holds (what the curve has raised), undefined when the coin or pool is not on chain. */
   /** `dbc`: the pool's curve, fee and current price, present only when its fee is the flat base fee (the quote math is exact for that) */
-  coinPool(mint: string): Promise<{ quoteReserve: bigint; dbc?: import("@onair/sdk").dbcMath.DbcView } | undefined>;
+  /** `curve`: the pool's config curve and current sqrt price whatever its fee mode (price, supply sold and the graduation point come from it). */
+  /** undefined: no such coin or pool. `configUnread`: the pool was read but its DBC config read failed, so its figures are unknown this time (keep the last good ones), not gone. */
+  coinPool(mint: string): Promise<{ quoteReserve: bigint; dbc?: import("@onair/sdk").dbcMath.DbcView; curve?: CoinCurveView; configUnread?: true } | undefined>;
   verdict(subject: string): Promise<VerdictView | undefined>;
   frameRoot(subject: string): Promise<FrameRootView | undefined>;
   creator(authority: string): Promise<CreatorView | undefined>;

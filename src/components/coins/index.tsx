@@ -8,7 +8,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, coinPx, coinPxFmt, coins, compact, money, pxPer1K } from "@/data";
+import { api, coinPx, coinPxFmt, coins, compact, fmt, money, onChain, pxPer1K } from "@/data";
 import type { Coin as CoinT, Mode, PerkTier } from "@/data/types";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
@@ -16,7 +16,7 @@ import { spring } from "@/design/tokens";
 import { haptic } from "@/hooks";
 import { Coin } from "@/components/marks/bound";
 import { Ticker } from "@/components/ui/Ticker";
-import { costIn, levelOf, mmss, momentsFor, oneLiner, useLoopCountdown, useShowCoin, type HolderMoment } from "./model";
+import { canAct, changeShort, changeTone, costIn, holdersLabel, levelOf, mmss, momentsFor, oneLiner, useSecondsLeft, useShowCoin, type HolderMoment } from "./model";
 
 export { oneLiner, useShowCoin, levelOf } from "./model";
 
@@ -112,6 +112,7 @@ const PerkGlyph = ({ icon, on, hue, size = 36 }: { icon: PerkTier["icon"]; on: b
 /** The holder ladder: what you have (green), what this buy unlocks (glowing), what's still locked (with the cost to get there). */
 export function TierLadder({ c, held, after, mode, compact: tight, focus }: { c: CoinT; held: number; after?: number; mode: Mode; compact?: boolean; focus?: number }) {
   const lvl = levelOf(c, held);
+  if (!c.perks.length) return null; // the creator set no perk levels: no ladder
   const lvlAfter = after != null ? levelOf(c, after) : lvl;
   return (
     <ol className="relative space-y-1.5">
@@ -146,34 +147,39 @@ export function TierLadder({ c, held, after, mode, compact: tight, focus }: { c:
 /* ================= live holder moments ================= */
 
 export function HolderMomentCard({ c, m, unlocked, streamId, className, dense }: { c: CoinT; m: HolderMoment; unlocked: boolean; streamId?: string; className?: string; dense?: boolean }) {
-  const left = useLoopCountdown(m.id, m.period);
+  const left = useSecondsLeft(m.endsAt);
   const [pick, setPick] = useState<number | null>(null);
-  const toast = useUI((s) => s.toast);
-  const split = pick === null ? m.split ?? 50 : pick === 0 ? Math.min(99, (m.split ?? 50) + 1) : Math.max(1, (m.split ?? 50) - 1);
+  const [busy, setBusy] = useState(false);
+  const { toast, mode } = useUI();
+  const ended = left === 0;
+  // A pick locks the wallet's tokens on that side on chain (castVote); where the data layer has no vote to cast, the card only shows the tally.
+  const cast = api.coins.castVote && !ended ? async (i: 0 | 1, o: string) => {
+    if (busy) return;
+    setBusy(true);
+    try { const r = await api.coins.castVote!({ sym: c.sym, voteId: m.voteId, option: i, mode }); setPick(i); haptic(6); toast({ title: `Voted "${o}"`, body: `${fmt(r.locked)} $${c.sym} locked until the vote ends`, tone: "neutral" }); }
+    catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+    setBusy(false);
+  } : undefined;
   return (
     <div className={cn("relative overflow-hidden rounded-[18px] border border-line-1 p-4", className)} style={{ background: `radial-gradient(120% 140% at 0% 0%, ${tint(c.hue, 12)}, transparent 55%), rgba(255,255,255,.02)` }}>
       <div className="flex items-center gap-2">
         <span className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[.12em]" style={{ color: c.hue }}><Icon name={m.icon} size={13} />{m.kicker}</span>
-        <span className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-white/[.06] px-2 py-0.5 text-[11.5px] font-semibold text-fg-2"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" /><span className="num">{mmss(left)}</span></span>
+        <span className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-white/[.06] px-2 py-0.5 text-[11.5px] font-semibold text-fg-2">{left !== undefined ? (ended ? "Ended" : <><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" /><span className="num">{mmss(left)}</span></>) : <span className="num">{m.endsIn}</span>}</span>
       </div>
       <div className={cn("mt-2 font-semibold leading-snug tracking-[-0.01em]", dense ? "text-[14px]" : "text-[15.5px]")}>{m.title}</div>
       <div className="relative mt-3">
         <div className={cn("transition-[filter,opacity] duration-300", !unlocked && "pointer-events-none select-none opacity-50 blur-[3px]")} aria-hidden={!unlocked}>
-          {m.options ? <>
-            <div className="flex h-2 gap-1"><motion.span className="rounded-full" style={{ flexBasis: 0, background: c.hue }} animate={{ flexGrow: split }} transition={spring.smooth} /><motion.span className="rounded-full bg-white/15" style={{ flexBasis: 0 }} animate={{ flexGrow: 100 - split }} transition={spring.smooth} /></div>
-            <div className="mt-2.5 grid grid-cols-2 gap-2">{m.options.map((o, i) => (
-              <button key={o} tabIndex={unlocked ? 0 : -1} onClick={() => { setPick(i); haptic(6); toast({ title: `Voted "${o}"`, body: `${c.perks[1].tier} vote · weighted by your $${c.sym}`, tone: "neutral" }); }}
-                className={cn("press flex h-10 items-center justify-between gap-2 rounded-[11px] px-3 text-[13px] font-semibold ring-1", pick === i ? "text-ink-0 ring-transparent" : "bg-white/[.05] text-fg-1 ring-line-1 hover:bg-white/[.09]")} style={pick === i ? { background: c.hue } : undefined}>
-                <span className="truncate">{pick === i && "✓ "}{o}</span><span className="num text-[12px] opacity-70">{i === 0 ? split : 100 - split}%</span>
-              </button>))}</div>
-          </> : <div className="grid grid-cols-2 gap-2">
-            <button tabIndex={unlocked ? 0 : -1} onClick={() => { setPick(0); toast({ title: "YES · holder-only call", body: "+10% payout boost applied", tone: "yes" }); }} className={cn("press num h-10 rounded-[11px] text-[13.5px] font-semibold ring-1", pick === 0 ? "bg-yes text-ink-0 ring-yes" : "bg-yes-soft text-yes ring-yes/20")}>Yes · 1.9× <span className="opacity-70">+10%</span></button>
-            <button tabIndex={unlocked ? 0 : -1} onClick={() => { setPick(1); toast({ title: "NO · holder-only call", body: "+10% payout boost applied", tone: "no" }); }} className={cn("press num h-10 rounded-[11px] text-[13.5px] font-semibold ring-1", pick === 1 ? "bg-no text-white ring-no" : "bg-no-soft text-no ring-no/20")}>No · 2.1× <span className="opacity-70">+10%</span></button>
-          </div>}
+          <div className="flex h-2 gap-1"><motion.span className="rounded-full" style={{ flexBasis: 0, background: c.hue }} animate={{ flexGrow: m.split }} transition={spring.smooth} /><motion.span className="rounded-full bg-white/15" style={{ flexBasis: 0 }} animate={{ flexGrow: 100 - m.split }} transition={spring.smooth} /></div>
+          {cast ? <div className="mt-2.5 grid grid-cols-2 gap-2">{m.options.map((o, i) => (
+            <button key={o} tabIndex={unlocked ? 0 : -1} disabled={busy} onClick={() => void cast(i as 0 | 1, o)}
+              className={cn("press flex h-10 items-center justify-between gap-2 rounded-[11px] px-3 text-[13px] font-semibold ring-1 disabled:opacity-60", pick === i ? "text-ink-0 ring-transparent" : "bg-white/[.05] text-fg-1 ring-line-1 hover:bg-white/[.09]")} style={pick === i ? { background: c.hue } : undefined}>
+              <span className="truncate">{pick === i && "✓ "}{o}</span><span className="num text-[12px] opacity-70">{i === 0 ? m.split : 100 - m.split}%</span>
+            </button>))}</div>
+          : <div className="num mt-2 flex justify-between text-[12px] text-fg-3"><span>{m.options[0]} {m.split}%</span><span>{m.options[1]} {100 - m.split}%</span></div>}
         </div>
         {!unlocked && <div className="absolute inset-0 flex items-center justify-center gap-2">
-          <UnlockButton sym={c.sym} streamId={streamId} level={m.level} />
-          <span className="hidden text-[12px] font-semibold text-fg-2 drop-shadow sm:inline">{m.perk} level</span>
+          <UnlockButton sym={c.sym} streamId={streamId} level={m.level >= 0 ? m.level : undefined} />
+          {m.perk && <span className="hidden text-[12px] font-semibold text-fg-2 drop-shadow sm:inline">{m.perk} level</span>}
         </div>}
       </div>
     </div>
@@ -184,13 +190,14 @@ export function HolderMomentCard({ c, m, unlocked, streamId, className, dense }:
 export function HolderMoments({ sym, streamId, className }: { sym: string; streamId?: string; className?: string }) {
   const v = useShowCoin(sym); if (!v) return null;
   const ms = momentsFor(v.c, streamId);
+  if (!ms.length) return null; // no open holder vote: nothing to show
   return (
-    <section className={className} aria-label={`$${sym} holder perks live now`}>
+    <section className={className} aria-label={`$${sym} holder votes open now`}>
       <div className="flex items-end justify-between gap-3">
-        <div className="min-w-0"><h2 className="flex items-center gap-2 text-h3"><Coin sym={sym} size={22} />Holders get more on this stream</h2><p className="mt-1 text-[13px] text-fg-3">Live right now for ${sym} holders.</p></div>
-        <LevelPill c={v.c} idx={v.lvl.idx} size="sm" className="shrink-0" />
+        <div className="min-w-0"><h2 className="flex items-center gap-2 text-h3"><Coin sym={sym} size={22} />Holder votes</h2><p className="mt-1 text-[13px] text-fg-3">Open now for ${sym} holders.</p></div>
+        {v.c.perks.length > 0 && <LevelPill c={v.c} idx={v.lvl.idx} size="sm" className="shrink-0" />}
       </div>
-      <div className="mt-3 grid gap-3 md:grid-cols-2">{ms.map((m) => <HolderMomentCard key={m.id} c={v.c} m={m} unlocked={v.lvl.idx >= m.level} streamId={streamId} />)}</div>
+      <div className="mt-3 grid gap-3 md:grid-cols-2">{ms.map((m) => <HolderMomentCard key={m.id} c={v.c} m={m} unlocked={canAct(m, v.held, v.lvl.idx)} streamId={streamId} />)}</div>
     </section>
   );
 }
@@ -207,7 +214,7 @@ export function CoinEntry({ sym, streamId, className }: { sym: string; streamId?
     <motion.button type="button" onClick={() => { haptic(6); open({ k: "coin", sym, streamId }); }} whileTap={{ scale: 0.985 }} transition={spring.snappy}
       className={cn("group relative block w-full overflow-hidden rounded-[20px] border text-left transition-[border-color,background] duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally", className)}
       style={{ borderColor: tint(c.hue, 22), background: `linear-gradient(100deg, ${tint(c.hue, 13)}, ${tint(c.hue, 3)} 55%, rgba(255,255,255,.015))` }}
-      aria-label={`$${sym} Show Coin: ${oneLiner(cr.name, sym)} Open to see perks and buy.`}>
+      aria-label={`$${sym} Show Coin: ${oneLiner(cr.name, sym, c.perks.length > 0)} Open to see perks and buy.`}>
       <span aria-hidden className="coin-entry-sheen pointer-events-none absolute inset-y-0 -left-1/3 w-1/3" />
       {/* phone: three tidy rows, nothing truncated that matters */}
       <div className="relative p-3.5 sm:hidden">
@@ -215,13 +222,13 @@ export function CoinEntry({ sym, streamId, className }: { sym: string; streamId?
           <Coin sym={sym} size={44} ring className="shrink-0" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2"><span className="num text-[15.5px] font-semibold">${sym}</span><span className="rounded-full px-1.5 py-px text-[9.5px] font-bold uppercase tracking-[.1em]" style={{ color: c.hue, background: tint(c.hue, 14) }}>Show Coin</span>
-              <span className="num ml-auto whitespace-nowrap text-[12.5px] font-semibold text-fg-1">{coinPxLabel2(sym, mode)}<span className="font-normal text-fg-3">/1K</span></span></div>
-            <div className="mt-0.5 flex items-start gap-2"><span className="min-w-0 flex-1 text-[13px] leading-snug text-fg-2">{c.pitch}</span><span className={cn("num shrink-0 text-[12px] font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}%</span></div>
+              <span className="num ml-auto whitespace-nowrap text-[12.5px] font-semibold text-fg-1">{coinPxLabel2(sym, mode)}{!api.coins.graduated?.(sym) && <span className="font-normal text-fg-3">/1K</span>}</span></div>
+            <div className="mt-0.5 flex items-start gap-2"><span className="min-w-0 flex-1 text-[13px] leading-snug text-fg-2">{c.pitch}</span><span className={cn("num shrink-0 text-[12px] font-semibold", changeTone(c))}>{changeShort(c)}</span></div>
           </div>
         </div>
         <div className="mt-3 flex items-center gap-2.5 border-t pt-3" style={{ borderColor: tint(c.hue, 14) }}>
           <LevelPips idx={lvl.idx} hue={c.hue} size="sm" />
-          <span className="line-clamp-2 min-w-0 flex-1 text-[12px] leading-snug text-fg-3">{lvl.idx >= 0 ? <><b className="font-semibold" style={{ color: c.hue }}>{lvl.cur!.tier}</b>{lvl.next ? <> · {money(nextCost, mode)} to {lvl.next.tier}</> : " · top level"}</> : <>Fan from <b className="font-semibold text-fg-2">{money(nextCost, mode)}</b> · {compact(c.holders)} holders</>}</span>
+          <span className="line-clamp-2 min-w-0 flex-1 text-[12px] leading-snug text-fg-3">{lvl.idx >= 0 ? <><b className="font-semibold" style={{ color: c.hue }}>{lvl.cur!.tier}</b>{lvl.next ? <> · {money(nextCost, mode)} to {lvl.next.tier}</> : " · top level"}</> : <>Fan from <b className="font-semibold text-fg-2">{money(nextCost, mode)}</b> · {holdersLabel(c, compact)} holders</>}</span>
           <span className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-full pl-3 pr-2 text-[12.5px] font-semibold text-ink-0" style={{ background: c.hue }}>{lvl.idx >= 0 ? "Level up" : `Get $${sym}`}<Icon name="chevronRight" size={14} /></span>
         </div>
       </div>
@@ -241,14 +248,14 @@ export function CoinEntry({ sym, streamId, className }: { sym: string; streamId?
         </div>
         <div className="shrink-0 text-right">
           <div className="num text-[15px] font-semibold"><Ticker value={coinPx(sym, mode)} format={coinPxFmt(mode)} flash /> <span className="text-[11.5px] font-medium text-fg-3">{mode === "play" ? "pts" : "SOL"}/1K</span></div>
-          <div className="num text-[12px] text-fg-3"><span className={cn("font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}%</span> · {compact(c.holders)} holders</div>
+          <div className="num text-[12px] text-fg-3"><span className={cn("font-semibold", changeTone(c))}>{changeShort(c)}</span> · {holdersLabel(c, compact)} holders</div>
         </div>
         <span className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-[12px] px-4 text-[13.5px] font-semibold text-ink-0 shadow-[0_10px_28px_-12px_var(--h)] transition-[filter] group-hover:brightness-110" style={{ background: c.hue, ["--h" as string]: c.hue }}>{lvl.idx >= 0 ? "Level up" : `Get $${sym}`}<Icon name="arrowRight" size={14} /></span>
       </div>
     </motion.button>
   );
 }
-const coinPxLabel2 = (sym: string, mode: Mode) => pxPer1K(api.coins.price(sym), mode);
+const coinPxLabel2 = (sym: string, mode: Mode) => (api.coins.graduated?.(sym) ? "Graduated" : pxPer1K(api.coins.price(sym), mode));
 
 /** Compact coin panel for the side rail / mobile tab. */
 export function CoinPanel({ sym, streamId }: { sym: string; streamId?: string }) {
@@ -262,15 +269,17 @@ export function CoinPanel({ sym, streamId }: { sym: string; streamId?: string })
         <Coin sym={sym} size={44} ring />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5"><span className="num text-[16px] font-semibold">${sym}</span><span className="text-[12px] text-fg-3">Show Coin</span><ShowCoinTip align="right" /></div>
-          <p className="text-[13px] leading-snug text-fg-2">{oneLiner(cr.name, sym)}</p>
+          <p className="text-[13px] leading-snug text-fg-2">{oneLiner(cr.name, sym, c.perks.length > 0)}</p>
         </div>
       </div>
       <div className="rounded-[14px] bg-white/[.03] p-3 ring-1 ring-line-1">
-        <div className="flex items-center justify-between text-[12px]"><span className="text-fg-3">You hold <b className="num font-semibold text-fg-1">{compact(held)}</b></span><LevelPill c={c} idx={lvl.idx} size="sm" /></div>
-        <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[.07]"><motion.div className="h-full rounded-full" style={{ background: c.hue }} initial={{ width: 0 }} animate={{ width: `${lvl.prog}%` }} transition={spring.smooth} /></div>
-        <div className="mt-1.5 text-[11.5px] text-fg-3">{lvl.next ? <>{compact(lvl.toNext)} more to <b className="font-semibold text-fg-2">{lvl.next.tier}</b>: {lvl.next.name.toLowerCase()}</> : "Top level reached"}</div>
+        <div className="flex items-center justify-between text-[12px]"><span className="text-fg-3">You hold <b className="num font-semibold text-fg-1">{compact(held)}</b></span>{c.perks.length > 0 && <LevelPill c={c} idx={lvl.idx} size="sm" />}</div>
+        {c.perks.length > 0 && <>
+          <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[.07]"><motion.div className="h-full rounded-full" style={{ background: c.hue }} initial={{ width: 0 }} animate={{ width: `${lvl.prog}%` }} transition={spring.smooth} /></div>
+          <div className="mt-1.5 text-[11.5px] text-fg-3">{lvl.next ? <>{compact(lvl.toNext)} more to <b className="font-semibold text-fg-2">{lvl.next.tier}</b>: {lvl.next.name.toLowerCase()}</> : (c.perks.length ? "Top level reached" : "No holder levels set yet")}</div>
+        </>}
       </div>
-      <div className="space-y-2">{ms.map((m) => <HolderMomentCard key={m.id} c={c} m={m} unlocked={lvl.idx >= m.level} streamId={streamId} dense />)}</div>
+      {ms.length > 0 && <div className="space-y-2">{ms.map((m) => <HolderMomentCard key={m.id} c={c} m={m} unlocked={canAct(m, held, lvl.idx)} streamId={streamId} dense />)}</div>}
       <TierLadder c={c} held={held} mode={mode} compact />
       <button onClick={() => open({ k: "coin", sym, streamId })} className="press flex h-12 w-full items-center justify-center gap-2 rounded-[14px] text-[15px] font-semibold text-ink-0" style={{ background: c.hue }}>{lvl.idx >= 0 ? `Level up · get more $${sym}` : `Get $${sym}`}<Icon name="arrowRight" size={15} /></button>
     </div>
@@ -298,13 +307,20 @@ export function ShowCoinSteps({ className, hue = "#ff4f1a" }: { className?: stri
   );
 }
 
+/** When a coin graduates, from its own pool on chain (unknown until read), the demo curve's point in the mock. */
+function graduationWhen(sym: string): string {
+  if (!onChain) return "At 47M tokens sold (85 SOL, 8,500 points in Play)";
+  const g = api.coins.curve?.(sym);
+  return g && g.maxM > 0 ? `At ${g.maxM >= 10 ? fmt(g.maxM) : g.maxM.toFixed(2)}M tokens sold (${fmt(g.gradSol, g.gradSol < 10 ? 2 : 0)} SOL, ${fmt(g.gradSol * 100)} points in Play)` : "When the curve fills,";
+}
+
 export function RisksDisclosure({ sym, className, defaultOpen }: { sym: string; className?: string; defaultOpen?: boolean }) {
   const [o, set] = useState(!!defaultOpen);
   const rows: [string, string][] = [
     ["Price follows a curve", `Every buy nudges the $${sym} price up and every sell nudges it down. Early backers pay less.`],
     ["Perks follow what you hold", "Your level updates the moment your balance changes. Sell below a level and its perks lock again."],
     ["Sell anytime", "Sell back to the curve whenever you want. You may get back less than you paid."],
-    ["Graduation", "At 47M tokens sold (85 SOL, 8,500 points in Play) the coin graduates to an open pool and its liquidity is locked forever."],
+    ["Graduation", `${graduationWhen(sym)} the coin graduates to an open pool and its liquidity is locked forever.`],
     ["For perks, not a payout", "Show Coins are for perks and backing creators. Nothing here promises you'll get back more than you paid."],
   ];
   return (
@@ -328,8 +344,8 @@ export function ShowCoinCard({ sym, rank, className }: { sym: string; rank?: str
   const v = useShowCoin(sym); const open = useUI((s) => s.open);
   if (!v) return null;
   const { c, cr, lvl, mode } = v;
-  const fanCost = costIn(c.sym, Math.max(0, c.perks[0].hold - v.held), mode);
-  const headline = c.perks[c.pitchAt ?? 1];
+  const fanCost = c.perks[0] ? costIn(c.sym, Math.max(0, c.perks[0].hold - v.held), mode) : 0;
+  const headline = c.perks[c.pitchAt ?? 1] ?? c.perks[0];
   return (
     <div className={cn("glow surface lift group relative flex h-full flex-col overflow-hidden rounded-[22px] p-5", className)} style={{ background: `radial-gradient(110% 90% at 100% 0%, ${tint(c.hue, 11)}, transparent 55%), linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.015))` }}>
       <div className="flex items-start gap-3.5">
@@ -339,23 +355,23 @@ export function ShowCoinCard({ sym, rank, className }: { sym: string; rank?: str
           <div className="truncate text-[13px] text-fg-3">{cr.name}</div>
         </div>
         <div className="flex flex-col items-end gap-1">
-          <span className={cn("num rounded-full px-2 py-0.5 text-[12px] font-semibold", c.change24h >= 0 ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}%</span>
+          <span className={cn("num rounded-full px-2 py-0.5 text-[12px] font-semibold", changeTone(c, true))}>{changeShort(c)}</span>
           {rank && <span className="text-[10.5px] font-semibold uppercase tracking-[.1em] text-fg-4">{rank}</span>}
         </div>
       </div>
       <div className="mt-4 rounded-[14px] p-3" style={{ background: tint(c.hue, 8), boxShadow: `inset 0 0 0 1px ${tint(c.hue, 18)}` }}>
-        <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[.12em]" style={{ color: c.hue }}><Icon name={headline.icon} size={12} />Why hold</div>
+        <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[.12em]" style={{ color: c.hue }}><Icon name={headline?.icon ?? "gift"} size={12} />Why hold</div>
         <div className="mt-1 text-[15px] font-semibold leading-snug tracking-[-0.01em]">{c.pitch}</div>
-        <div className="mt-1 text-[12px] text-fg-3">From the {headline.tier} level · {headline.hold >= 50000 ? "plus votes and badges" : "plus badges, holder-only calls"} and more</div>
+        {headline && <div className="mt-1 text-[12px] text-fg-3">From the {headline.tier} level: {headline.name}</div>}
       </div>
       <div className="num mt-4 grid grid-cols-3 gap-2 text-[11px] text-fg-4">
         <div><div className="uppercase tracking-[.1em]">Price / 1K</div><div className="mt-0.5 text-[14px] font-semibold text-fg-1"><Ticker value={coinPx(sym, mode)} format={coinPxFmt(mode)} /> <span className="text-[11px] font-medium text-fg-3">{mode === "play" ? "pts" : "SOL"}</span></div></div>
-        <div><div className="uppercase tracking-[.1em]">Holders</div><div className="mt-0.5 text-[14px] font-semibold text-fg-1">{compact(c.holders)}</div></div>
+        <div><div className="uppercase tracking-[.1em]">Holders</div><div className="mt-0.5 text-[14px] font-semibold text-fg-1">{holdersLabel(c, compact)}</div></div>
         <div><div className="uppercase tracking-[.1em]">You</div><div className="mt-1"><LevelPips idx={lvl.idx} hue={c.hue} size="sm" /></div></div>
       </div>
       <div className="relative z-[2] mt-auto flex items-center gap-2 pt-4">
         <button type="button" onClick={() => { haptic(6); open({ k: "coin", sym }); }} className="press inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-[12px] text-[13.5px] font-semibold text-ink-0 transition-[filter] hover:brightness-110" style={{ background: c.hue }}>
-          {lvl.idx >= 0 ? <>Level up · you're {lvl.cur!.tier}</> : <>Get ${sym} · from {money(fanCost, mode)}</>}
+          {lvl.idx >= 0 ? <>Level up · you're {lvl.cur!.tier}</> : fanCost > 0 ? <>Get ${sym} · from {money(fanCost, mode)}</> : <>Get ${sym}</>}
         </button>
         <Link to={`/coins/${sym}`} aria-label={`$${sym} details`} className="press grid h-10 w-10 place-items-center rounded-[12px] bg-white/[.06] text-fg-2 ring-1 ring-line-1 hover:text-fg-1"><Icon name="arrowRight" size={16} /></Link>
       </div>

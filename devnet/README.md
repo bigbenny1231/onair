@@ -61,7 +61,14 @@ The proof worker's payer (frame-proof fees, `PROOF_PAYER_KEYPAIR`) is not funded
    three streams (botball, engine-room, hilo), the quorum registry and the four Play vaults with the Oracle and Tempo
    allowances, the two Meteora DBC configs and the coins config. It commits `devnet/ops-keys.enc` and
    `devnet/bootstrap.json`. Safe to run again after a failure: existing accounts are skipped and existing keys are
-   reused. It does not seed demo data (PTS in the vaults, the house market, perp and coin, a demo creator).
+   reused. It does not seed demo data (PTS in the vaults, the house market, perp and coin, a demo creator) unless asked:
+   the `seed_markets` input (`--seed-markets`, off by default) deposits Play points into the Oracle (2,000) and Tempo (1,500) vaults up to
+   their allowance caps (creator markets and perp opens draw on them), opens one house market on the botball stream ("Blue wins the set",
+   app id s8, 5 days, 1,000 PTS from the Oracle vault) with its BOTS-SWEEP perp, and stakes three throwaway Play resolvers with 10,000 PTS each
+   (`resolver-play-0..2`, in `ops-keys.enc`) so review and dispute panels can be drawn. About 1.5 SOL from the deployer on a first run (the
+   33,500 points come from throwaway wallets' daily claims, about 0.03 SOL per 1,000), nothing on a re-run (every step checks the chain first).
+   The market and perp are skipped, and the run says so, when pm-AMM or Metaplex token metadata is not deployed on devnet. The seeded resolvers
+   do not vote by themselves: a panel can now be drawn, but its votes come only from someone voting with their keys.
    Needs from the owner: the Run workflow tap, the `devnet` environment approval and the four `DEVNET_VAULT_PASSPHRASE_*` secrets (see Files).
    Optional repo variables: `DEVNET_RPC_URL` (a private devnet RPC; the run refuses anything that is not devnet by genesis hash),
    `DEVNET_FEE_RECIPIENTS` (three comma separated addresses, default: three generated keys), `DEVNET_ALLOWANCE_PTS` (JSON, the allowance
@@ -88,6 +95,14 @@ The proof worker's payer (frame-proof fees, `PROOF_PAYER_KEYPAIR`) is not funded
    service signs for the vault). Stream addresses for `HOUSE_STREAMS` are in `devnet/bootstrap.json`
    (`houseStreams`). Delete the plaintext when done. Needs from the owner: the passphrase, and a place on the servers
    for the files (mode 600).
+
+## Service wallet SOL (devnet-topup)
+
+`devnet-topup` runs every 6 hours (and by hand) from `main`: a few devnet airdrops to the deployer, then
+`services/indexer/src/devnet/top-up.ts`, which tops up, highest priority first and each as far as the deployer's balance above its 3 SOL
+reserve allows, the keeper (`KEEPER_TARGET_SOL`, default 10), settler (1), screening key (0.5), verdict key (0.5) and the Play fee faucet (6;
+its address is recorded in `indexer.json` by `indexer-deploy`). `indexer-deploy` runs the same top-up after every deploy. A wallet left
+below its target shows as a warning and in the run summary: fund the deployer at https://faucet.solana.com.
 
 ## Upgrade authority (mainnet gate, P5-11)
 

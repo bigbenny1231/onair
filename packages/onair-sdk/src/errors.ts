@@ -35,6 +35,8 @@ export const ERROR_COPY: Readonly<Record<string, string>> = {
   // onair_perps (wave 1h): the cut gap, a lagging mark, the open interest cap.
   BadCut: `A perp's cut must sit at least ${MIN_CUT_GAP_SECS / 60} minutes before its market ends, or a quarter of the time left if that is longer.`,
   MarkLagging: "The perp's mark is still catching up with a big move in the pool. Try again in a few seconds.",
+  // A fresh perp market: its average mark does not cover its window yet (the program's own words say "poke again later").
+  MarkWarmingUp: "This market's price is still settling. Try again in a minute.",
   OpenInterestCap: "This side of the perp is full: open positions are capped at a share of the pool's depth. Try a smaller size, or wait for positions to close.",
   // Audit fix set: dispute lock, Studio timing, ride stake, rent reclaim, funded markets, fresh marks, vault marks.
   DisputerBusy: "You already have a dispute open. Wait until it is ruled on before opening another.",

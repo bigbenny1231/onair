@@ -6,7 +6,8 @@
 #   always:            Caddy (TLS + the same route rules as the full stack), Postgres and the indexer, plus the house streams' labels
 #   with service keys: the house runner (opens and settles the house calls), the relay (live feed and chat for browsers),
 #                      the keeper (time-driven cranks), the settler and the proof worker (Studio: creator registration, bonds,
-#                      going live over RTMP on ports 1955-1962)
+#                      going live), with MediaMTX for the video: OBS over RTMP on port 1955, a phone over WHIP (/whip, ICE on 8189),
+#                      viewers over HLS (/hls)
 #   with an AI key:    the AI gateway and the agents, serving only Studio coin screening (no Ollama, no vault or verdict feeder)
 #
 # Inputs (environment, set by the workflow):
@@ -20,6 +21,8 @@
 #   HOUSE_AUTHORITY     the house authority's address (devnet/bootstrap.json)
 #   HOUSE_CHAIN         solana (default) or logging (the rehearsal: throwaway keys, nothing sent to a cluster)
 #   ONAIR_CORE_PROGRAM_ID, ONAIR_CALLS_PROGRAM_ID, ONAIR_PROOF_PROGRAM_ID  for the proof worker (devnet/pubkeys.json)
+#   FEEDER_ENABLED      true or false (default false): the agents' feeder (AI verdicts signed by the verdict key, vault snapshots)
+#   HOUSE_IDLE_PAUSE_MS whole milliseconds (default 300000): a house channel pauses this long after its last viewer left (0 = always on)
 # The code is already unpacked in /opt/onair/app.new (git archive of the commit the workflow ran on). The service keys, when the
 # workflow sends them, are in /opt/onair/keys.new (laid out by deploy/indexer/stage-keys.mjs); they are kept in /opt/onair/keys,
 # outside the code directory, readable only by uid 1000 (the services' user).
@@ -62,8 +65,12 @@ ufw allow 22/tcp >/dev/null
 ufw allow 80/tcp >/dev/null
 ufw allow 443/tcp >/dev/null
 ufw allow 443/udp >/dev/null
-# The proof worker's Studio RTMP ingest (one port per live creator stream; each listener accepts only its signed stream key).
+# Studio RTMP ingest: MediaMTX takes OBS on 1955 (a publish needs a live session's key, checked by the proof worker); the rest of the
+# range stays open for the proof worker's own listeners should MediaMTX be switched off.
 ufw allow 1955:1962/tcp >/dev/null
+# MediaMTX WebRTC ICE for the phone camera (WHIP): media over UDP, TCP when UDP is blocked.
+ufw allow 8189/udp >/dev/null
+ufw allow 8189/tcp >/dev/null
 ufw show added | grep -q 'allow 22/tcp' || { echo "no SSH rule in ufw, not enabling it" >&2; exit 1; }
 ufw --force enable >/dev/null
 
@@ -142,6 +149,11 @@ for v in ONAIR_DOMAIN ACME_EMAIL SOLANA_RPC_URL SOLANA_WS_URL HOUSE_RPC_URL INDE
   val=${!v:-}
   case "$val" in *$'\n'*|*'$'*|*\'*|*'`'*) echo "$v has a character deploy/.env cannot hold" >&2; exit 1;; esac
 done
+# Settings the workflow may change (indexer-deploy: FEEDER_ENABLED, HOUSE_IDLE_PAUSE_MS): checked here, defaults when unset.
+FEEDER_ENABLED=${FEEDER_ENABLED:-false}
+case "$FEEDER_ENABLED" in true|false) ;; *) echo "FEEDER_ENABLED must be true or false" >&2; exit 1;; esac
+HOUSE_IDLE_PAUSE_MS=${HOUSE_IDLE_PAUSE_MS:-300000}
+[[ "$HOUSE_IDLE_PAUSE_MS" =~ ^[0-9]{1,10}$ ]] || { echo "HOUSE_IDLE_PAUSE_MS must be a whole number of milliseconds" >&2; exit 1; }
 umask 077
 SECRETS=$ROOT/secrets.env
 if [ ! -s "$SECRETS" ]; then
@@ -156,7 +168,16 @@ if [ ! -s "$SECRETS" ]; then
 fi
 # HOUSE_VIEWERS_TOKEN (the relay's viewer heartbeat to the house runner) was added later: an older secrets.env gets it appended once and keeps it.
 grep -q '^HOUSE_VIEWERS_TOKEN=' "$SECRETS" || echo "HOUSE_VIEWERS_TOKEN=$(openssl rand -hex 32)" >> "$SECRETS"
+# PROOF_MEDIAMTX_API_PASS (the proof worker's password on MediaMTX's control API, which MediaMTX asks the worker about) came with the
+# MediaMTX ingest: generated once, appended to an older secrets.env, never printed.
+grep -q '^PROOF_MEDIAMTX_API_PASS=' "$SECRETS" || echo "PROOF_MEDIAMTX_API_PASS=$(openssl rand -hex 32)" >> "$SECRETS"
+# MEDIAMTX_TRANSCODER_PASS (MediaMTX's FFmpeg republishes a phone's video with AAC audio to the viewers' path as RTSP user "transcoder";
+# the proof worker allows that only with this password) came with the AAC transcode: generated once, appended, never printed.
+grep -q '^MEDIAMTX_TRANSCODER_PASS=' "$SECRETS" || echo "MEDIAMTX_TRANSCODER_PASS=$(openssl rand -hex 32)" >> "$SECRETS"
 IP=$(curl -4 -fsS --max-time 10 https://api.ipify.org || hostname -I | awk '{print $1}')
+# The address is handed to OBS (the RTMP server) and announced to phones for WebRTC (MEDIAMTX_PUBLIC_HOST): an empty answer, an IPv6
+# address or anything else that is not an IPv4 address would break both without a sound, so stop here instead.
+[[ $IP =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "no public IPv4 address (got '${IP:-}')" >&2; exit 1; }
 DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
 {
   cat "$SECRETS"
@@ -203,11 +224,19 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   echo "FAUCET_WATCH=${FAUCET_WATCH:-}"
   echo "RELAY_CORS_ORIGIN=${INDEXER_CORS_ORIGIN:-}"
   echo "AGENTS_STUDIO_ORIGINS=${INDEXER_CORS_ORIGIN:-}"
-  # Agents: Studio coin screening only. The screening and verdict keys are real; the vault roles get throwaway keys and the feeder
-  # (vault proposals, verdicts) stays off, so nothing signs for a vault from this box.
+  # Agents: Studio coin screening, and AI verdicts when FEEDER_ENABLED=true. The screening and verdict keys are real; the vault roles get
+  # throwaway keys (on no vault's signer list), so nothing signs for a vault from this box even with the feeder on.
   echo "AGENTS_CHAIN=${HOUSE_CHAIN:-solana}"
   echo "AGENT_DEV_KEYS=true"
-  echo "FEEDER_ENABLED=false"
+  echo "FEEDER_ENABLED=$FEEDER_ENABLED"
+  echo "HOUSE_IDLE_PAUSE_MS=$HOUSE_IDLE_PAUSE_MS"
+  # Show Coin metadata (GET /api/v1/coin-meta/<mint>.json and .svg, built by the indexer): the absolute base the JSON's image points at, and the
+  # prefix the coin screener does not fetch (the document does not exist before the coin is registered; the indexer builds it from the screened fields).
+  echo "COIN_META_PUBLIC_BASE=https://$DOMAIN/api/v1/coin-meta"
+  echo "SCREENING_SKIP_URI_PREFIX=https://$DOMAIN/api/v1/coin-meta/"
+  # The screener's digest of the description it judged (GET /studio/screening/<mint>): the indexer serves a coin's pitch in that document only when it
+  # matches. Without the agents on this box no pitch is served (the name and symbol come from the chain either way).
+  if [ "$HAVE_AI" = 1 ]; then echo "SCREENING_RESULTS_URL=http://agents:8788/studio/screening"; else echo "SCREENING_RESULTS_URL="; fi
   echo "ANTHROPIC_API_KEY=$ANTHROPIC"
   # The house runner's AI (Botball coaches, the Engine Room's AI game): only when the gateway runs on this box, with the house's own token.
   if [ "$HAVE_AI" = 1 ] && [ "$HAVE_HOUSE" = 1 ]; then
@@ -235,8 +264,23 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   # Devnet: the payer covers frame fees for every bonded creator, Play (points) bonds included; PROOF_PAYER_DAILY_LAMPORTS caps the day.
   echo "PROOF_PAYER_MIN_BOND_LAMPORTS=0"
   echo "PROOF_PAYER_BOND_MULTIPLE=0"
-  echo "PROOF_STUDIO_RTMP_BIND=0.0.0.0"
+  # Creators' video goes through MediaMTX (deploy/mediamtx.yml): OBS dials rtmp://<this box>:1955/<stream address>?user=publisher&pass=<key>,
+  # the phone posts WHIP to https://<domain>/whip/src/<stream address>/whip (its Opus audio is re-encoded to AAC by MediaMTX's FFmpeg), viewers play https://<domain>/hls/<stream address>/index.m3u8, and the proof worker
+  # reads each session's frames over RTSP inside the compose network. The worker's own Studio listeners move off the public ports.
+  echo "PROOF_STUDIO_RTMP_BIND=127.0.0.1"
+  echo "PROOF_STUDIO_RTMP_HOST_PORTS=21955-21962"
   echo "PROOF_STUDIO_RTMP_PUBLIC=rtmp://$IP:{port}/live"
+  echo "PROOF_MEDIAMTX_RTSP=rtsp://mediamtx:8554"
+  echo "PROOF_MEDIAMTX_API=http://mediamtx:9997"
+  echo "PROOF_PUBLIC_RTMP=rtmp://$IP:1955"
+  echo "PROOF_PUBLIC_WHIP=https://$DOMAIN/whip"
+  echo "PROOF_PUBLIC_HLS=https://$DOMAIN/hls"
+  echo "MEDIAMTX_RTMP_BIND=0.0.0.0"
+  echo "MEDIAMTX_RTMP_PORT=1955"
+  echo "MEDIAMTX_ICE_BIND=0.0.0.0"
+  echo "MEDIAMTX_PUBLIC_HOST=$IP"
+  # Caddy's CORS answer on /whip and /hls: the web app's origin (one origin, not a list).
+  echo "MEDIA_CORS_ORIGIN=${INDEXER_CORS_ORIGIN:-https://bigbenny1231.github.io}"
 } > "$APP/deploy/.env"
 # The house runner and the relay build from the repository root: keep the settings and the keys out of that build context.
 printf 'deploy/.env\ndeploy/keys\ndeploy/keys/**\n' > "$APP/.dockerignore"
@@ -285,6 +329,15 @@ if [ "$HAVE_HOUSE" = 1 ]; then
   wait_healthy house-runner 36
   dc up -d --build --no-deps relay
   wait_healthy relay 36
+  # MediaMTX first (the worker reads from it), recreated so it reads the new mediamtx.yml and mediamtx-aac.sh. No healthcheck:
+  # it must simply be running and not restarting.
+  # A box set up before MediaMTX has the proof worker on the host's 1955 (its own Studio listeners): stop it first, or MediaMTX cannot take
+  # the port ("port is already allocated") and set -e ends the deploy before the worker is recreated on its new ports below.
+  dc stop proof-worker >/dev/null 2>&1 || true
+  dc up -d --force-recreate --no-deps mediamtx
+  sleep 3
+  st=$(health mediamtx)
+  [ "$st" = running ] || { dc logs --tail 60 mediamtx; echo "mediamtx is not running ($st)" >&2; LATE_FAIL=1; }
   dc up -d --build --force-recreate --no-deps proof-worker
   wait_healthy proof-worker 36
   dc up -d --build --force-recreate --no-deps keeper settler faucet
@@ -298,7 +351,7 @@ if [ "$HAVE_HOUSE" = 1 ]; then
   done
 else
   log "no service keys: house runner, relay, keeper, settler and proof worker stay off"
-  dc rm -sf house-runner relay keeper settler proof-worker faucet >/dev/null 2>&1 || true
+  dc rm -sf house-runner relay keeper settler proof-worker mediamtx faucet >/dev/null 2>&1 || true
 fi
 
 if [ "$HAVE_AI" = 1 ] && [ "$HAVE_HOUSE" = 1 ]; then

@@ -6,6 +6,7 @@ import { Toaster } from "@/components/ui/Toaster";
 import { useUI } from "@/state/ui";
 import { ErrorBoundary } from "@/components/layout/ErrorBoundary";
 import { useIsMobile } from "@/hooks";
+import { onChain } from "@/data/source";
 import Home from "@/routes/Home";
 const Live = lazy(() => import("@/routes/Live"));
 const StreamRoom = lazy(() => import("@/routes/StreamRoom"));
@@ -95,7 +96,8 @@ function Frame() {
               <Route path="/portfolio" element={<Portfolio />} />
               <Route path="/studio/*" element={<Studio />} />
               <Route path="/resolvers" element={<Resolvers />} />
-              <Route path="/kit" element={<Kit />} />
+              {/* The design-system sheet draws sample marks and a random ticker: demo builds only, never a chain build. */}
+              {!onChain && <Route path="/kit" element={<Kit />} />}
               <Route path="/how-it-works" element={<HowItWorks />} />
               <Route path="*" element={<Home />} />
             </Routes>
