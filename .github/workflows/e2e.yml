@@ -82,7 +82,9 @@ jobs:
           ( set +e; nohup bash -c '
             set -euo pipefail
             cd deploy
-            docker compose --env-file "$RUNNER_TEMP/build.env" -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 build caddy indexer house-runner relay agents ai-gateway proof-worker
+            # twice at most: a module download (xcaddy fetching caddy-ratelimit) can fail once on the network
+            b() { docker compose --env-file "$RUNNER_TEMP/build.env" -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 build caddy indexer house-runner relay agents ai-gateway proof-worker; }
+            b || { echo "image build failed once; retrying"; sleep 10; b; }
             docker pull -q postgres:17.6-bookworm
             docker pull -q bluenviron/mediamtx:1.12.3-ffmpeg
           ' > "$RUNNER_TEMP/build-images.log" 2>&1; echo $? > "$RUNNER_TEMP/build-images.rc" ) >/dev/null 2>&1 &
