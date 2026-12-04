@@ -8,7 +8,7 @@ import { loadConfig } from "../src/config.js";
 import { createProofServer } from "../src/server.js";
 import { CallStore, LocalDiskBlobStore } from "../src/store.js";
 import { LoggingChainAdapter } from "../src/chain/logging.js";
-import { mediamtxIngress, rtmpIngress, STUDIO_DOMAIN, StudioSessions, type StudioWorker } from "../src/studio.js";
+import { mediamtxApi, mediamtxIngress, rtmpIngress, STUDIO_DOMAIN, StudioSessions, type MediaMtxApi, type StudioWorker } from "../src/studio.js";
 import { ProofWorker, type StreamSpec } from "../src/worker.js";
 import { AsyncQueue } from "../src/sources/queue.js";
 import type { CapturedFrame, FrameSource } from "../src/sources/types.js";
@@ -87,9 +87,121 @@ describe("MediaMTX ingest: the session response", () => {
   });
 });
 
+describe("MediaMTX control API client", () => {
+  it("sends Basic worker:<pass>, kicks the path's publisher, lists publishing paths, and surfaces refusals", async () => {
+    const calls: { url: string; method: string; auth: string | null }[] = [];
+    let status = 200;
+    const fake = (async (url: string, init: RequestInit = {}) => {
+      const auth = new Headers(init.headers).get("authorization");
+      calls.push({ url, method: init.method ?? "GET", auth });
+      if (url.includes("/v3/paths/get/")) return new Response(JSON.stringify({ source: { type: "rtmpConn", id: "c-1" } }), { status });
+      if (url.includes("/v3/paths/list")) return new Response(JSON.stringify({ items: [{ name: "A", ready: true, source: { type: "rtmpConn" } }, { name: "B", ready: false, source: null }, { name: "C", ready: false, source: { type: "webRTCSession" } }] }), { status });
+      return new Response("", { status });
+    }) as unknown as typeof fetch;
+    const api = mediamtxApi("http://mediamtx:9997", "the-api-pass-0123456789", fake);
+    await api.kickPublisher("Path1");
+    expect(calls.map((c) => [c.method, c.url])).toEqual([["GET", "http://mediamtx:9997/v3/paths/get/Path1"], ["POST", "http://mediamtx:9997/v3/rtmpconns/kick/c-1"]]);
+    expect(calls.every((c) => c.auth === `Basic ${Buffer.from("worker:the-api-pass-0123456789").toString("base64")}`)).toBe(true);
+    expect(await api.listPublishing!()).toEqual(["A", "C"]);
+    status = 404;
+    await expect(api.kickPublisher("Gone")).resolves.toBeUndefined();
+    status = 401;
+    await expect(api.kickPublisher("Path1")).rejects.toThrow(/401/);
+    await expect(api.listPublishing!()).rejects.toThrow(/401/);
+  });
+});
+
+describe("MediaMTX: publishers without a session are kicked", () => {
+  function fakeApi(publishing: string[] = [], fail = false) {
+    const kicked: string[] = [];
+    const api: MediaMtxApi = {
+      kickPublisher: async (p) => { if (fail) throw new Error("MediaMTX API paths/get answered 500"); kicked.push(p); },
+      listPublishing: async () => publishing,
+    };
+    return { api, kicked };
+  }
+
+  it("restore() kicks the paths of rows it does not restore (too old, unrestorable), never a path a restored session holds", async () => {
+    const dir = tmp();
+    const sessionFile = join(dir, "s.json");
+    const live = await subject("orph-live");
+    const old = await subject("orph-old");
+    writeFileSync(sessionFile, JSON.stringify({ v: 1, sessions: [
+      { authority: wallet().address, stream: live, streamId: "studio-live01", creator: live, streamKey: "keykeykeykeykeyA", startedAt: Date.now() - 60_000, calls: 0, tier: "bonded", persist: {} },
+      { authority: wallet().address, stream: old, streamId: "studio-old001", creator: old, streamKey: "keykeykeykeykeyB", startedAt: Date.now() - 13 * 3_600_000, calls: 0, tier: "bonded", persist: {} },
+      // a second row for the live path (another wallet): skipped, but its path belongs to the restored session, so nothing is kicked for it
+      { authority: wallet().address, stream: live, streamId: "studio-dup001", creator: live, streamKey: "keykeykeykeykeyC", startedAt: Date.now() - 30_000, calls: 0, tier: "bonded", persist: {} },
+      // a path that is not base58: the MediaMTX ingress cannot rebuild it
+      { authority: wallet().address, stream: "not-a-path", streamId: "studio-bad001", creator: live, streamKey: "keykeykeykeykeyD", startedAt: Date.now() - 30_000, calls: 0, tier: "bonded", persist: {} },
+    ] }));
+    const { api, kicked } = fakeApi();
+    const sessions = new StudioSessions({ worker: fakeWorker().worker, ingress: mediamtxIngress({ ...MTX, api }), feedKeys: [], coreProgram: CORE, sessionFile });
+    expect(await sessions.restore()).toBe(1);
+    expect(kicked.sort()).toEqual([old, "not-a-path"].sort());
+  });
+
+  it("the idle sweep kicks every publishing path with no live session (a corrupt sessions file, a kick that failed earlier)", async () => {
+    const dir = tmp();
+    const sessionFile = join(dir, "s.json");
+    writeFileSync(sessionFile, "{ not json");
+    const mine = await subject("orph-mine");
+    const stray = await subject("orph-stray");
+    const { api, kicked } = fakeApi([mine, stray]);
+    const warns: string[] = [];
+    const sessions = new StudioSessions({ worker: fakeWorker().worker, ingress: mediamtxIngress({ ...MTX, api }), feedKeys: [], coreProgram: CORE, sessionFile, log: (l, m) => { if (l === "warn") warns.push(m); } });
+    expect(await sessions.restore()).toBe(0);
+    expect(warns.some((m) => /unreadable/.test(m))).toBe(true);
+    await sessions.start(signed(wallet(), "start_stream", { stream: mine, mode: "play" }));
+    expect(kicked).toEqual([]); // a start does not wait on the orphan check
+    expect(await sessions.sweep()).toBe(0);
+    expect(kicked).toEqual([stray]);
+  });
+
+  it("end() does not kick a path that a newer session took meanwhile, and logs a kick that failed", async () => {
+    const stream = await subject("orph-race");
+    const kicked: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const f = fakeWorker();
+    let hold = false;
+    const worker: StudioWorker = { ...f.worker, stopStream: async (id) => { if (hold) await gate; f.stopped.push(id); return true; } };
+    const sessions = new StudioSessions({ worker, ingress: mediamtxIngress({ ...MTX, api: { kickPublisher: async (p) => { kicked.push(p); } } }), feedKeys: [], coreProgram: CORE });
+    const owner = wallet();
+    const operator = wallet();
+    const a = await sessions.start(signed(owner, "start_stream", { stream, mode: "play" }));
+    hold = true;
+    const stopping = sessions.stop(signed(owner, "stop_stream", { streamKey: a.streamKey }));
+    await new Promise((r) => setTimeout(r, 10));
+    hold = false;
+    // while the first session is being ended, the stream's operator starts a new one on the same path
+    await sessions.start(signed(operator, "start_stream", { stream, mode: "play" }));
+    release();
+    await stopping;
+    expect(kicked).toEqual([]);
+
+    const warns: { m: string; f?: Record<string, unknown> }[] = [];
+    const failing = new StudioSessions({ worker: fakeWorker().worker, ingress: mediamtxIngress({ ...MTX, api: fakeApi([], true).api }), feedKeys: [], coreProgram: CORE, log: (l, m, fl) => { if (l === "warn") warns.push({ m, f: fl }); } });
+    const w = wallet();
+    const s2 = await subject("orph-fail");
+    const b = await failing.start(signed(w, "start_stream", { stream: s2, mode: "play" }));
+    await failing.stop(signed(w, "stop_stream", { streamKey: b.streamKey }));
+    expect(warns).toEqual([{ m: expect.stringMatching(/could not kick/), f: { path: s2, error: expect.stringMatching(/500/) } }]);
+  });
+
+  it("logs a sessions file that cannot be written", async () => {
+    const warns: string[] = [];
+    const dir = tmp();
+    writeFileSync(join(dir, "file"), "x");
+    const sessions = new StudioSessions({ worker: fakeWorker().worker, ingress: mediamtxIngress(MTX), feedKeys: [], coreProgram: CORE, sessionFile: join(dir, "file", "s.json"), log: (l, m) => { if (l === "warn") warns.push(m); } });
+    await sessions.start(signed(wallet(), "start_stream", { stream: await subject("save-fail"), mode: "play" }));
+    expect(warns.some((m) => /not saved/.test(m))).toBe(true);
+  });
+});
+
 describe("POST /mediamtx/auth", () => {
   const { worker } = fakeWorker();
-  const sessions = new StudioSessions({ worker, ingress: mediamtxIngress(MTX), feedKeys: [], coreProgram: CORE });
+  const API_PASS = "api-pass-0123456789abcdef";
+  const sessions = new StudioSessions({ worker, ingress: mediamtxIngress(MTX), feedKeys: [], coreProgram: CORE, mediaApiPass: API_PASS });
   const server = createProofServer({} as ProofWorker, new LocalDiskBlobStore(tmp()), "tok-123456", undefined, { studio: sessions });
   let base = "";
   const w = wallet();
@@ -120,13 +232,27 @@ describe("POST /mediamtx/auth", () => {
     expect(await auth({ action: "publish", protocol: "srt", path: stream, password: key })).toBe(401);
   });
 
-  it("allows public reads over HLS and WebRTC and the worker's RTSP read; refuses RTMP reads, playback and the API", async () => {
+  it("allows public reads over HLS and WebRTC and the worker's RTSP read; refuses RTMP reads, playback and the API without the worker's password", async () => {
     expect(await auth({ action: "read", protocol: "hls", path: stream })).toBe(200);
     expect(await auth({ action: "read", protocol: "webrtc", path: stream })).toBe(200);
     expect(await auth({ action: "read", protocol: "rtsp", path: stream })).toBe(200);
     expect(await auth({ action: "read", protocol: "rtmp", path: stream })).toBe(401);
     expect(await auth({ action: "playback", protocol: "", path: stream })).toBe(401);
     expect(await auth({ action: "api", protocol: "", path: "" })).toBe(401);
+  });
+
+  it("allows MediaMTX's control API only to user worker with PROOF_MEDIAMTX_API_PASS (any other container on the network is refused)", async () => {
+    expect(await auth({ action: "api", path: "", user: "worker", password: API_PASS })).toBe(200);
+    expect(await auth({ action: "api", path: "", user: "worker", password: API_PASS + "x" })).toBe(401);
+    expect(await auth({ action: "api", path: "", user: "worker", password: "" })).toBe(401);
+    expect(await auth({ action: "api", path: "", user: "publisher", password: API_PASS })).toBe(401);
+    expect(await auth({ action: "api", path: "", token: `worker:${API_PASS}` })).toBe(401);
+    // a session key is no API password
+    expect(await auth({ action: "api", path: "", user: "worker", password: key })).toBe(401);
+    // a worker without the password refuses the API to everyone
+    const bare = new StudioSessions({ worker, ingress: mediamtxIngress(MTX), feedKeys: [], coreProgram: CORE });
+    expect(bare.authorizeMedia({ action: "api", user: "worker", password: "" })).toBe(false);
+    expect(bare.authorizeMedia({ action: "api", user: "worker", password: API_PASS })).toBe(false);
   });
 
   it("refuses anything that came through the public proxy", async () => {
