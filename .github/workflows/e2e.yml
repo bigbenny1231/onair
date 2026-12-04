@@ -155,15 +155,12 @@ jobs:
           [ "${h:-0}" -gt 2 ] || { tail -50 "$RUNNER_TEMP/validator.log"; tail -50 "$RUNNER_TEMP/ledger/validator.log" 2>/dev/null; echo "::error::local validator did not start"; exit 1; }
           HOSTIP=$(hostname -I | awk '{print $1}')
           echo "HOSTIP=$HOSTIP" >> "$GITHUB_ENV"
-          # The validator's RPC (8899) and websocket (8900) listen on loopback: forward them on the runner's own address for the containers.
-          if ! curl -sf -o /dev/null -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' "http://$HOSTIP:8899"; then
-            nohup node -e '
-              const net = require("net"); const host = process.argv[1];
-              for (const port of [8899, 8900]) net.createServer((c) => { const u = net.connect(port, "127.0.0.1"); c.pipe(u).pipe(c); c.on("error", () => u.destroy()); u.on("error", () => c.destroy()); }).listen(port, host);
-            ' "$HOSTIP" > "$RUNNER_TEMP/forward.log" 2>&1 &
-            sleep 1
-          fi
-          curl -sf -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' "http://$HOSTIP:8899" && echo " (reachable on $HOSTIP)"
+          # The containers reach the validator through e2e/rpc-proxy.mjs on the runner's own address (18899 http, 18900 websocket). It forwards
+          # everything and answers getGenesisHash with devnet's hash, so the RPC gate and the faucet (devnet-only by design) run unchanged.
+          nohup node e2e/rpc-proxy.mjs "$HOSTIP" 18899 18900 > "$RUNNER_TEMP/rpc-proxy.log" 2>&1 &
+          for i in $(seq 1 20); do curl -sf -o /dev/null -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' "http://$HOSTIP:18899" && break; sleep 0.5; done
+          curl -sf -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getGenesisHash"}' "http://$HOSTIP:18899"; echo
+          curl -sf -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' "http://$HOSTIP:18899" && echo " (reachable on $HOSTIP:18899)"
       - name: Upgrade our programs on it with devnet-deploy's own script (the branch's SBPF v3 builds)
         run: |
           set -euo pipefail
@@ -205,7 +202,7 @@ jobs:
           set -euo pipefail
           # The containers reach the validator on the runner's own address (remote-setup.sh turns ufw on: let them in first).
           command -v ufw >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ufw >/dev/null; }
-          sudo ufw allow 8899:8900/tcp >/dev/null
+          sudo ufw allow 18899:18900/tcp >/dev/null
           # remote-setup.sh checks its SSH settings with sshd -t, which needs sshd's runtime directory (a box always runs sshd; this runner may not)
           sudo mkdir -p /run/sshd
           B="$RUNNER_TEMP/bootstrap.json"
@@ -223,7 +220,7 @@ jobs:
             FAUCET_WATCH="$(jq -r '"keeper:\(.keeper),settler:\(.settler),house:\(.house),screening:\(.screening // "")"' "$B")" \
             ONAIR_CORE_PROGRAM_ID="$(jq -r .onair_core devnet/pubkeys.json)" ONAIR_CALLS_PROGRAM_ID="$(jq -r .onair_calls devnet/pubkeys.json)" ONAIR_PROOF_PROGRAM_ID="$(jq -r .onair_proof devnet/pubkeys.json)" \
             ONAIR_DOMAIN=localhost INDEXER_CORS_ORIGIN="$APP_ORIGIN" \
-            SOLANA_RPC_URL="http://$HOSTIP:8899" SOLANA_WS_URL="ws://$HOSTIP:8900" HOUSE_CHAIN=solana \
+            SOLANA_RPC_URL="http://$HOSTIP:18899" SOLANA_WS_URL="ws://$HOSTIP:18900" HOUSE_CHAIN=solana \
             HOUSE_IDLE_PAUSE_MS=0 FEEDER_ENABLED=false \
             KEEPER_INTERVAL_MS=3000 KEEPER_POKE_MS=5000 KEEPER_SLOW_EVERY=1 SETTLER_INTERVAL_MS=2000 \
             bash /opt/onair/app.new/deploy/indexer/remote-setup.sh | tee "$RUNNER_TEMP/remote-setup.log"
@@ -234,7 +231,7 @@ jobs:
           # GATEWAY_DRY_RUN=true: the gateway's own deterministic stub provider (services/ai-gateway/src/providers/stub.ts). The gateway refuses a dry
           # run while an API key is set, so the placeholder key is removed. MEDIAMTX_PUBLIC_HOST: the browser runs on this machine (its own address, then loopback).
           sudo sed -i -e 's/^ANTHROPIC_API_KEY=.*/ANTHROPIC_API_KEY=/' -e "s/^MEDIAMTX_PUBLIC_HOST=.*/MEDIAMTX_PUBLIC_HOST=$HOSTIP,127.0.0.1/" \
-            -e "s#^RPCGATE_FALLBACK=.*#RPCGATE_FALLBACK=http://$HOSTIP:8899#" .env
+            -e "s#^RPCGATE_FALLBACK=.*#RPCGATE_FALLBACK=http://$HOSTIP:18899#" .env
           # The indexer reads coin holders and prices every 5 s (default 60 s) so a buy shows within the test's wait.
           # The three test browsers share one address at the RPC gate: give it room (its defaults are sized for the box's metered RPC).
           printf 'GATEWAY_DRY_RUN=true\nRPCGATE_PER_IP_RPS=100\nRPCGATE_UPSTREAM_RPS=200\nRPCGATE_SEND_RPS=5\nINDEXER_COIN_STATS_MS=5000\nINDEXER_COIN_SAMPLE_SECS=30\n' | sudo tee -a .env >/dev/null
