@@ -261,6 +261,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     const digest = await sha256Hex(enc.encode(canonicalJson(meta)));
     const key = `${kind}:${address}`;
     if (metaSent.get(key) === digest) return true;
+    // The same words are already being sent again in the background, under a fresh signature: no second wallet prompt.
+    if (metaResendDigest.get(key) === digest && metaResend.has(key)) return false;
     const last = metaTried.get(key);
     if (!force && last !== undefined && now() - last < 20_000) return false;
     metaTried.set(key, now());
@@ -273,16 +275,37 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     for (let i = 0; i < 2 && !r; i++) {
       try { r = await http(url, init); } catch { if (i === 0) await sleep(1500); }
     }
-    if (!r) return false;
-    if (r.status === 409) throw new Error(metaTaken(kind));
-    if (r.ok) { metaSent.set(key, digest); return true; }
-    // 404: the account is not on chain (or not indexed) yet, as for a new creator before registration. Not a refusal: it is sent again later.
-    if (r.status === 404) return false;
+    if (r?.status === 409) throw new Error(metaTaken(kind));
+    if (r?.ok) { metaSent.set(key, digest); return true; }
+    // Not there yet: no answer, a 404 (the account is not on chain, or not indexed yet, as for a new creator before registration lands), a busy
+    // indexer, or a stream slug before its creator row. The same signed body is sent again in the background while its signature is fresh,
+    // so the row lands as soon as the indexer catches up, with no second wallet prompt.
+    if (!r || metaWaits(kind, r.status)) { resendLater(key, digest, url, init, ts); return false; }
     if (r.status >= 400 && r.status < 500 && r.status !== 429) {
       const why = ((await r.json().catch(() => undefined)) as { error?: string } | undefined)?.error;
       throw new MetaRejected(`The list refused the words${why ? `: ${why}` : ""}`);
     }
     return false;
+  }
+  /** Answers that mean "not yet", not "no". A stream's me- slug is refused (403) until its creator row is in, which may still be on its way. */
+  const metaWaits = (kind: MetaKind, status: number) => status === 404 || status === 429 || status >= 500 || (kind === "stream" && status === 403);
+  /** One background resend per row; a newer publish of the same row replaces it. The indexer takes a signed body for 300 s; this stops at 270 s. */
+  const metaResend = new Map<string, number>();
+  const metaResendDigest = new Map<string, string>();
+  let metaRuns = 0;
+  function resendLater(key: string, digest: string, url: string, init: RequestInit, ts: number) {
+    const run = ++metaRuns; metaResend.set(key, run); metaResendDigest.set(key, digest);
+    void (async () => {
+      for (let i = 0; i < 66 && metaResend.get(key) === run && now() / 1000 - ts < 270; i++) {
+        await sleep(4000);
+        if (metaResend.get(key) !== run || metaSent.get(key) === digest) return;
+        let r: Response | undefined;
+        try { r = await http(url, init); } catch { /* sent again on the next turn */ }
+        if (r?.ok) { metaSent.set(key, digest); metaTried.delete(key); if (metaResend.get(key) === run) metaResend.delete(key); return; }
+        if (r && !metaWaits(key.split(":")[0] as MetaKind, r.status)) break;
+      }
+      if (metaResend.get(key) === run) { metaResend.delete(key); metaTried.delete(key); }
+    })();
   }
   const metaOf = (p: CreatorProfile) => ({ name: p.name, handle: p.handle, ...(p.avatar && /^[A-Za-z0-9_-]{1,32}$/.test(p.avatar) ? { avatar: p.avatar } : {}) });
   const streamMetaOf = (p: CreatorProfile) => ({ slug: streamIdFor(p.handle), title: `${p.name} live`.slice(0, 60), category: streamCategory(p.kind) });
@@ -662,7 +685,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
         throw new Error(now && now.wallet < toBase(md, amount) ? bondShortfall(md, amount, now) : "This wallet is short on funds for the bond and its network fee. Top it up, then post the bond.");
       });
       await refresh();
-      await syncMeta(false).catch(() => undefined);
+      // Forced: the profile was usually saved seconds ago, and its row could not land before the creator account existed.
+      await syncMeta(false, true).catch(() => undefined);
       return { tx: tx.signature };
     },
     async withdrawBond({ amount, mode: md }) {
