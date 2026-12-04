@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import confetti from "canvas-confetti";
 import { Icon } from "@/components/icons";
-import { api, money, streams, useWallet } from "@/data";
+import { api, money, streams, useRide, useWallet } from "@/data";
 import type { Position } from "@/data/types";
 import { useUI, type Moment } from "@/state/ui";
 import { Button, Num } from "../ui";
@@ -55,9 +55,13 @@ function MomentCard({ m }: { m: Moment }) {
   const net = (p.payout ?? 0) - p.size;
   const ride = p.kind === "ride";
   const rideLine = ride && won ? `Rode ${p.rungs ?? 0} rungs, ${((p.payout ?? 0) / p.size).toFixed(1)}x, ${p.rungs ?? 0} proofs` : undefined;
-  // "Ride it": roll the winnings into this stream's Ride (or Botball's when this stream has none); boards at the next open phase
-  const rideTo = s.bust ? s.id : "botball";
+  // "Ride it": roll the winnings into this stream's Ride (or the first stream that runs one); boards at the next open phase. Shown only while
+  // that Ride actually exists (on chain in solana mode: useRide reads the stream's active ride), never for a stream with none.
+  const rideStreams = api.rides.streams();
+  const rideTo = rideStreams.includes(s.id) ? s.id : rideStreams[0];
+  const rideLive = useRide(rideTo);
   const rideIt = async () => {
+    if (!rideTo) return;
     const amount = p.payout ?? p.size; setMoment(null);
     const board = () => api.rides.join({ streamId: rideTo, amount, mode: p.mode }).then(() => toast({ title: `Riding ${money(amount, p.mode)}`, body: "Survive a rung, the index steps up. Cash out between rungs.", tone: "yes" }));
     if (api.rides.current(rideTo)?.phase === "boarding") { board().catch((e: Error) => toast({ title: e.message, tone: "no" })); return; }
@@ -100,7 +104,7 @@ function MomentCard({ m }: { m: Moment }) {
           <div className="mt-6 grid grid-cols-2 gap-2.5">
             {won ? (card ? <a href={card} download={`onair-${p.callId?.replace("#", "")}.png`} className="col-span-2"><Button variant="yes" size="lg" className="w-full"><Icon name="download" size={17} />Save share card</Button></a>
               : <Button variant="yes" size="lg" className="col-span-2" onClick={share} disabled={sharing}><Icon name="share" size={17} />{sharing ? "Rendering card…" : "Share the moment"}</Button>) : null}
-            {won && <Button variant="primary" size="lg" className="col-span-2" onClick={rideIt}><Icon name="trendUp" size={17} />Ride it · {money(p.payout ?? 0, p.mode)}</Button>}
+            {won && rideTo && rideLive && rideLive.phase !== "bust" && <Button variant="primary" size="lg" className="col-span-2" onClick={rideIt}><Icon name="trendUp" size={17} />Ride it · {money(p.payout ?? 0, p.mode)}</Button>}
             {card && <Button variant="secondary" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Link copied", body: "This page's link. Moments don't have their own pages yet", tone: "neutral" }); }}><Icon name="link" size={16} />Copy link</Button>}
             <Button variant="secondary" disabled={!p.callId} onClick={() => { setMoment(null); open({ k: "proof", callId: p.callId!, streamId: m.streamId }); }}><Icon name="proof" size={16} />See the proof</Button>
             <Button variant={won ? "secondary" : "primary"} className={cn(!card && !won && "", card && "col-span-2")} onClick={() => setMoment(null)}><Icon name="replay" size={16} />Next call</Button>
