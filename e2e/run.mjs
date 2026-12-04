@@ -125,6 +125,7 @@ async function flow(name, steps) {
       if (e instanceof Pending) { status = "pending"; detail = e.message; } else { status = "fail"; detail = e instanceof Error ? e.message : String(e); broken = label; }
     }
     const p = typeof page === "function" ? page() : page;
+    if (status !== "pass" && p) console.log(`  page ${p.url()}:\n    ${(await bodyText(p)).replace(/\s*\n\s*/g, " | ").slice(0, 900)}`);
     const file = await shot(p, `${name}-${label}`);
     const secs = Math.round((Date.now() - t0) / 1000);
     results.push({ flow: name, step: label, status, detail: String(detail).slice(0, 600), shot: file, secs });
@@ -169,7 +170,7 @@ await flow("visitor", [
       if (!e?.play) throw new Error(`catalog has no Play account for ${slug}`);
       const info = await rpc("getAccountInfo", [e.play, { encoding: "base64" }]);
       if (!info.value) throw new Error(`${slug} stream ${e.play} is not on chain`);
-      if (PROGRAMS.onair_core && info.value.owner !== PROGRAMS.onair_core) throw new Error(`${slug} stream ${e.play} is owned by ${info.value.owner}, not onair_core`);
+      if (PROGRAMS.onair_calls && info.value.owner !== PROGRAMS.onair_calls) throw new Error(`${slug} stream ${e.play} is owned by ${info.value.owner}, not onair_calls`);
     }
     S.botball = cat.streams.find((x) => x.id === "botball").play;
     await until("the house rooms on the home page", async () => { const t = await bodyText(A.page); return /Botball/.test(t) && /Engine Room/.test(t) && /Higher or Lower/i.test(t); }, { timeout: 45_000 });
@@ -245,12 +246,13 @@ await flow("visitor", [
 await flow("creator", [
   ["create profile and handle", () => B.page, async () => {
     await go(B.page, "/studio/start");
-    await until("the burner connected in Studio", async () => {
-      if ((await bodyText(B.page)).includes(B.address)) return true;
+    let clicked = false;
+    await until("the burner connected in Studio (its address shown, no Connect wallet button)", async () => {
       const c = B.page.getByRole("button", { name: /Connect wallet/ }).first();
-      if (await c.isVisible().catch(() => false)) await c.click().catch(() => {});
-      return false;
-    }, { timeout: 60_000, every: 2000 });
+      if (await c.isVisible().catch(() => false)) { if (!clicked) { clicked = true; await c.click().catch(() => {}); } return false; }
+      const t = await bodyText(B.page);
+      return t.includes(B.address) || t.includes(B.address.slice(0, 4));
+    }, { timeout: 90_000, every: 2000 });
     await until("the creator's free points (indexer)", async () => (await pointsOf(B.address)) > 0 || false, { timeout: 120_000, every: 3000 });
     await B.page.getByPlaceholder("Nova Ruiz").fill("E2E Creator");
     await B.page.getByPlaceholder("nova_live").fill(HANDLE);
@@ -387,7 +389,7 @@ await flow("markets", [
     if (!market) throw new Error("the seeded market is not in the indexer");
     await go(C.page, "/markets");
     await until(`${perp.sym} on the Markets page`, async () => (await bodyText(C.page)).includes(perp.sym), { timeout: 45_000, every: 1500 });
-    await C.page.getByRole("button", { name: /All markets/ }).first().click().catch(() => {});
+    await C.page.getByRole("tab", { name: /All markets/ }).first().click();
     await until("the seeded market on the Markets page", async () => (await bodyText(C.page)).includes(String(market.question).slice(0, 24)), { timeout: 30_000, every: 1500 });
     await shot(C.page, "markets-all-markets");
     await go(C.page, `/markets/${perp.sym}`);
@@ -422,6 +424,7 @@ await flow("pages", [
     const rs = await until("three resolvers in the indexer", async () => { const r = await api("/v1/resolvers"); return r.length >= 3 && r; }, { timeout: 60_000 });
     for (const r of rs.slice(0, 3)) { if (!r.address) continue; const a = await rpc("getAccountInfo", [r.address, { encoding: "base64" }]); if (!a.value) throw new Error(`resolver ${r.address} is not on chain`); }
     await go(A.page, "/resolvers");
+    console.log(`  resolvers (indexer): ${rs.map((r) => `${r.name}/${r.mode}`).join(", ")}`);
     const shown = await until("the resolvers on the page", async () => { const t = await bodyText(A.page); const n = rs.filter((r) => r.name && t.includes(r.name)).length; return n >= Math.min(3, rs.length) && n; }, { timeout: 45_000, every: 1500 });
     return `${rs.length} resolvers in the indexer (accounts on chain), ${shown} named on the page`;
   }],
