@@ -93,6 +93,12 @@ export interface Perp {
   markEverySecs?: number | null;
   /** When the last mark landed (unix ms, PerpMarket.last_mark_ts); unset = unknown. */
   lastMarkAt?: number | null;
+  /** PerpMarket.cut_ts (unix ms): the perp is cut and settles after it; unset = unknown. */
+  cutAt?: number | null;
+  /** When opens stop (unix ms): cut_ts less PerpMarket.close_only_secs; only closes go through from then. Unset = unknown (use cutAt). */
+  closeOnlyAt?: number | null;
+  /** The perp has settled (PerpMarket.settled_at, or the indexer's settle_kind). */
+  settled?: boolean;
 }
 export interface PerpQuote { notional: number; openFee: number; knockOut: number; maxGain: number; maxGainAt: number; borrowPerHour: number; maxLev: number; lev: number }
 

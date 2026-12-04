@@ -16,6 +16,7 @@ import { PerpCard } from "@/components/markets/PerpCard";
 import { RefundButton, refundNote } from "@/components/markets/RefundButton";
 import { closesLabel, marketEnded } from "@/components/markets/marketLabels";
 import { markAvgLabel, markFeedLabel } from "@/components/markets/markLabels";
+import { collateralPresets, DEFAULT_LEVERAGE, defaultCollateral, localDateTime, perpStopped, tradingStopsAt } from "@/components/markets/perpOrder";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { tokens } from "@/design/tokens";
@@ -122,16 +123,24 @@ function OrderPanel({ perp, mark }: { perp: Perp; mark: number }) {
   const mode = useUI((s) => s.mode); const toast = useUI((s) => s.toast);
   const w = useWallet();
   const [side, setSide] = useState<"LONG" | "SHORT">("LONG");
-  const [col, setCol] = useState(mode === "play" ? 250 : 0.5);
-  const [levIn, setLev] = useState(5);
+  // null until the person picks or types an amount: the default then follows the side's room (it can be a few points on a live perp).
+  const [picked, setCol] = useState<number | null>(null);
+  const [levIn, setLev] = useState(DEFAULT_LEVERAGE);
   const [st, setSt] = useState<"idle" | "pending" | "done">("idle");
-  useEffect(() => setCol(mode === "play" ? 250 : 0.5), [mode]);
+  useEffect(() => setCol(null), [mode]);
   // Wave 1h: each side's open notional is capped on chain (a share of the pool's depth); room is what is left at the mark.
   const room = perp.room ? (side === "LONG" ? perp.room.long : perp.room.short) : undefined;
   const maxLev = maxLeverage(side === "LONG" ? mark : 100 - mark, perp.moment);
   const lev = Math.min(levIn, maxLev);
+  // Presets scale to the room either side has (1 / 2 / 5 / 10 pts when it is about 12); the usual 100 / 250 / 500 / 1000 when it is large.
+  const presets = collateralPresets(perp.room ? Math.max(perp.room.long, perp.room.short) : undefined, mode);
+  const col = picked ?? defaultCollateral(presets, room, lev, mode);
   const q = api.perps.quote({ sym, side, collateral: col, lev });
-  const presets = mode === "play" ? [100, 250, 500, 1000] : [0.25, 0.5, 1, 2];
+  // When opens stop (close-only from cut_ts - close_only_secs) and whether it already settled: no order after that.
+  const [nowMs, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 15_000); return () => clearInterval(t); }, []);
+  const stopsAt = tradingStopsAt(perp);
+  const stopped = perpStopped(perp, nowMs);
   const submit = async () => {
     setSt("pending");
     const r = await api.perps.open({ sym, side, collateral: col, lev, mode }).catch((e: Error) => { toast({ title: e.message, tone: "no" }); return null; });
@@ -159,11 +168,13 @@ function OrderPanel({ perp, mark }: { perp: Perp; mark: number }) {
         <div className="flex justify-between"><span className="text-fg-3">Max gain</span><span className="num font-semibold text-yes">+{money(q.maxGain, mode)} <span className="text-fg-3">at {q.maxGainAt.toFixed(1)}¢</span></span></div>
         <div className="flex justify-between"><span className="text-fg-3">Borrow / 1h</span><span className="num font-semibold">{mode === "play" ? `${fmt(q.borrowPerHour, 2)} pts` : money(q.borrowPerHour, mode, 4)}</span></div>
         <div className="flex justify-between"><span className="text-fg-3">Open fee</span><span className="num font-semibold">{mode === "play" ? `${fmt(q.openFee, 2)} pts` : money(q.openFee, mode, 4)}</span></div>
+        {stopsAt !== undefined && <div data-trading-stops className="flex justify-between"><span className="text-fg-3">{stopped ? "Trading stopped" : "Trading stops"}</span><span className="num font-semibold">{localDateTime(stopsAt)}</span></div>}
         {room !== undefined && <div data-oi-room className="flex justify-between"><span className="text-fg-3">Room on this side</span><span className={cn("num font-semibold", col * lev > room && "text-no")}>{money(room, mode)} <span className="text-fg-3">of {money(side === "LONG" ? (perp.oiCap ?? 0) * 2 * (mark / 100) : (perp.oiCap ?? 0) * 2 * (1 - mark / 100), mode)}</span></span></div>}
       </div>
       {room !== undefined && col * lev > room && <p className="mt-2 text-[12px] text-no">{room > 0 ? `This side has room for ${money(room, mode)} more. Use a smaller size or less leverage.` : "This side is full for now: open positions are capped at a share of the pool's depth."}</p>}
+      {stopped && <p data-perp-stopped className="mt-2 text-[12px] text-no">Trading has stopped; this perp settles at the market's result.</p>}
       {lev < 1 && <p className="mt-2 text-[12px] text-no">Too close to 0 or 100¢ to open a position: the program needs the side price at least 2¢ from the edge.</p>}
-      <div className="mt-5"><HoldButton tone={side === "LONG" ? "yes" : "no"} state={st} disabled={lev < 1 || col <= 0 || col + q.openFee > w.balance[mode] || (room !== undefined && col * lev > room)} onConfirm={submit}>Hold to {side === "LONG" ? "long" : "short"} · {lev}×</HoldButton></div>
+      <div className="mt-5"><HoldButton tone={side === "LONG" ? "yes" : "no"} state={st} disabled={stopped || lev < 1 || col <= 0 || col + q.openFee > w.balance[mode] || (room !== undefined && col * lev > room)} onConfirm={submit}>Hold to {side === "LONG" ? "long" : "short"} · {lev}×</HoldButton></div>
       <p className="mt-3 text-[11.5px] leading-relaxed text-fg-3">If the mark reaches the knock-out, the position closes and the collateral is gone, never more. Gains stop at the max gain. {side === "SHORT" ? "A short tracks the NO price." : ""}</p>
     </aside>
   );

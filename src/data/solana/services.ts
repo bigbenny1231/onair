@@ -549,12 +549,17 @@ export function createSolanaServices(d: SolanaDeps): Services {
   const borrow = new Map<string, number>();
   const momentPerp = new Map<string, boolean>();
   const perpTerms = (sym: string) => ({ moment: momentPerp.get(sym) ?? false, borrowPerHour: borrow.get(sym) ?? 0 });
+  /** When a perp stops taking opens and settles, as its PerpMarket says (per symbol and mode): cut_ts, cut_ts - close_only_secs (unix ms), settled. */
+  const perpWindow = new Map<string, { cutAt?: number; closeOnlyAt?: number; settled: boolean }>();
   async function readMark(sym: string) {
     await ready;
-    const a = perpAddr(sym, mode.get());
+    const md = mode.get();
+    const a = perpAddr(sym, md);
     if (!a) return marks.get(sym);
     const pv = await port.perp(a);
     if (!pv) return marks.get(sym);
+    const cut = pv.cutTs && pv.cutTs > 0 ? pv.cutTs * 1000 : undefined;
+    perpWindow.set(`${sym}:${md}`, { ...(cut ? { cutAt: cut, closeOnlyAt: cut - (pv.closeOnlySecs ?? 0) * 1000 } : {}), settled: pv.settled });
     const v = Number(pv.lastMark) / 10_000;
     marks.set(sym, v); borrow.set(sym, pv.borrowBpsHour / 10_000); if (pv.moment !== undefined) momentPerp.set(sym, pv.moment);
     markHub.get(sym)?.emit({ time: Math.floor(now() / 1000), value: +v.toFixed(2) });
@@ -1199,11 +1204,17 @@ export function createSolanaServices(d: SolanaDeps): Services {
           const cap = row?.room ? { oiCap: u(row.oiCap ?? 0), room: { long: u(row.room.long), short: u(row.room.short) } } : {};
           if (!momentPerp.has(e.sym) && row) momentPerp.set(e.sym, row.moment);
           if (!borrow.has(e.sym) && row) borrow.set(e.sym, row.borrowPerHour);
+          // When opens stop and whether it settled: the PerpMarket read with the mark, else the indexer's row (null = no source says).
+          const win = perpWindow.get(`${e.sym}:${md}`);
+          const cutAt = win?.cutAt ?? row?.cutAt ?? null;
+          const closeOnlyAt = win?.closeOnlyAt ?? row?.closeOnlyAt ?? null;
+          const settled = !!(win?.settled || row?.settled);
           return {
             sym: e.sym, title: (row?.title ?? "").trim() || e.sym, streamId, mark, change24h: row ? +(row.change24h * 100).toFixed(1) : 0, oi: row ? row.oi : 0,
             ...perpTerms(e.sym), series, ...cap,
             // What the mark is and how often it lands, as the indexer read them off the PerpMarket and its MarkPoked samples (null = unknown).
             twapSecs: row?.twapSecs ?? null, markEverySecs: row?.markEverySecs ?? null, lastMarkAt: row?.lastMarkAt ?? null,
+            cutAt, closeOnlyAt, settled,
           };
         }));
         return rows.filter((p): p is Perp => !!p);

@@ -4,7 +4,7 @@
  * key when the wallet is an extension (one approval, then local signing up to the cap). Play needs points
  * in the internal onair_calls Wallet: a call tops it up from the PTS token account in the same approval.
  */
-import { actions, admin, CALL_PHASE, callsClient, dbcMath, math, coinsClient, COMMIT_KIND, decode, endSessionIxs, fromBase, marketsClient, perpsClient, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, proofClient, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, VOTE_ACTION, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
+import { actions, admin, anchorError, CALL_PHASE, callsClient, dbcMath, math, coinsClient, COMMIT_KIND, decode, endSessionIxs, friendlyError, fromBase, marketsClient, perpsClient, ensureAtaIx, MODE, modeMint, modeName, Onair, OnairTxError, OUTCOME, PANEL_KIND, pda, planSession, proofClient, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, VOTE_ACTION, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
 import { AccountRole, createSolanaRpcSubscriptions, getAddressDecoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
@@ -318,7 +318,8 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
   async function simGain(ixs: Instruction[], payer: TransactionSigner, watch: string, before: bigint, computeUnits: number): Promise<bigint> {
     let r: Awaited<ReturnType<typeof onair.simulate>>;
     try { r = await onair.simulate(ixs, payer, { computeUnits, accounts: [A(watch)] }); } catch { throw refuse("the network can't simulate it right now"); }
-    if (r.err) throw refuse("the dry run failed");
+    // A program refusal the person can act on (past the cut, market ended, side full…) says so in plain words, with its code (retryLagging reads it).
+    if (r.err) { const ae = anchorError(r.logs); const why = friendlyError(ae.code); throw why ? new OnairTxError(why, r.logs, ae.code) : refuse("the dry run failed"); }
     const d = r.accounts[0];
     if (!d || d.length < TOKEN_AMOUNT_OFFSET + 8) throw refuse("no token account in the dry run");
     const after = new DataView(d.buffer, d.byteOffset, d.byteLength).getBigUint64(TOKEN_AMOUNT_OFFSET, true);
@@ -501,7 +502,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     async eligible(owner) { return !!(await read.profile(await pda.core.profile(A(owner))))?.eligible; },
     async perp(address) {
       const p = await read.perpMarket(A(address));
-      return p ? { address, mode: mOf(p.mode), lastMark: p.lastMark, lastMarkTs: Number(p.lastMarkTs), borrowBpsHour: p.borrowBpsHour, maxLeverage: p.maxLeverage, gainCapK: p.gainCapK, settled: p.settledAt > 0n, moment: p.kind === 1 } : undefined;
+      return p ? { address, mode: mOf(p.mode), lastMark: p.lastMark, lastMarkTs: Number(p.lastMarkTs), borrowBpsHour: p.borrowBpsHour, maxLeverage: p.maxLeverage, gainCapK: p.gainCapK, settled: p.settledAt > 0n, moment: p.kind === 1, cutTs: Number(p.cutTs), closeOnlySecs: p.closeOnlySecs } : undefined;
     },
     async perpPosition(address) {
       const p = await read.perpPosition(A(address));

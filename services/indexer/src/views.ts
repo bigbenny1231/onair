@@ -502,6 +502,9 @@ export class Views {
         markEverySecs: markCadenceSecs(series),
         lastMarkAt: n(d.last_mark_ts) > 0 ? ms(d.last_mark_ts) : null,
         settled: n(d.settle_kind) !== 0,
+        // When the perp stops: PerpMarket.cut_ts, and close-only (no new positions) from cut_ts - close_only_secs.
+        cutAt: n(d.cut_ts) > 0 ? ms(d.cut_ts) : null,
+        closeOnlyAt: n(d.cut_ts) > 0 ? ms(n(d.cut_ts) - n(d.close_only_secs)) : null,
       });
     }
     return out;

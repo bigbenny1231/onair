@@ -86,3 +86,19 @@ describe("market positions after a reload", () => {
   });
 });
 
+describe("a perp's trading window", () => {
+  it("carries the cut, the close-only start and the settled state from the PerpMarket", async () => {
+    const { api } = build({ perp: { cutTs: T0 + 3600, closeOnlySecs: 60 } });
+    await api.perps.subscribeMark("ZED-WIN", () => {}); // reads the PerpMarket
+    await settle();
+    const [p] = await api.perps.list();
+    expect(p).toMatchObject({ cutAt: (T0 + 3600) * 1000, closeOnlyAt: (T0 + 3600 - 60) * 1000, settled: false, room: { long: 12, short: 12 } });
+  });
+  it("a settled perp says so", async () => {
+    const { api } = build({ perp: { cutTs: T0 - 600, closeOnlySecs: 60, settled: true } });
+    await api.perps.list(); await settle();
+    const [p] = await api.perps.list();
+    expect(p!.settled).toBe(true);
+  });
+});
+
