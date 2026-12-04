@@ -111,7 +111,8 @@ async function waitText(page, re, { timeout = 60_000, errRe } = {}) {
 /** Clicks the visible tab whose text is `text` (Tabs and Segmented render role="tab" buttons). */
 /** (A click event on the element itself: on a phone the sticky header or the tab bar can sit over a tab strip.) */
 const clickTab = async (page, text) => { const t = page.locator('[role="tab"]').filter({ hasText: text, visible: true }).first(); await t.waitFor({ timeout: 15_000 }); await t.dispatchEvent("click"); };
-const go = async (page, route) => { await page.goto(`${APP}/#${route}`, { waitUntil: "domcontentloaded" }); await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {}); };
+// A route change inside the app (only the hash moves) keeps its state: a sheet left open by a failed step would cover the next page, so close it first.
+const go = async (page, route) => { await page.keyboard.press("Escape").catch(() => {}); await page.goto(`${APP}/#${route}`, { waitUntil: "domcontentloaded" }); await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {}); };
 
 // ---------------------------------------------------------------- results
 const results = [];
@@ -243,6 +244,11 @@ await flow("visitor", [
     for (let attempt = 1; attempt <= 3; attempt++) {
       const yes = A.page.getByRole("button", { name: /^Yes\b/ }).first();
       await yes.waitFor({ state: "visible", timeout: 150_000 });
+      // tap only with a few seconds left in the window, so it does not lock under the finger (the countdown reads "LIVE CALL 0:12")
+      await until("a call window with at least 8 s left", async () => {
+        const m = (await bodyText(A.page)).match(/LIVE CALL\s*\n?\s*(\d+):(\d\d)/);
+        return !m || Number(m[1]) * 60 + Number(m[2]) >= 8;
+      }, { timeout: 150_000, every: 500 });
       await yes.click();
       await A.page.getByText("Confirm your call").first().waitFor({ timeout: 10_000 });
       const preset = A.page.getByRole("button", { name: "100", exact: true }).first();
@@ -259,7 +265,7 @@ await flow("visitor", [
         return false;
       }, { timeout: 45_000, every: 500 });
       if (r === "placed") return `placed on attempt ${attempt}`;
-      if (r.startsWith("error")) throw new Error(r);
+      if (r.startsWith("error") && !/locked|closed/i.test(r)) throw new Error(r); // "Calls are locked for this window": the next window
       await A.page.keyboard.press("Escape"); await sleep(1500); // the window locked under the finger: wait for the next one
     }
     throw new Error("three windows closed before the call could be placed");
@@ -513,6 +519,7 @@ await flow("pages", [
     await go(A.page, "/how-it-works");
     const t = await until("the explainer", async () => { const x = await bodyText(A.page); return x.length > 400 && !/Something went wrong/i.test(x) && x; }, { timeout: 30_000, every: 1000 });
     const h = await A.page.locator("h1, h2").first().innerText().catch(() => "");
+    if (!/how the rooms work/i.test(h)) throw new Error(`the first heading reads "${h.slice(0, 80)}", not the explainer's`);
     return `loaded: "${h.slice(0, 80)}" (${t.length} chars)`;
   }],
 ]);
