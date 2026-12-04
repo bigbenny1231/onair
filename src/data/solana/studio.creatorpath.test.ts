@@ -190,3 +190,33 @@ describe("isAlreadyInUse", () => {
   ])("recognises %s", (m) => expect(isAlreadyInUse(new Error(m))).toBe(true));
   it("does not match other failures", () => expect(isAlreadyInUse(new Error("Program Other failed: invalid instruction data"))).toBe(false));
 });
+
+describe("creator meta sent again in the background (the indexer lags behind the chain)", () => {
+  it("a row the indexer does not know yet (404) is sent again with the same signature until it lands, with no second prompt", async () => {
+    let n = 0;
+    const r = rig({ meta: (b) => (b.kind === "creator" && n++ < 3 ? { status: 404 } : { status: 200 }) });
+    await r.studio.saveProfile(profile);
+    await new Promise((x) => setTimeout(x, 20));
+    const sent = r.posted.filter((b) => b.kind === "creator");
+    expect(sent.length).toBe(4);
+    expect(new Set(sent.map((b) => b.sig)).size).toBe(1);
+    expect(r.signed.filter((m) => m.includes("\ncreator\n"))).toHaveLength(1);
+  });
+  it("posting the bond seconds after the profile sends the creator row again (forced past the 20 s pause)", async () => {
+    let accept = false;
+    const r = rig({ meta: (b) => (b.kind === "creator" && !accept ? { status: 404 } : { status: 200 }) });
+    await r.studio.saveProfile(profile);
+    await new Promise((x) => setTimeout(x, 20)); // the background resends give up (the fake clock never moves, so they stop on their count)
+    accept = true;
+    const before = r.posted.filter((b) => b.kind === "creator").length;
+    await r.studio.postBond({ amount: 1000, mode: "play" });
+    await new Promise((x) => setTimeout(x, 20));
+    expect(r.posted.filter((b) => b.kind === "creator").length).toBeGreaterThan(before);
+  });
+  it("a refusal (400) is not sent again", async () => {
+    const r = rig({ meta: () => ({ status: 400, body: { error: "nope" } }) });
+    await expect(r.studio.saveProfile(profile)).rejects.toThrow();
+    await new Promise((x) => setTimeout(x, 20));
+    expect(r.posted.filter((b) => b.kind === "creator")).toHaveLength(1);
+  });
+});
