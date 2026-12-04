@@ -526,6 +526,23 @@ describe("perp mark pokes on a slow chain", () => {
     expect(acts.map((a) => a.target)).toEqual([PerpLive]);
     expect(st.sends).toHaveLength(1);
   });
+  it("a 429 on a poke keeps the cached blockhash; a blockhash refusal drops it", async () => {
+    const { c, keeper, st } = await pokeWorld();
+    c.lists.PerpMarket = [perp(PerpA), perp(PerpLive)];
+    let fail = () => new Error("HTTP error (429): Too Many Requests");
+    (c as any).rpc.sendTransaction = () => ({ send: async () => { throw fail(); } });
+    expect((await keeper.pokeMarks(NOW)).map((a) => a.ok)).toEqual([false, false]);
+    expect(st.blockhashes).toBe(1);
+    (keeper as any).pokeSentAt.clear();
+    await keeper.pokeMarks(NOW);
+    expect(st.blockhashes).toBe(1); // still the cached one
+    fail = () => new Error("send failed", { cause: new Error("Transaction simulation failed: Blockhash not found") });
+    (keeper as any).pokeSentAt.clear();
+    await keeper.pokeMarks(NOW);
+    (keeper as any).pokeSentAt.clear();
+    await keeper.pokeMarks(NOW);
+    expect(st.blockhashes).toBe(2); // read again after the blockhash refusal
+  });
   it("a pm-AMM read that fails leaves the perps poked as before", async () => {
     const { c, keeper, st } = await pokeWorld({ failPm: true });
     c.lists.PerpMarket = [perp(PerpA)];
