@@ -385,6 +385,7 @@ jobs:
           RTSP_PUB="\[RTSP\] \[session [0-9a-f]+\] is publishing to path '$ADDR'"
           RTMP_PUB="\[RTMP\] \[conn [0-9.:]+\] is publishing to path '$ADDR'"
           echo "=== A: the phone is live, then OBS tries"
+          sleep 2 # --since has whole seconds: keep check 9's last refusal out of this window
           a=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           (set +e; cd "$RUNNER_TEMP/whip" && WHIP_URL="https://localhost/whip/src/$ADDR/whip" WHIP_TOKEN="publisher:$KEY" DURATION_S=60 FFMPEG="$RUNNER_TEMP/bin/ffmpeg" NODE_TLS_REJECT_UNAUTHORIZED=0 \
             node whip-publish.mjs > "$RUNNER_TEMP/whip-fight.log" 2>&1; echo "exit $?" >> "$RUNNER_TEMP/whip-fight.log") &
@@ -401,7 +402,9 @@ jobs:
           [ "$(npub "$a" "$RTMP_PUB")" = 0 ] || { echo "FAIL: OBS published"; exit 1; }
           [ "$(npub "$a" "$RTSP_PUB")" = 1 ] || { echo "FAIL: the transcoder lost <addr> and took it back (flapping)"; exit 1; }
           [ "$(npub "$a" 'runOnReady command (started|stopped)')" = 1 ] || { echo "FAIL: the phone's FFmpeg was restarted"; exit 1; }
-          [ "$(npub "$a" '\[WebRTC\] \[session [0-9a-f]+\] closed')" = 0 ] || { echo "FAIL: the phone's WebRTC session was closed"; exit 1; }
+          # the live phone's own session (a refused publish closes its session with "authentication failed")
+          ws=$($DC logs --no-log-prefix --since "$a" mediamtx | sed -n "s/.*\[WebRTC\] \[session \([0-9a-f]*\)\] is publishing to path 'src\/$ADDR'.*/\1/p" | sed -n 1p)
+          [ -n "$ws" ] && [ "$(npub "$a" "\[WebRTC\] \[session $ws\] closed")" = 0 ] || { echo "FAIL: the phone's WebRTC session ($ws) was closed"; exit 1; }
           info=$(curl -skf "https://localhost/proof/studio/streams/$KEY"); echo "$info"
           node -e 'if (JSON.parse(process.argv[1]).blockedBy !== "phone") { console.error("FAIL: the session does not say the phone held the stream"); process.exit(1) }' "$info"
           pkill -TERM -f whip-publish.mjs || true
