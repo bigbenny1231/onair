@@ -161,6 +161,8 @@ export interface IngestSession {
   /** what restore() needs besides the key and path to rebuild this session after a restart (absent: the session cannot be restored) */
   persist?: Record<string, unknown>;
   close(): Promise<void>;
+  /** Disconnects the publisher of this session's path, if the ingest can (MediaMTX). Throws when it could not be done. */
+  kick?(): Promise<void>;
 }
 export interface StudioIngress {
   kind: "livekit" | "rtmp" | "mediamtx";
@@ -170,6 +172,10 @@ export interface StudioIngress {
   restore?(saved: { streamId: string; streamKey: string; path: string; persist: Record<string, unknown> }): IngestSession | undefined;
   /** True when this ingest can take a phone's WHIP publish (known before a session starts). */
   whip?: boolean;
+  /** Disconnects whoever publishes to `path` (a path whose session is gone); absent when the ingest cannot. */
+  kickPath?(path: string): Promise<void>;
+  /** The paths that have a publisher now; absent when the ingest cannot tell. */
+  publishingPaths?(): Promise<string[]>;
 }
 
 /** The worker's own RTMP ingest (an authenticating gate, then ffmpeg on stdin): one per session, on a port from a small pool. */
@@ -202,21 +208,38 @@ export function rtmpIngress(o: { listenUrl: string; publicUrl: string; portBase:
   };
 }
 
-/** The MediaMTX API calls the Studio makes (kick a publisher whose session ended); real HTTP client or a fake in tests. */
+/** The MediaMTX API calls the Studio makes (kick a publisher whose session ended, find publishers with no session); real HTTP client or a fake in tests. */
 export interface MediaMtxApi {
+  /** Kicks the path's publisher. Resolves when there was none; throws when MediaMTX could not be asked or refused. */
   kickPublisher(path: string): Promise<void>;
+  /** The paths that have a publisher now (ready or with a source). */
+  listPublishing?(): Promise<string[]>;
 }
-/** MediaMTX's control API (v3) over plain HTTP on the internal network: finds the path's publisher and kicks it. Best effort. */
-export function mediamtxApi(base: string, fetchImpl: typeof fetch = fetch): MediaMtxApi {
+/** The user name the proof worker presents to MediaMTX's control API (its password is PROOF_MEDIAMTX_API_PASS). */
+export const MEDIAMTX_API_USER = "worker";
+/**
+ * MediaMTX's control API (v3) over plain HTTP on the internal network. The API is behind MediaMTX's HTTP auth (the proof worker answers it,
+ * see StudioSessions.authorizeMedia): every call carries Basic worker:<PROOF_MEDIAMTX_API_PASS>.
+ */
+export function mediamtxApi(base: string, pass?: string, fetchImpl: typeof fetch = fetch): MediaMtxApi {
+  const headers: Record<string, string> = pass ? { authorization: `Basic ${Buffer.from(`${MEDIAMTX_API_USER}:${pass}`).toString("base64")}` } : {};
   return {
     async kickPublisher(path) {
       const signal = AbortSignal.timeout(3000);
-      const r = await fetchImpl(`${base}/v3/paths/get/${encodeURIComponent(path)}`, { signal });
-      if (!r.ok) return;
+      const r = await fetchImpl(`${base}/v3/paths/get/${encodeURIComponent(path)}`, { headers, signal });
+      if (r.status === 404) return; // no such path: nobody is publishing
+      if (!r.ok) throw new Error(`MediaMTX API paths/get answered ${r.status}`);
       const p = (await r.json()) as { source?: { type?: string; id?: string } | null };
       const kind = { rtmpConn: "rtmpconns", webRTCSession: "webrtcsessions", rtspSession: "rtspsessions", srtConn: "srtconns" }[p.source?.type ?? ""];
       if (!kind || !p.source?.id) return;
-      await fetchImpl(`${base}/v3/${kind}/kick/${encodeURIComponent(p.source.id)}`, { method: "POST", signal });
+      const k = await fetchImpl(`${base}/v3/${kind}/kick/${encodeURIComponent(p.source.id)}`, { method: "POST", headers, signal });
+      if (!k.ok && k.status !== 404) throw new Error(`MediaMTX API ${kind}/kick answered ${k.status}`);
+    },
+    async listPublishing() {
+      const r = await fetchImpl(`${base}/v3/paths/list?itemsPerPage=1000`, { headers, signal: AbortSignal.timeout(3000) });
+      if (!r.ok) throw new Error(`MediaMTX API paths/list answered ${r.status}`);
+      const j = (await r.json()) as { items?: { name?: string; ready?: boolean; source?: unknown }[] };
+      return (j.items ?? []).filter((i) => typeof i.name === "string" && (i.ready || i.source)).map((i) => i.name!);
     },
   };
 }
@@ -243,13 +266,17 @@ export function mediamtxIngress(o: { rtspBase: string; publicRtmp: string; publi
       // the path may have no publisher yet (OBS not started): retried every few seconds rather than backing off to a minute
       source: { kind: "url", url: `${o.rtspBase}/${path}`, retryMaxMs: 5000 },
       persist: {},
-      // the publisher was let in while the session lived: once it ends, it is kicked (it cannot come back: its key no longer matches a session)
-      close: async () => { await o.api?.kickPublisher(path).catch(() => undefined); },
+      close: async () => undefined,
+      // the publisher was let in while the session lived: once it ends, it is kicked (it cannot come back: its key no longer matches a session).
+      // StudioSessions.end() decides whether to (not when the path already belongs to a newer session) and logs a failure.
+      ...(o.api ? { kick: () => o.api!.kickPublisher(path) } : {}),
     };
   };
   return {
     kind: "mediamtx",
     whip: !!o.publicWhip,
+    ...(o.api ? { kickPath: (path: string) => o.api!.kickPublisher(path) } : {}),
+    ...(o.api?.listPublishing ? { publishingPaths: () => o.api!.listPublishing!() } : {}),
     async open(_streamId, opts) {
       if (!opts?.path) throw new InputError("a MediaMTX session needs the stream address");
       return session(opts.path, randomKey());
@@ -368,6 +395,10 @@ export interface StudioOptions {
   callFeeLamports?: number;
   /** live sessions are saved here (JSON, 0600) and reloaded by restore() after a restart (default: memory only) */
   sessionFile?: string;
+  /** PROOF_MEDIAMTX_API_PASS: MediaMTX's control API is allowed (action "api") only for user "worker" with this password; absent: the API is refused */
+  mediaApiPass?: string;
+  /** warnings (a failed save, a failed kick) */
+  log?: (level: "info" | "warn" | "error", msg: string, fields?: Record<string, unknown>) => void;
 }
 
 export class StudioSessions {
@@ -420,7 +451,7 @@ export class StudioSessions {
   }
 
   /** Closes sessions that are idle or too old (called on every start and on a timer). Returns how many. */
-  async sweep(): Promise<number> {
+  async sweep(opts: { orphans?: boolean } = {}): Promise<number> {
     const now = this.nowMs();
     let n = 0;
     for (const s of [...this.byKey.values()]) {
@@ -433,7 +464,29 @@ export class StudioSessions {
         n++;
       }
     }
+    if (opts.orphans !== false) await this.kickOrphans();
     return n;
+  }
+
+  /**
+   * Publishers with no live session (left over from a session that ended while its kick failed, or one not restored after a restart):
+   * every path that has a publisher but no entry in byStream is kicked. Best effort; failures are logged. Returns how many were kicked.
+   */
+  async kickOrphans(): Promise<number> {
+    const { publishingPaths, kickPath } = this.o.ingress;
+    if (!publishingPaths || !kickPath) return 0;
+    let paths: string[];
+    try { paths = await publishingPaths(); } catch (e) { this.warn("could not list MediaMTX publishers", e); return 0; }
+    let n = 0;
+    for (const p of paths) {
+      if (this.byStream.has(p)) continue;
+      try { await kickPath(p); n++; this.o.log?.("info", "kicked a publisher with no live session", { path: p }); } catch (e) { this.warn("could not kick a publisher with no live session", e, { path: p }); }
+    }
+    return n;
+  }
+
+  private warn(msg: string, e: unknown, fields: Record<string, unknown> = {}) {
+    this.o.log?.("warn", msg, { ...fields, error: e instanceof Error ? e.message : String(e) });
   }
 
   private async isDerivedFeedKey(authority: string, feedKey: string): Promise<boolean> {
@@ -442,7 +495,8 @@ export class StudioSessions {
   }
 
   async start(body: unknown) {
-    await this.sweep();
+    // the orphan check (MediaMTX API calls) is left to the timer: a start must not wait on it
+    await this.sweep({ orphans: false });
     const r = this.verify<{ stream?: unknown; mode?: unknown; allowScreenShare?: unknown }>(body, "start_stream");
     const stream = r.payload.stream;
     if (typeof stream !== "string" || !B58_RE.test(stream)) throw new InputError("payload.stream must be the onair_calls stream address");
@@ -516,7 +570,7 @@ export class StudioSessions {
       const fd = openSync(tmp, "r");
       try { fsyncSync(fd); } finally { closeSync(fd); }
       renameSync(tmp, file);
-    } catch { /* the sessions still live in memory; only a restart would lose them */ }
+    } catch (e) { this.warn("studio sessions not saved (they still live in memory; a restart would lose them)", e, { file }); }
   }
 
   /**
@@ -528,24 +582,34 @@ export class StudioSessions {
     const file = this.o.sessionFile;
     if (!file || !existsSync(file)) return 0;
     let rows: SavedSession[] = [];
-    try { rows = (JSON.parse(readFileSync(file, "utf8")) as { sessions?: SavedSession[] }).sessions ?? []; } catch { rows = []; }
+    try { rows = (JSON.parse(readFileSync(file, "utf8")) as { sessions?: SavedSession[] }).sessions ?? []; } catch (e) { rows = []; this.warn("studio sessions file unreadable; publishers without a session are kicked", e, { file }); }
     const now = this.nowMs();
     let n = 0;
+    // paths of rows that are not restored: their publishers (still streaming into MediaMTX) have no session any more
+    const skipped: string[] = [];
     for (const row of rows) {
       if (!row || typeof row.streamKey !== "string" || typeof row.stream !== "string" || typeof row.streamId !== "string" || typeof row.authority !== "string") continue;
-      if (now - Number(row.startedAt) > this.limits.maxSessionMs || this.byKey.has(row.streamKey) || this.byStream.has(row.stream) || this.byAuthority.has(row.authority)) continue;
+      if (now - Number(row.startedAt) > this.limits.maxSessionMs || this.byKey.has(row.streamKey) || this.byStream.has(row.stream) || this.byAuthority.has(row.authority)) { skipped.push(row.stream); continue; }
       const ingest = this.o.ingress.restore?.({ streamId: row.streamId, streamKey: row.streamKey, path: row.stream, persist: row.persist ?? {} });
-      if (!ingest) continue;
+      if (!ingest) { skipped.push(row.stream); continue; }
       try {
         this.o.worker.startStream({ streamId: row.streamId, creator: row.creator, source: ingest.source });
       } catch {
         await ingest.close().catch(() => undefined);
+        skipped.push(row.stream);
         continue;
       }
       this.add({ authority: row.authority, stream: row.stream, streamId: row.streamId, creator: row.creator, ingest, startedAt: Number(row.startedAt), activeSince: now, calls: Number(row.calls) || 0, tier: row.tier === "credit" ? "credit" : "bonded", ...(typeof row.bond === "number" ? { bond: row.bond } : {}) });
       n++;
     }
     this.save();
+    const kick = this.o.ingress.kickPath;
+    if (kick) {
+      for (const p of new Set(skipped)) {
+        if (this.byStream.has(p)) continue; // another restored session owns that path now
+        await kick(p).catch((e) => this.warn("could not kick the publisher of a session that was not restored", e, { path: p }));
+      }
+    }
     return n;
   }
 
@@ -557,6 +621,9 @@ export class StudioSessions {
   authorizeMedia(req: MediaAuthRequest): boolean {
     const action = String(req.action ?? "");
     const protocol = String(req.protocol ?? "");
+    // MediaMTX's control API (internal network only): the proof worker itself, with its own password, and nobody else on the network
+    if (action === "api") return !!this.o.mediaApiPass && req.user === MEDIAMTX_API_USER && typeof req.password === "string" && safeEqual(req.password, this.o.mediaApiPass);
+    // reads are excluded from the hook in deploy/mediamtx.yml (HLS keeps playing while the worker restarts); this answers when they are not
     if (action === "read") return protocol === "hls" || protocol === "webrtc" || protocol === "rtsp";
     if (action !== "publish" || (protocol !== "rtmp" && protocol !== "webrtc")) return false;
     const path = String(req.path ?? "");
@@ -590,6 +657,10 @@ export class StudioSessions {
     this.save();
     await this.o.worker.stopStream(s.streamId);
     await s.ingest.close();
+    // kick the publisher, unless the path already belongs to a newer session (started while this one was being ended): that publisher is not ours
+    if (s.ingest.kick && !this.byStream.has(s.stream)) {
+      await s.ingest.kick().catch((e) => this.warn("could not kick the publisher of an ended session (the idle sweep retries)", e, { path: s.stream }));
+    }
   }
 
   async stop(body: unknown) {

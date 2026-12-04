@@ -168,7 +168,13 @@ if [ ! -s "$SECRETS" ]; then
 fi
 # HOUSE_VIEWERS_TOKEN (the relay's viewer heartbeat to the house runner) was added later: an older secrets.env gets it appended once and keeps it.
 grep -q '^HOUSE_VIEWERS_TOKEN=' "$SECRETS" || echo "HOUSE_VIEWERS_TOKEN=$(openssl rand -hex 32)" >> "$SECRETS"
+# PROOF_MEDIAMTX_API_PASS (the proof worker's password on MediaMTX's control API, which MediaMTX asks the worker about) came with the
+# MediaMTX ingest: generated once, appended to an older secrets.env, never printed.
+grep -q '^PROOF_MEDIAMTX_API_PASS=' "$SECRETS" || echo "PROOF_MEDIAMTX_API_PASS=$(openssl rand -hex 32)" >> "$SECRETS"
 IP=$(curl -4 -fsS --max-time 10 https://api.ipify.org || hostname -I | awk '{print $1}')
+# The address is handed to OBS (the RTMP server) and announced to phones for WebRTC (MEDIAMTX_PUBLIC_HOST): an empty answer, an IPv6
+# address or anything else that is not an IPv4 address would break both without a sound, so stop here instead.
+[[ $IP =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "no public IPv4 address (got '${IP:-}')" >&2; exit 1; }
 DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
 {
   cat "$SECRETS"
@@ -322,6 +328,9 @@ if [ "$HAVE_HOUSE" = 1 ]; then
   wait_healthy relay 36
   # MediaMTX first (the worker reads from it), recreated so it reads the new mediamtx.yml. Its image has no shell, so no healthcheck:
   # it must simply be running and not restarting.
+  # A box set up before MediaMTX has the proof worker on the host's 1955 (its own Studio listeners): stop it first, or MediaMTX cannot take
+  # the port ("port is already allocated") and set -e ends the deploy before the worker is recreated on its new ports below.
+  dc stop proof-worker >/dev/null 2>&1 || true
   dc up -d --force-recreate --no-deps mediamtx
   sleep 3
   st=$(health mediamtx)

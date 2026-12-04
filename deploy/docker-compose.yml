@@ -544,6 +544,9 @@ services:
       # PROOF_MEDIAMTX_API (http://mediamtx:9997) lets it kick the publisher of a session that ended. Empty: the worker's own RTMP gate.
       PROOF_MEDIAMTX_RTSP: ${PROOF_MEDIAMTX_RTSP:-}
       PROOF_MEDIAMTX_API: ${PROOF_MEDIAMTX_API:-}
+      # The worker's password on MediaMTX's control API (Basic worker:<pass>; the worker answers MediaMTX's auth hook for the API itself).
+      # Required with PROOF_MEDIAMTX_API; remote-setup.sh generates it once on the box.
+      PROOF_MEDIAMTX_API_PASS: ${PROOF_MEDIAMTX_API_PASS:-}
       PROOF_PUBLIC_RTMP: ${PROOF_PUBLIC_RTMP:-}
       PROOF_PUBLIC_WHIP: ${PROOF_PUBLIC_WHIP:-}
       PROOF_PUBLIC_HLS: ${PROOF_PUBLIC_HLS:-}
@@ -597,7 +600,8 @@ services:
     # internal: Caddy, the proof worker (auth, RTSP); edge: a network with a route out, which Docker needs to publish the ports above.
     networks: [internal, edge]
     cpus: 0.5
-    mem_limit: 128m
+    # HLS muxers keep 7 segments of every live path in memory (2 s each) plus WebRTC buffers per viewer
+    mem_limit: 512m
     logging: *logging
 
   postgres:

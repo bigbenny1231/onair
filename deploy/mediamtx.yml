@@ -7,7 +7,7 @@
 # on iOS and Android; OBS's default is H.264 + AAC.
 #
 # A path is the stream's public on-chain address. Who may publish is decided by the proof worker (POST /mediamtx/auth): only to the
-# path of a live Studio session, with that session's secret key. Reading is public (HLS, WebRTC) and RTSP is internal.
+# path of a live Studio session, with that session's secret key. Reading is public and not asked (HLS, WebRTC; RTSP is internal).
 # Any key can also be set from the environment as MTX_<KEY IN CAPITALS> (MediaMTX's own override): compose sets
 # MTX_WEBRTCADDITIONALHOSTS to the box's public address.
 # Keys checked against MediaMTX v1.12.3's sample mediamtx.yml and README.
@@ -20,17 +20,20 @@ writeTimeout: 10s
 writeQueueSize: 512
 udpMaxPayloadSize: 1472
 
-# ---- authentication: every publish and read is asked of the proof worker (internal network)
+# ---- authentication: publishing and the control API are asked of the proof worker (internal network)
 authMethod: http
 authHTTPAddress: http://proof-worker:8791/mediamtx/auth
-# The control API, metrics and pprof are not checked over HTTP; the API listens on the internal network only (never published,
-# never proxied) and the proof worker uses it to kick the publisher of a session that ended.
+# Reading is public and never asked: HLS keeps playing while the proof worker restarts (an asked read would get 401 and a Basic
+# WWW-Authenticate, which Safari turns into a login prompt), and viewers do not cost the worker a POST per playlist and segment.
+# pathDefaults.maxReaders bounds the readers of one path. Metrics and pprof are off. The control API IS asked: the proof worker allows it
+# only to itself (user "worker", password PROOF_MEDIAMTX_API_PASS), so another container on the internal network can neither patch this
+# config nor list connections (an RTMP connection's query holds pass=<session key>).
 authHTTPExclude:
-  - action: api
+  - action: read
   - action: metrics
   - action: pprof
 
-# ---- control API (internal only: the proof worker's PROOF_MEDIAMTX_API)
+# ---- control API (internal only, never published or proxied: the proof worker's PROOF_MEDIAMTX_API, with Basic worker:<PROOF_MEDIAMTX_API_PASS>)
 api: yes
 apiAddress: :9997
 metrics: no
@@ -86,6 +89,8 @@ pathDefaults:
   # a phone that dropped and reconnects with the same key takes its path back at once
   overridePublisher: yes
   record: no
+  # readers of one path at a time (HLS muxer, WebRTC viewers, RTMP/RTSP readers, the proof worker): reads are public, so they are capped
+  maxReaders: 200
 
 paths:
   "~^[1-9A-HJ-NP-Za-km-z]{32,44}$":
