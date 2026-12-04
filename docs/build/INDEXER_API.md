@@ -40,6 +40,7 @@ milliseconds unless a field says otherwise. Addresses are base58. Errors are
 | `GET /v1/streams/:id` | `Stream` | `StreamService.get` |
 | `GET /v1/streams/:id/call` | `LiveCall`, the stream's newest call | `CallService` current call |
 | `GET /v1/streams/:id/calls?limit=50` | `LiveCall[]`, newest first (max 500) | call history |
+| `GET /v1/streams/:id/creator-fees?since=<unix ms>` | `{ stream, since, mode, fee, feeBase, calls }`: creator_fee summed over the stream's CallSettled events since the time (default 30 days, at most a year back; `fee` SOL-equivalent, `feeBase` the raw u64 sum); 404 for a stream it does not know | Studio earnings |
 | `GET /v1/streams/:id/ride` | `RideRound`, the stream's newest ride | `RideService` |
 | `GET /v1/streams/:id/markets` | `SegmentMarket[]` | `StreamService.segmentMarkets` |
 | `GET /v1/creators`, `/v1/creators/:id` | `Creator[]`, `Creator` | |
@@ -52,7 +53,7 @@ milliseconds unless a field says otherwise. Addresses are base58. Errors are
 | `GET /v1/vaults` | `Vault[]` | `VaultService.list` |
 | `GET /v1/vaults/log?vault=&limit=100` | `VaultLogEntry[]` (max 1000) | vault agent log |
 | `GET /v1/proofs/:callId` | `Proof` | `ProofService.get` |
-| `GET /v1/resolvers` | `Resolver[]` | `ResolverService.list` |
+| `GET /v1/resolvers` | `Resolver[]`, one row per Resolver account with its `address`, its pool (`mode`) and `stake` at that pool's scale | `ResolverService.list` |
 | `GET /v1/disputes` | `Dispute[]` | `ResolverService.disputes` |
 | `GET /v1/wallets/:addr` | `WalletState` without `eligible` | `WalletService` |
 | `GET /v1/leaderboard?mode=play&days=30&limit=50` | `LeaderRow[]` | leaderboard |

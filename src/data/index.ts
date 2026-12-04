@@ -18,7 +18,7 @@ export * from "./timing";
 export * from "./fixtures";
 import { creators as fxCreators, streams as fxStreams } from "./fixtures";
 import { loadOnAir, onAirStreams } from "./onAir";
-import { applyGates, bumpCatalog, dropSampleCoins, mergeIndexed } from "./dynamic";
+import { applyGates, bumpCatalog, dropSampleCoins, dropSampleStreamCoins, mergeIndexed } from "./dynamic";
 import { coins as fxCoins } from "./fixtures";
 export { useCatalogVersion } from "./dynamic";
 // What the lists show (Home, Live, search). Solana mode lists only the streams the indexer's catalog names (see onAir.ts) and their
@@ -33,8 +33,9 @@ if (DATA_SOURCE === "solana") {
   for (const c of fxCreators) Object.assign(c, { bond: 0, exposure: 0, exposureCap: 0 });
   for (const c of fxCoins) { Object.assign(c, { perks: [], votes: [], topHolders: [], holders: 0, change24h: 0 }); delete c.fund; }
 }
-// A chain build lists only the Show Coins the chain has: the sample coins go before the catalog is merged in.
-if (DATA_SOURCE === "solana") dropSampleCoins(fixtures);
+// A chain build lists only the Show Coins the chain has: the sample coins go before the catalog is merged in, and so do the demo symbols on the
+// fixture streams (a house channel's "BOTS" must not pick up a creator's real $BOTS: mergeHouse sets the coin its Stream account holds).
+if (DATA_SOURCE === "solana") { dropSampleCoins(fixtures); dropSampleStreamCoins(fixtures, onAir?.catalog); }
 if (onAir?.catalog?.streams.length) { mergeIndexed(fixtures, onAir.catalog, onAir.rows ?? [], onAir.coinRows, onAir.creatorRows); applyGates(fxStreams, onAir.catalog, onAir.rows ?? []); }
 const listedNow = (o: NonNullable<typeof onAir>, reset: boolean) => onAirStreams(fxStreams, o, reset);
 const creatorsOf = (list: Stream[]) => fxCreators.filter((c) => list.some((s) => s.creatorId === c.id));
@@ -297,7 +298,7 @@ export const coinPx = (sym: string, mode: Mode) => api.coins.price(sym) * 1e3 * 
 export const pxPer1K = (solPerToken: number, mode: Mode) => { const v = solPerToken * 1e3 * (mode === "play" ? 100 : 1); if (!(v > 0)) return "—"; return mode === "play" ? `${smallPx(v) ?? fmt(v, v < 100 ? 1 : 0)} pts` : `${smallPx(v) ?? v.toFixed(3)} SOL`; };
 /** A fresh curve's price can sit far below the usual decimals: two significant digits rather than a rounded 0.000. */
 const smallPx = (v: number) => (v > 0 && v < 0.01 ? v.toPrecision(2) : undefined);
-export const coinPxLabel = (sym: string, mode: Mode) => pxPer1K(api.coins.price(sym), mode);
+export const coinPxLabel = (sym: string, mode: Mode) => (api.coins.graduated?.(sym) ? "Graduated" : pxPer1K(api.coins.price(sym), mode));
 /** A price of 0 is one not read yet (Solana mode, before the pool): "—", never a price of zero. */
 export const coinPxFmt = (mode: Mode) => (v: number) => (!(v > 0) ? "—" : smallPx(v) ?? (mode === "play" ? fmt(v, v < 100 ? 1 : 0) : v.toFixed(3)));
 /** SOL needed (from the current curve) to end up holding `tokens` more. Binary search on the quote. */
@@ -307,6 +308,8 @@ export const costForTokens = (sym: string, tokens: number) => {
   if (!(api.coins.quote(sym, 0.001).tokens > 0)) return NaN;
   let lo = 0, hi = 1;
   while (api.coins.quote(sym, hi).tokens < tokens && hi < 1e6) hi *= 2;
+  // Even the search's cap does not buy that many (past the end of the curve, or a pool that stops swapping): no cost ("—"), never ~1e6 SOL.
+  if (api.coins.quote(sym, hi).tokens < tokens) return NaN;
   for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (api.coins.quote(sym, mid).tokens < tokens) lo = mid; else hi = mid; }
   return hi;
 };

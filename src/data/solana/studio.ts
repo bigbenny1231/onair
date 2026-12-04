@@ -499,11 +499,13 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   const quietRefresh = () => { void refresh().catch(() => undefined); void refreshFees().catch(() => undefined); };
 
   /**
-   * The creator's call fees over 30 days, from the indexer: its CallSettled events (creator_fee, in the mode's base units) for the calls of
-   * this creator's stream. Markets and coin fees have no indexed per-creator source, so they stay unknown (the Earnings page leaves them out).
-   * Read at most once a minute per stream and mode.
+   * The creator's call fees over 30 days, from the indexer's GET /v1/streams/:addr/creator-fees (creator_fee summed over this stream's CallSettled
+   * events since then, at the stream's mode). Markets and coin fees have no indexed per-creator source, so they stay unknown (the Earnings page
+   * leaves them out). When the route fails the call fees are unknown too ("—"), never a partial sum. Read at most once a minute per stream and mode.
    */
   let feesRead = { key: "", at: 0 };
+  /** The stream and mode the shown call fees were read for ("" = none shown). */
+  let feesKey = "";
   async function refreshFees() {
     const owner = port.owner(); if (!owner || !d.indexerUrl) return;
     const md = mode.get();
@@ -511,23 +513,19 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     const key = `${stream}:${md}`;
     if (feesRead.key === key && now() - feesRead.at < 60_000) return;
     feesRead = { key, at: now() };
+    // Another mode or stream than the figure on screen: it is not this one's, so it goes before the read (no Play fee shown as Real).
+    if (feesKey && feesKey !== key) { feesKey = ""; set({ fees30d: { calls: 0, markets: 0, coin: 0 }, fees30dKnown: { calls: false, markets: false, coin: false } }); }
     const base = d.indexerUrl.replace(/\/+$/, "");
-    const get = async <T,>(path: string): Promise<T | undefined> => { try { const r = await http(`${base}${path}`); return r.ok ? ((await r.json()) as T) : undefined; } catch { return undefined; } };
-    const [calls, settled] = await Promise.all([
-      get<{ id?: string }[]>(`/v1/streams/${stream}/calls?limit=500`),
-      get<{ block_time?: number | null; data?: { call?: string; creator_fee?: string | number; settled_at?: string | number } }[]>("/v1/events?name=CallSettled&limit=5000"),
-    ]);
-    if (!Array.isArray(calls) || !Array.isArray(settled)) return;
-    const mine = new Set(calls.map((c) => c.id).filter((x): x is string => typeof x === "string"));
-    const since = now() / 1000 - 30 * 86_400;
-    let fee = 0n;
-    for (const e of settled) {
-      const call = e.data?.call; if (!call || !mine.has(call)) continue;
-      const at = Number(e.data?.settled_at ?? e.block_time ?? 0); if (!(at >= since)) continue;
-      try { fee += BigInt(String(e.data?.creator_fee ?? 0).split(".")[0]!); } catch { /* not a number: skipped */ }
-    }
+    const since = Math.floor(now() - 30 * 86_400_000);
+    let r: { fee?: unknown; mode?: unknown; stream?: unknown } | undefined;
+    try { const res = await http(`${base}/v1/streams/${stream}/creator-fees?since=${since}`); r = res.ok ? ((await res.json()) as typeof r) : undefined; } catch { r = undefined; }
     if (mode.get() !== md || st.streamAddress !== stream) return;
-    set({ fees30d: { calls: toSolEq(md, fee), markets: 0, coin: 0 }, fees30dKnown: { calls: true, markets: false, coin: false } });
+    const fee = Number(r?.fee);
+    const ok = !!r && r.stream === stream && (r.mode === undefined || r.mode === md) && Number.isFinite(fee) && fee >= 0;
+    // A failed read keeps the last figure read for this same stream and mode; anything else (another mode's or stream's figure) is unknown, not 0.
+    if (!ok) { if (feesKey !== key) { feesKey = ""; set({ fees30d: { calls: 0, markets: 0, coin: 0 }, fees30dKnown: { calls: false, markets: false, coin: false } }); } return; }
+    feesKey = key;
+    set({ fees30d: { calls: fee, markets: 0, coin: 0 }, fees30dKnown: { calls: true, markets: false, coin: false } });
   }
 
   // Poll while someone watches: Bridge status, encoder frames, bond cooldown.

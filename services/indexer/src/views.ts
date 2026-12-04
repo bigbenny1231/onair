@@ -620,11 +620,15 @@ export class Views {
       const total = right + n(d.votes_wrong) + n(d.votes_missed);
       const wallet = String(d.wallet);
       const m = meta.get(wallet);
+      // One Resolver account per wallet and pool: its own mode says the pool and the scale of its stake (Play points, or Real lamports).
+      const mode = n(d.mode);
       return {
         name: (m?.name as string) ?? short(wallet),
         wallet,
+        address: r.address,
+        mode: mode === 0 ? "play" : "real",
         tier: total >= 50 && right / Math.max(1, total) > 0.9 ? "Gold" : total >= 10 ? "Silver" : "Bronze",
-        stake: sol(d.stake, 0),
+        stake: sol(d.stake, mode),
         accuracy: total ? right / total : 0,
         votes: total,
         ...(m?.house ? { house: true } : {}),
@@ -739,6 +743,29 @@ export class Views {
       resolver: resolvers.length > 0,
       creator: creators.length > 0,
     };
+  }
+
+  /**
+   * The creator fees of one stream's calls settled at or after `sinceMs` (unix ms): the sum of creator_fee over the stored CallSettled events
+   * (they outlive the Call accounts the keeper closes). A call belongs to the stream by its CallOpened event, else its Call account. `fee` is
+   * SOL-equivalent at the stream's mode, `feeBase` the raw u64 sum, `calls` how many settled calls it covers.
+   */
+  async creatorFees(stream: string, sinceMs: number): Promise<{ stream: string; since: number; mode: Mode; fee: number; feeBase: string; calls: number }> {
+    const sinceS = Math.max(0, Math.floor(sinceMs / 1000));
+    const [row] = await this.db.q<{ fee: string | null; calls: number; mode: number | null }>(
+      `SELECT COALESCE(sum((s.data->>'creator_fee')::numeric), 0)::text AS fee, count(*)::int AS calls,
+              COALESCE((SELECT (a.data->>'mode')::int FROM accounts a WHERE a.name = 'Stream' AND a.address = $1),
+                       (SELECT (sc.data->>'mode')::int FROM events sc WHERE sc.name = 'StreamCreated' AND sc.data->>'stream' = $1 LIMIT 1), 0) AS mode
+         FROM (SELECT DISTINCT ON (x.data->>'call') x.data FROM events x
+                WHERE x.name = 'CallSettled' AND (x.data->>'settled_at')::bigint >= $2
+                  AND (EXISTS (SELECT 1 FROM events o WHERE o.name = 'CallOpened' AND o.data->>'call' = x.data->>'call' AND o.data->>'stream' = $1)
+                       OR EXISTS (SELECT 1 FROM accounts c WHERE c.name = 'Call' AND c.address = x.data->>'call' AND c.data->>'stream' = $1))
+                ORDER BY x.data->>'call') s`,
+      [stream, sinceS],
+    );
+    const mode = n(row?.mode);
+    const feeBase = /^\d+$/.test(String(row?.fee ?? "")) ? String(row!.fee) : "0";
+    return { stream, since: sinceS * 1000, mode: mode === 0 ? "play" : "real", fee: sol(feeBase, mode), feeBase, calls: n(row?.calls) };
   }
 
   /* ---- wallet holdings and leaderboard ---- */

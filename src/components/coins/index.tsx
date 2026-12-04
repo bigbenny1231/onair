@@ -222,7 +222,7 @@ export function CoinEntry({ sym, streamId, className }: { sym: string; streamId?
           <Coin sym={sym} size={44} ring className="shrink-0" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2"><span className="num text-[15.5px] font-semibold">${sym}</span><span className="rounded-full px-1.5 py-px text-[9.5px] font-bold uppercase tracking-[.1em]" style={{ color: c.hue, background: tint(c.hue, 14) }}>Show Coin</span>
-              <span className="num ml-auto whitespace-nowrap text-[12.5px] font-semibold text-fg-1">{coinPxLabel2(sym, mode)}<span className="font-normal text-fg-3">/1K</span></span></div>
+              <span className="num ml-auto whitespace-nowrap text-[12.5px] font-semibold text-fg-1">{coinPxLabel2(sym, mode)}{!api.coins.graduated?.(sym) && <span className="font-normal text-fg-3">/1K</span>}</span></div>
             <div className="mt-0.5 flex items-start gap-2"><span className="min-w-0 flex-1 text-[13px] leading-snug text-fg-2">{c.pitch}</span><span className={cn("num shrink-0 text-[12px] font-semibold", changeTone(c))}>{changeLabel(c)}</span></div>
           </div>
         </div>
@@ -255,7 +255,7 @@ export function CoinEntry({ sym, streamId, className }: { sym: string; streamId?
     </motion.button>
   );
 }
-const coinPxLabel2 = (sym: string, mode: Mode) => pxPer1K(api.coins.price(sym), mode);
+const coinPxLabel2 = (sym: string, mode: Mode) => (api.coins.graduated?.(sym) ? "Graduated" : pxPer1K(api.coins.price(sym), mode));
 
 /** Compact coin panel for the side rail / mobile tab. */
 export function CoinPanel({ sym, streamId }: { sym: string; streamId?: string }) {

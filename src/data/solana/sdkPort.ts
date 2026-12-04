@@ -496,6 +496,8 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const pool = coin && (await read.virtualPool(coin.pool));
       if (!coin || !pool) return undefined;
       const cfg = await read.poolConfig(coin.dbcConfig).catch(() => null);
+      // A failed config read is not "no curve": say so, so the last good figures stay on screen instead of being wiped by one RPC hiccup.
+      if (!cfg) return { quoteReserve: pool.poolState.quoteReserve, configUnread: true as const };
       // A migrated or full pool no longer swaps on its curve: its quote is not exact (undefined falls back to the estimate and the label drops).
       const done = pool.poolState.isMigrated !== 0 || (cfg ? pool.poolState.quoteReserve >= cfg.migrationQuoteThreshold : false);
       const dbc = cfg && !done ? dbcMath.dbcView(cfg, { sqrtPrice: pool.poolState.sqrtPrice }) : undefined;

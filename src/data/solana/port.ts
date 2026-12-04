@@ -130,7 +130,8 @@ export interface ChainPort {
   /** A Show Coin's DBC pool: the quote it holds (what the curve has raised), undefined when the coin or pool is not on chain. */
   /** `dbc`: the pool's curve, fee and current price, present only when its fee is the flat base fee (the quote math is exact for that) */
   /** `curve`: the pool's config curve and current sqrt price whatever its fee mode (price, supply sold and the graduation point come from it). */
-  coinPool(mint: string): Promise<{ quoteReserve: bigint; dbc?: import("@onair/sdk").dbcMath.DbcView; curve?: CoinCurveView } | undefined>;
+  /** undefined: no such coin or pool. `configUnread`: the pool was read but its DBC config read failed, so its figures are unknown this time (keep the last good ones), not gone. */
+  coinPool(mint: string): Promise<{ quoteReserve: bigint; dbc?: import("@onair/sdk").dbcMath.DbcView; curve?: CoinCurveView; configUnread?: true } | undefined>;
   verdict(subject: string): Promise<VerdictView | undefined>;
   frameRoot(subject: string): Promise<FrameRootView | undefined>;
   creator(authority: string): Promise<CreatorView | undefined>;

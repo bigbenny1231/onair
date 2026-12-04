@@ -13,7 +13,8 @@ const Q64 = 2 ** 64;
 
 /** The sqrt price the curve stops at: the config's migration price, else its last point. */
 const stopOf = (c: CoinCurveView) => c.migrationSqrtPrice && c.migrationSqrtPrice > 0n ? c.migrationSqrtPrice : c.points[c.points.length - 1]!.sqrtPrice;
-const decimalsOf = (c: CoinCurveView) => (Number.isInteger(c.baseDecimals) && c.baseDecimals > 0 && c.baseDecimals <= 18 ? c.baseDecimals : 6);
+/** The base mint's decimals the pool config states (6, the DBC default, when it states none that make sense). */
+export const decimalsOf = (c: Pick<CoinCurveView, "baseDecimals">) => (Number.isInteger(c.baseDecimals) && c.baseDecimals > 0 && c.baseDecimals <= 18 ? c.baseDecimals : 6);
 
 /** Base units sold along the curve between two sqrt prices (lo below hi). */
 export function baseBetween(c: CoinCurveView, from: bigint, to: bigint): bigint {

@@ -140,26 +140,49 @@ function setup(o: { start?: Route; stop?: Route; calls?: Route; credit?: Route; 
 }
 
 describe("creator earnings from the indexer", () => {
-  it("sums the creator_fee of this stream's settled calls over 30 days; markets and coin stay unknown", async () => {
-    const { port, studio } = setup({
+  const feesRoute = (body: (stream: string, since: number) => unknown, status = 200) => (_b: unknown, url: string) => {
+    const m = /\/v1\/streams\/([^/]+)\/creator-fees\?since=(\d+)/.exec(url)!;
+    return { body: body(m[1]!, Number(m[2])), status };
+  };
+  it("reads the stream's 30-day creator fees from the indexer's creator-fees route; markets and coin stay unknown", async () => {
+    const asked: number[] = [];
+    const { port, http, studio } = setup({
       indexer: () => ({ body: { ok: true } }),
-      routes: {
-        "/v1/streams/[^/]+/calls": () => ({ body: [{ id: "CallA" }, { id: "CallB" }, { id: "CallOld" }] }),
-        "/v1/events\\?name=CallSettled": () => ({ body: [
-          { block_time: T0 - 60, data: { call: "CallA", creator_fee: "2000000", settled_at: T0 - 60 } },
-          { block_time: T0 - 30, data: { call: "CallB", creator_fee: "500000", settled_at: T0 - 30 } },
-          { block_time: T0 - 40 * 86_400, data: { call: "CallOld", creator_fee: "9000000", settled_at: T0 - 40 * 86_400 } },
-          { block_time: T0 - 10, data: { call: "SomeoneElse", creator_fee: "7000000", settled_at: T0 - 10 } },
-        ] }),
-      },
+      routes: { "/v1/streams/[^/]+/creator-fees": feesRoute((stream, since) => (asked.push(since), { stream, since, mode: "play", fee: 0.025, feeBase: "2500000", calls: 2 })) },
     });
     expect(studio.state().fees30dKnown).toEqual({ calls: false, markets: false, coin: false });
     await studio.goLive();
     await port.connect();
     studio.subscribe(() => {});
     await vi.waitFor(() => expect(studio.state().fees30dKnown?.calls).toBe(true));
-    // 2.5 points (6 dp) of creator fees = 0.025 SOL-equivalent; the 40-day-old call and another stream's call are not counted
     expect(studio.state().fees30d).toEqual({ calls: 0.025, markets: 0, coin: 0 });
+    // since = 30 days before the chain clock, and no global capped event list is read any more
+    expect(asked[0]).toBe(T0 * 1000 - 30 * 86_400_000);
+    expect(http.calls.some((c) => c.url.includes("/v1/events"))).toBe(false);
+  });
+  it("a failed route leaves the call fees unknown (shown as \u2014), never a zero that reads as known", async () => {
+    const { port, studio, http } = setup({
+      indexer: () => ({ body: { ok: true } }),
+      routes: { "/v1/streams/[^/]+/creator-fees": feesRoute(() => ({ error: "busy" }), 503) },
+    });
+    await studio.goLive();
+    await port.connect();
+    studio.subscribe(() => {});
+    await vi.waitFor(() => expect(http.calls.some((c) => c.url.includes("/creator-fees"))).toBe(true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(studio.state().fees30dKnown).toEqual({ calls: false, markets: false, coin: false });
+  });
+  it("an answer for another mode than the one on screen is not shown", async () => {
+    const { port, studio, http } = setup({
+      indexer: () => ({ body: { ok: true } }),
+      routes: { "/v1/streams/[^/]+/creator-fees": feesRoute((stream) => ({ stream, mode: "real", fee: 4 })) },
+    });
+    await studio.goLive();
+    await port.connect();
+    studio.subscribe(() => {});
+    await vi.waitFor(() => expect(http.calls.some((c) => c.url.includes("/creator-fees"))).toBe(true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(studio.state().fees30dKnown?.calls).toBe(false);
   });
 });
 

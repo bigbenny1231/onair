@@ -98,6 +98,8 @@ export interface CoinService {
    * price per token at s million sold, the tokens sold at graduation (millions) and the raise that graduates it (SOL-equivalent).
    */
   curve?(sym: string): { priceAt(s: number): number; maxM: number; gradSol: number } | undefined;
+  /** Solana mode: the coin's DBC pool has graduated (migrated, or its curve is full), so it has no live curve price (price() is 0). */
+  graduated?(sym: string): boolean;
   /** `exact`: Solana mode computed it from the DBC pool's own curve, fee and price; absent = an estimate (the pool could not be read, or its fee is not the flat base fee). */
   quote(sym: string, sol: number): { tokens: number; avg: number; impact: number; after: number; exact?: boolean };
   sellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number; exact?: boolean };

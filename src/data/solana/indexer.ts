@@ -42,8 +42,8 @@ export type IxVault = Vault & { kind: number; mode: Mode; paused: boolean };
 /** Vault log entry; `vault` is the vault address. */
 export type IxVaultLog = VaultLogEntry;
 export type IxProof = Proof & { feedKey?: string; status: "pending" | "provisional" | "final" | "disputed" | "overturned"; mode: Mode };
-/** Resolver with its wallet; accuracy is a fraction. */
-export type IxResolver = Resolver & { wallet: string };
+/** Resolver with its wallet and Resolver account; accuracy is a fraction; `mode` is the account's pool and `stake` is at that pool's scale (SOL-equivalent). */
+export type IxResolver = Resolver & { wallet: string; address?: string };
 /** Dispute whose callId is the call address. */
 export type IxDispute = Dispute;
 /** `GET /v1/events` (the public raw feed): `data` is the decoded event, u64 as decimal strings. */
