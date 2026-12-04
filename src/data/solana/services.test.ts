@@ -366,6 +366,24 @@ describe("solana services: indexer shapes", () => {
     expect(port.claim).toHaveBeenCalledWith({ call: "SBot:call:0", owner });
   });
 
+  it("keeps a perp this session closed as closed while the indexer still lists it open", async () => {
+    const owner = "Owner1111111111111111111111111111111111111";
+    const routes: Record<string, unknown> = { [`/v1/wallets/${owner}`]: { address: owner, balance: { play: 0, real: 0 }, pnl30: { play: 0, real: 0 }, positions: [] } };
+    const { port, api } = setup({ indexer: served(routes) });
+    port.st.perps.set("PerpBS", 512_000n);
+    const r = await api.perps.open({ sym: "BOTS-SWEEP", side: "LONG", collateral: 400, lev: 4, mode: "play" });
+    const open = { id: r.position.id, kind: "perp", label: "BOTS-SWEEP", side: "LONG", size: 0.4, entry: 51.2, lev: 4, sym: "BOTS-SWEEP", status: "open", knockOut: 38.4, maxGain: 1.2, mode: "play", at: T0 * 1000 };
+    routes[`/v1/wallets/${owner}`] = { address: owner, balance: { play: 0, real: 0 }, pnl30: { play: 0, real: 0 }, positions: [open] };
+    await port.connect(); await flush(); await flush();
+    expect(api.wallet.get().positions.find((p) => p.id === r.position.id)!.status).toBe("open");
+    await api.perps.close(r.position.id);
+    await port.connect(); await flush(); await flush(); // the indexer has not seen the close yet
+    expect(api.wallet.get().positions.find((p) => p.id === r.position.id)!.status).toBe("closed");
+    routes[`/v1/wallets/${owner}`] = { address: owner, balance: { play: 0, real: 0 }, pnl30: { play: 0, real: 0 }, positions: [{ id: r.position.id, kind: "perp", label: "Perp", size: 0, entry: 0, status: "closed", payout: 4.6, pnl: 0.6, mode: "play", at: T0 * 1000 }] };
+    await port.connect(); await flush(); await flush();
+    expect(api.wallet.get().positions.find((p) => p.id === r.position.id)).toMatchObject({ status: "closed", payout: 460 });
+  });
+
   it("maps resolvers, disputes, vaults and the vault log from served shapes", async () => {
     const indexer = served({
       "/v1/resolvers": [{ name: "Res1…1111", wallet: "Res1111111111111111111111111111111111111111", tier: "Silver", stake: 100, accuracy: 0.9, votes: 20, status: "active" }],

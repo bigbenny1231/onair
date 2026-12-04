@@ -487,7 +487,7 @@ describe("perp mark pokes on a slow chain", () => {
     const raw = Buffer.from(st.sends[0]!.wire, "base64");
     expect(raw.includes(Buffer.from([3, 0xe8, 0x03]))).toBe(false);
   });
-  it("pokes each perp about every 3 s on one blockhash per 20 s, each poke a distinct transaction", async () => {
+  it("pokes each perp about every 2 s on one blockhash per 20 s, each poke a distinct transaction", async () => {
     const { c, keeper, st } = await pokeWorld();
     c.lists.PerpMarket = [perp(PerpA)];
     let scans = 0; const orig = c.accounts.bind(c); (c as any).accounts = async (p: any, name: string, f?: any) => { if (name === "PerpMarket") scans++; return orig(p, name, f); };
@@ -495,13 +495,14 @@ describe("perp mark pokes on a slow chain", () => {
     Date.now = () => t;
     try {
       await keeper.pokeMarks(NOW);
-      t += 2_000; await keeper.pokeMarks(NOW + 2); // under 3 s: not again
-      t += 1_000; await keeper.pokeMarks(NOW + 3); // 3 s after the first: poked again
+      t += 1_500; await keeper.pokeMarks(NOW + 1); // under 2 s: not again
+      t += 500; await keeper.pokeMarks(NOW + 2); // 2 s after the first: poked again
       expect(st.sends).toHaveLength(2);
       expect(st.sends[0]!.wire).not.toBe(st.sends[1]!.wire); // same blockhash, different compute limit: not a duplicate
       expect(st.blockhashes).toBe(1);
       expect([scans, st.pmReads]).toEqual([1, 1]);
-      t += 30_000; await keeper.pokeMarks(NOW + 33);
+      t += 30_000; await keeper.pokeMarks(NOW + 32);
+      await new Promise((r) => setTimeout(r, 0));
       expect([scans, st.pmReads]).toEqual([2, 2]); // the pm-AMM markets are read with the perp list, every 30 s
       expect(st.blockhashes).toBe(2);
     } finally { Date.now = realNow; }
@@ -569,10 +570,101 @@ describe("perp mark pokes on a slow chain", () => {
       // the chain said NOW + 100 once; wall clock + skew carry it: NOW + 103, 106, 109 poke, NOW + 112 and 115 are past the cut (NOW + 110)
       expect([clockReads, st.sends.length]).toEqual([1, 4]);
       c.lists.PerpMarket = [perp(PerpA, { cut_ts: BigInt(NOW + 10_000) })];
-      t += 45_000; await keeper.pokeMarks(); // 60 s after the first read: read again
+      // 60 s after the first read: both the clock and the perp list are read again, in the background: this pass pokes from the last
+      // list (past its cut, so nothing), the next one from the new list
+      t += 45_000; await keeper.pokeMarks();
+      expect([clockReads, st.sends.length]).toEqual([2, 4]);
+      await new Promise((r) => setTimeout(r, 0));
+      t += 2_000; await keeper.pokeMarks();
       expect([clockReads, st.sends.length]).toEqual([2, 5]);
     } finally { Date.now = realNow; }
   });
+  it("keeps poking from the last perp list while the public RPC refuses the scan, and tries the scan again only every 10 s", async () => {
+    const { c, keeper, st } = await pokeWorld();
+    c.lists.PerpMarket = [perp(PerpA)];
+    const logs: string[] = []; (keeper as any).log = (m: string) => logs.push(m);
+    let scans = 0, refuse = false;
+    const orig = c.accounts.bind(c);
+    (c as any).accounts = async (p: any, name: string, f?: any) => { if (name === "PerpMarket") { scans++; if (refuse) throw new Error("HTTP error (429): Too Many Requests"); } return orig(p, name, f); };
+    const realNow = Date.now; let t = realNow();
+    Date.now = () => t;
+    try {
+      await keeper.pokeMarks(NOW);
+      refuse = true;
+      // 60 s of passes every 2 s, from 30 s after the first read: every pass pokes, the scan is tried at 30, 40, 50 and 60 s
+      t += 28_000;
+      for (let i = 0; i < 16; i++) { t += 2_000; await keeper.pokeMarks(NOW + 30 + 2 * i); await new Promise((r) => setTimeout(r, 0)); }
+      expect(st.sends).toHaveLength(17);
+      expect(scans).toBe(1 + 4);
+      expect(logs.filter((m) => m.includes("perp list not read"))).toHaveLength(4);
+      refuse = false;
+      t += 10_000; await keeper.pokeMarks(NOW + 70); await new Promise((r) => setTimeout(r, 0));
+      expect(scans).toBe(6);
+      t += 2_000; await keeper.pokeMarks(NOW + 72); await new Promise((r) => setTimeout(r, 0));
+      expect(scans).toBe(6); // read: not again for 30 s
+    } finally { Date.now = realNow; }
+  });
+  it("uses the last blockhash up to 50 s old while newer reads fail, then waits for a fresh one", async () => {
+    const { c, keeper, st } = await pokeWorld();
+    c.lists.PerpMarket = [perp(PerpA)];
+    const realNow = Date.now; let t = realNow();
+    Date.now = () => t;
+    const good = (c as any).rpc.getLatestBlockhash;
+    try {
+      await keeper.pokeMarks(NOW);
+      (c as any).rpc.getLatestBlockhash = () => { st.blockhashes++; return { send: async () => { throw new Error("HTTP error (429): Too Many Requests"); } }; };
+      for (let i = 1; i <= 24; i++) { t += 2_000; await keeper.pokeMarks(NOW + 2 * i); await new Promise((r) => setTimeout(r, 0)); }
+      expect(st.sends).toHaveLength(25); // up to 48 s old: still used
+      (c as any).rpc.getLatestBlockhash = good;
+      t += 4_000; await keeper.pokeMarks(NOW + 52); // 52 s old: this poke waits for a fresh read
+      expect(st.sends).toHaveLength(26);
+      const reads = st.blockhashes;
+      t += 2_000; await keeper.pokeMarks(NOW + 54);
+      expect([st.sends.length, st.blockhashes]).toEqual([27, reads]); // the fresh one is cached again
+    } finally { Date.now = realNow; }
+  });
+  it("sends each poke through the poke RPC too and once more through it a second later; one taker is enough; no URL in the log", async () => {
+    const { c, keeper, st } = await pokeWorld();
+    c.lists.PerpMarket = [perp(PerpA)];
+    const extra: string[] = [];
+    let extraFails = false;
+    (keeper as any).pokeRpcs = [{ sendTransaction: (wire: string) => ({ send: async () => { if (extraFails) throw new Error("HTTP error (500) at https://devnet.private-rpc.example/?api-key=SECRET123"); extra.push(wire); return "sig"; } }) }];
+    const logs: string[] = []; (keeper as any).log = (m: string, x?: Record<string, unknown>) => logs.push(m + " " + JSON.stringify(x ?? {}));
+    expect((await keeper.pokeMarks(NOW)).map((a) => a.ok)).toEqual([true]);
+    expect([st.sends.length, extra.length]).toEqual([1, 1]);
+    expect(extra[0]).toBe(st.sends[0]!.wire);
+    await new Promise((r) => setTimeout(r, 1_100));
+    expect([st.sends.length, extra.length]).toEqual([1, 2]); // the resend goes through the poke RPC, not the busy public one
+    expect(extra[1]).toBe(st.sends[0]!.wire); // the same signed transaction: lands once, one fee
+    // the main RPC refuses (429), the poke RPC takes it: sent
+    (c as any).rpc.sendTransaction = () => ({ send: async () => { throw new Error("HTTP error (429): Too Many Requests"); } });
+    (keeper as any).pokeSentAt.clear();
+    expect((await keeper.pokeMarks(NOW)).map((a) => a.ok)).toEqual([true]);
+    // both refuse: not sent, and the private URL's key is not logged
+    extraFails = true;
+    (keeper as any).pokeSentAt.clear();
+    expect((await keeper.pokeMarks(NOW)).map((a) => a.ok)).toEqual([false]);
+    expect(logs.join("\n")).not.toContain("SECRET123");
+    expect(logs.join("\n")).toContain("https://devnet.private-rpc.example/…");
+  });
+  it("a stalled poke RPC does not hold the pass; a stalled main RPC holds it at most 5 s, and the poke RPC's answer counts", async () => {
+    const { c, keeper, st } = await pokeWorld();
+    c.lists.PerpMarket = [perp(PerpA)];
+    let extraOk = 0;
+    const hang = { send: () => new Promise(() => undefined) };
+    (keeper as any).pokeRpcs = [{ sendTransaction: () => hang }];
+    let t0 = Date.now();
+    expect((await keeper.pokeMarks(NOW)).map((a) => a.ok)).toEqual([true]);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(st.sends).toHaveLength(1);
+    (keeper as any).pokeRpcs = [{ sendTransaction: () => ({ send: async () => { extraOk++; return "sig"; } }) }];
+    (c as any).rpc.sendTransaction = () => hang;
+    (keeper as any).pokeSentAt.clear();
+    t0 = Date.now();
+    expect((await keeper.pokeMarks(NOW)).map((a) => a.ok)).toEqual([true]);
+    expect(Date.now() - t0).toBeLessThan(6_500);
+    expect(extraOk).toBe(2); // the send and, while the main RPC hung, the resend a second later
+  }, 15_000);
   it("starts passes on the clock even when one is slow", async () => {
     let started = 0;
     const k = { pokeMarks: async () => { started++; await new Promise((r) => setTimeout(r, 300)); return []; } } as unknown as Keeper;

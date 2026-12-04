@@ -42,10 +42,12 @@
  *             penalize_house_void (house no-reveal void), claim_seed_dispute (overturned house verdict, Sentinel seed) and
  *             sweep_dispute_remainder run first; close_panel / close_dispute / close_verdict follow their grace periods.
  *             P2-06 needs no close_void_window crank (a void market's refunds close it).
- *   marks     (own loop, runPokes) poke_mark every open perp every 3 s until its cut_ts, so the mark
+ *   marks     (own loop, runPokes) poke_mark every open perp every 2 s until its cut_ts, so the mark
  *             window settle_cut needs (wave 1h: the 120 s before the cut) stays covered with no trades. Pokes stop at cut_ts (the
  *             program refuses them after: PastCut) and once the pm-AMM market is resolved or past its end_ts (MarkUnavailable). A poke
- *             is fire and forget (one sendTransaction on a cached blockhash, no confirmation loop).
+ *             is fire and forget (sent on a cached blockhash through every poke RPC, sent once more a second later, no confirmation
+ *             loop), and never waits on a read once the keeper has a perp list, a clock skew and a blockhash: those are read again in
+ *             the background and the last good one is used meanwhile (a throttled public RPC refusing a read must not stop the pokes).
  *   refusals  a program refusal that is not about time (TIMING_ERRORS) backs that action on that target off: 10 min, doubling, 1 h at most.
  */
 import { resolveDammVault, type DammHistory } from "./damm.ts";
@@ -80,18 +82,35 @@ const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_CLOSE_BUDGET = 25;
 const DEFAULT_CLOSE_EVERY_PASSES = 15;
 const DEFAULT_WITHDRAW_BATCH = 5;
-/** Poke loop: the perp list (and its pm-AMM markets) is read at most this often (ms). */
+/** Poke loop: the perp list (and its pm-AMM markets) is read at most this often (ms); a failed read is tried again after PERP_LIST_RETRY_MS. */
 export const PERP_LIST_MS = 30_000;
+export const PERP_LIST_RETRY_MS = 10_000;
 /** Poke loop: the chain clock's skew from the wall clock is read at most this often (ms). */
 export const POKE_SKEW_MS = 60_000;
 /** Poke loop: a recent blockhash is read at most this often (ms); a blockhash stays valid for about 150 blocks (a minute or more). */
 export const POKE_BLOCKHASH_MS = 20_000;
+/** Poke loop: while a newer read fails, a cached blockhash is still used up to this age (ms); past it, a poke waits for a fresh one. */
+export const POKE_BLOCKHASH_MAX_MS = 50_000;
+/** Poke loop: each poke is sent once more, through the main RPC, this long after the first send (ms): a dropped send costs a sample. */
+export const POKE_RESEND_MS = 1_000;
+/** Poke loop: a send or a background read that has not answered in this long is given up (the HTTP transport has no timeout of its own). */
+export const POKE_RPC_TIMEOUT_MS = 5_000;
+export const PERP_LIST_TIMEOUT_MS = 20_000;
+/** Rejects once `ms` pass without an answer (the request itself is left to finish or fail on its own). */
+const within = <T,>(p: Promise<T>, ms: number, what: string): Promise<T> => new Promise<T>((ok, no) => {
+  const t = setTimeout(() => no(new Error(`${what}: no answer in ${ms} ms`)), ms);
+  (t as { unref?: () => void }).unref?.();
+  p.then((v) => { clearTimeout(t); ok(v); }, (e: unknown) => { clearTimeout(t); no(e); });
+});
 /** Poke loop: compute limit of a poke_mark (plus a counter under 1000, see firePoke), and how often the RPC node itself may re-send it. */
-const POKE_COMPUTE_UNITS = 200_000;
+const POKE_COMPUTE_UNITS = 60_000; // a poke_mark uses about 14k (devnet, full ring)
 const POKE_MAX_RETRIES = 2n;
 const u32le = (n: number) => [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff];
 /** What the poke loop needs of a perp's pm-AMM market: poke_mark refuses (MarkUnavailable) once it is resolved or at its end_ts. */
 interface PmMarketState { endTs: number; resolved: boolean }
+type PokeHash = { blockhash: Blockhash; lastValidBlockHeight: bigint };
+/** An RPC error message with any URL cut down to its scheme and host (a private RPC URL carries its key in the path or query). */
+export const redactUrls = (m: string) => m.replace(/\b(https?|wss?):\/\/([^/\s?#]+)[^\s]*/gi, "$1://$2/…");
 
 export interface KeeperOptions {
   client: OnairClient;
@@ -118,10 +137,16 @@ export interface KeeperOptions {
   /** Withdrawal requests per process_withdrawals transaction. Default 5. */
   withdrawBatch?: number;
   /**
-   * Seconds between pokes of one perp (default 3). A sample weighs at most 5 s and a trade needs the last 15 s fully covered, so any gap
-   * over 5 s between landed pokes refuses trading: the keeper aims well under 5 s, because landing times on devnet drift by seconds.
+   * Seconds between pokes of one perp (default 2). A sample weighs at most 5 s and a trade needs the last 15 s fully covered, so any gap
+   * over 5 s between landed pokes refuses trading for the next 15 s. At 3 s one dropped poke already makes a 6 s gap; at 2 s it takes two
+   * in a row.
    */
   pokeEverySecs?: number;
+  /**
+   * More RPCs every poke is also sent through (KEEPER_POKE_RPC_URL: the box's private devnet RPC), beside the client's own. A poke counts as
+   * sent when any of them takes it. Their errors are logged without the URL (a private RPC URL carries its key).
+   */
+  pokeRpcs?: { sendTransaction: OnairClient["rpc"]["sendTransaction"] }[];
   /** Tests only: the migration-fee-option -> DAMM v2 config table (default: the program's DAMM_V2_MIGRATION_CONFIGS, keeper/damm.ts). */
   dammConfigTable?: readonly string[];
   /** History reads for finding the migration transaction (tests; default: the client's RPC). */
@@ -267,6 +292,7 @@ export class Keeper {
   private readonly opt: Required<Pick<KeeperOptions, "priorityMicroLamports" | "rebroadcastMs" | "concurrency" | "closeBudget" | "closeEveryPasses" | "slowEveryPasses" | "closeScan" | "withdrawBatch" | "pokeEverySecs">>;
   private readonly dammConfigTable?: readonly string[];
   private readonly dammHistory?: DammHistory;
+  private readonly pokeRpcs: NonNullable<KeeperOptions["pokeRpcs"]>;
   private closePasses = 0;
   private slowPasses = 0;
   private passes = 0;
@@ -293,8 +319,9 @@ export class Keeper {
       slowEveryPasses: Math.max(1, o.slowEveryPasses ?? 1),
       closeScan: Math.max(1, o.closeScan ?? 200),
       withdrawBatch: Math.max(1, o.withdrawBatch ?? DEFAULT_WITHDRAW_BATCH),
-      pokeEverySecs: Math.max(1, o.pokeEverySecs ?? 3),
+      pokeEverySecs: Math.max(1, o.pokeEverySecs ?? 2),
     };
+    this.pokeRpcs = o.pokeRpcs ?? [];
   }
 
   private async act(action: string, target: string, build: () => Promise<Parameters<OnairClient["send"]>[0]>, computeUnits = 400_000, priority = true): Promise<KeeperAction> {
@@ -1095,16 +1122,24 @@ export class Keeper {
    * settle_cut needs the whole 15 s window covered). Nothing after cut_ts (PastCut), and nothing once the perp's pm-AMM market is resolved
    * or past its end_ts (MarkUnavailable). The perp list and those pm-AMM markets are read at most every PERP_LIST_MS (a getProgramAccounts
    * scan, the most rate-limited call on a public RPC, and one getMultipleAccounts); the pace comes from the keeper's own record of what it
-   * sent. `now` (tests) overrides the clock; without it the clock is the wall clock plus a chain skew read at most every POKE_SKEW_MS, and
-   * not at all while there is nothing to poke.
+   * sent. Once there is a list with a perp in it, a pass never waits for that read: it runs in the background (one at a time) and the
+   * pass pokes from the last list it has, so a public RPC that turns the scan down (429) does not stop the pokes; a failed read is tried
+   * again after PERP_LIST_RETRY_MS. `now` (tests) overrides the clock; without it the clock is the wall clock plus a chain skew read at most
+   * every POKE_SKEW_MS (also in the background once known), and not at all while there is nothing to poke.
    */
   async pokeMarks(now?: number): Promise<KeeperAction[]> {
     const todo: Promise<KeeperAction>[] = [];
     const wall = Date.now();
-    if (!this.perpList || wall - this.perpList.at >= PERP_LIST_MS) {
-      const rows = (await this.client.accounts<PerpMarketAccount>("onair_perps", "PerpMarket")).filter((r) => r.data.settle_kind === 0);
-      this.perpList = { at: wall, rows, pm: await this.pmMarkets(rows.map((r) => r.data.pm_market)) };
+    const due = !this.perpList || (wall - this.perpList.at >= PERP_LIST_MS && wall - this.perpListTriedAt >= PERP_LIST_RETRY_MS);
+    if (due && !this.perpListRead) {
+      this.perpListTriedAt = wall;
+      const read = this.readPerpList(wall).finally(() => { if (this.perpListRead === read) this.perpListRead = null; });
+      this.perpListRead = read;
+      if (this.perpList?.rows.length) read.catch((e) => this.log("keeper: perp list not read; poking from the last one", { error: (e as Error).message }));
     }
+    // Nothing to poke yet (no list, or an empty one): this pass waits for the read (a failure fails the pass, the next one reads again).
+    if (this.perpListRead && !this.perpList?.rows.length) await this.perpListRead;
+    if (!this.perpList) return [];
     const { rows, pm } = this.perpList;
     const every = Math.max(1, this.opt.pokeEverySecs);
     let t = now;
@@ -1124,6 +1159,16 @@ export class Keeper {
     return Promise.all(todo);
   }
   private perpList: { at: number; rows: { address: string; data: PerpMarketAccount }[]; pm: Map<string, PmMarketState | null> } | undefined;
+  private perpListRead: Promise<void> | null = null;
+  private perpListTriedAt = 0;
+  private async readPerpList(wall: number): Promise<void> {
+    const read = async () => {
+      const rows = (await this.client.accounts<PerpMarketAccount>("onair_perps", "PerpMarket")).filter((r) => r.data.settle_kind === 0);
+      return { rows, pm: await this.pmMarkets(rows.map((r) => r.data.pm_market)) };
+    };
+    const { rows, pm } = await within(read(), PERP_LIST_TIMEOUT_MS, "perp list read");
+    this.perpList = { at: wall, rows, pm };
+  }
   /** Wall-clock ms of the last poke sent per perp (sent, not necessarily landed). */
   private readonly pokeSentAt = new Map<string, number>();
 
@@ -1156,34 +1201,42 @@ export class Keeper {
     return out;
   }
 
-  /** Unix seconds for the poke loop: the wall clock plus the chain's skew from it, read again at most every POKE_SKEW_MS. */
+  /**
+   * Unix seconds for the poke loop: the wall clock plus the chain's skew from it, read again at most every POKE_SKEW_MS. Only the first
+   * read is waited for; later ones run in the background and the last skew is used meanwhile (and kept when a read fails).
+   */
   private async pokeClock(): Promise<number> {
     const wall = Date.now();
-    if (!this.skew || wall - this.skew.at >= POKE_SKEW_MS) {
-      try {
-        this.skew = { secs: (await this.clock()) - wall / 1000, at: wall };
-      } catch (e) {
-        if (!this.skew) throw e;
-        this.skew.at = wall; // keep the last skew; read again in POKE_SKEW_MS
-        this.log("keeper poke clock read failed; keeping the last skew", { error: String(e) });
-      }
+    if (!this.skew) {
+      this.skew = { secs: (await this.clock()) - wall / 1000, at: wall };
+    } else if (wall - this.skew.at >= POKE_SKEW_MS && !this.skewRead) {
+      const skew = this.skew;
+      skew.at = wall; // read again in POKE_SKEW_MS whatever this read does
+      this.skewRead = within(this.clock(), PERP_LIST_TIMEOUT_MS, "clock read")
+        .then((t) => { this.skew = { secs: t - wall / 1000, at: wall }; })
+        .catch((e) => this.log("keeper poke clock read failed; keeping the last skew", { error: String(e) }))
+        .finally(() => { this.skewRead = null; });
     }
     return Math.floor(wall / 1000 + this.skew.secs);
   }
   private skew: { secs: number; at: number } | null = null;
+  private skewRead: Promise<void> | null = null;
 
   /**
-   * One poke_mark, fire and forget: built and signed on a cached recent blockhash (POKE_BLOCKHASH_MS), sent once with skipPreflight and
-   * no confirmation loop, no rebroadcast and no fresh-blockhash retry (each costs RPC calls, and the next poke follows a few seconds
-   * later anyway). A poke that does not land costs one sample's weight. No priority fee: a poke goes out every few seconds per perp, and
-   * at the keeper's fee that alone would cost SOL by the day. The compute limit carries a counter so two pokes of one perp on the same
-   * blockhash are different transactions (an identical one would be dropped as a duplicate).
+   * One poke_mark, fire and forget: built and signed on a cached recent blockhash (POKE_BLOCKHASH_MS), sent with skipPreflight through the
+   * client's RPC and every poke RPC at once, then once more through the client's RPC POKE_RESEND_MS later (the same signed transaction: it
+   * lands once and costs one fee). No confirmation loop and no fresh-blockhash retry (each costs RPC calls, and the next poke follows two
+   * seconds later anyway). A poke that does not land costs one sample's weight. No priority fee: a poke goes out every few seconds per
+   * perp, and at the keeper's fee that alone would cost SOL by the day. The compute limit carries a counter so two pokes of one perp on the
+   * same blockhash are different transactions (an identical one would be dropped as a duplicate).
    */
   private async firePoke(market: string, pmMarket: string): Promise<KeeperAction> {
     const action = "poke_mark";
+    let usedHash: string | undefined;
     try {
       const ix = await this.ixs.pokeMark(market, pmMarket);
       const bh = await this.pokeBlockhash();
+      usedHash = bh.blockhash;
       this.pokeSeq = (this.pokeSeq + 1) % 1000;
       const cu: Instruction = { programAddress: COMPUTE_BUDGET_PROGRAM, accounts: [], data: Uint8Array.from([2, ...u32le(POKE_COMPUTE_UNITS + this.pokeSeq)]) } as Instruction;
       const msg = pipe(
@@ -1194,30 +1247,59 @@ export class Keeper {
       );
       const tx = await signTransactionMessageWithSigners(msg);
       const signature = getSignatureFromTransaction(tx);
-      await this.client.rpc.sendTransaction(getBase64EncodedWireTransaction(tx), { encoding: "base64", skipPreflight: true, maxRetries: POKE_MAX_RETRIES }).send();
+      const wire = getBase64EncodedWireTransaction(tx);
+      const opts = { encoding: "base64", skipPreflight: true, maxRetries: POKE_MAX_RETRIES } as const;
+      const sendVia = (r: Pick<OnairClient["rpc"], "sendTransaction">, what: string) => within(r.sendTransaction(wire, opts).send(), POKE_RPC_TIMEOUT_MS, what);
+      // Every send is bounded (POKE_RPC_TIMEOUT_MS): a stalled connection must not hold the pass, or runPokes stops starting new ones.
+      // The poke RPCs' sends are not waited for unless the main RPC refuses; a refusal there is logged without its URL.
+      const extra = this.pokeRpcs.map((r) => sendVia(r, "poke RPC send").then(() => true, (e: unknown) => {
+        this.log("keeper poke not taken by a poke RPC", { target: market, error: redactUrls((e as Error)?.message ?? String(e)) });
+        return false;
+      }));
+      // The same transaction once more, a second later (a send dropped under load is the usual reason a poke does not land), through the
+      // first poke RPC when there is one (the public RPC is the busy one), else the main RPC. Not awaited; errors are ignored.
+      const again = this.pokeRpcs[0] ?? this.client.rpc;
+      const resend = setTimeout(() => { sendVia(again, "poke resend").catch(() => undefined); }, POKE_RESEND_MS);
+      (resend as { unref?: () => void }).unref?.();
+      try {
+        await sendVia(this.client.rpc, "poke send");
+      } catch (e) {
+        if (!(await Promise.all(extra)).some(Boolean)) throw e;
+      }
       this.log("keeper action", { action, target: market, signature });
       return { action, target: market, ok: true, signature };
     } catch (e) {
       // An expired or unknown blockhash: the next poke reads a fresh one. Anything else (a 429 storm) keeps the cached one, so a
       // rate-limited RPC is not also asked for a blockhash per poke.
-      if (blockhashError(e)) this.pokeHash = null;
+      if (blockhashError(e) && this.pokeHash?.value.blockhash === usedHash) this.pokeHash = null; // not a newer one read meanwhile
       this.log("keeper action refused", { action, target: market, error: (e as Error).message });
       return { action, target: market, ok: false, error: (e as Error).message };
     }
   }
   private pokeSeq = 0;
 
-  /** A recent blockhash, read again every POKE_BLOCKHASH_MS (it stays valid for about a minute). Concurrent pokes share one read. */
-  private pokeBlockhash(): Promise<{ blockhash: Blockhash; lastValidBlockHeight: bigint }> {
+  /**
+   * A recent blockhash, read again every POKE_BLOCKHASH_MS (it stays valid for about a minute). Concurrent pokes share one read. While a
+   * newer read is under way or has failed, the last one is used up to POKE_BLOCKHASH_MAX_MS old; only with none that young does a poke wait.
+   */
+  private async pokeBlockhash(): Promise<PokeHash> {
     const wall = Date.now();
-    if (!this.pokeHash || wall - this.pokeHash.at >= POKE_BLOCKHASH_MS) {
-      const read = this.client.rpc.getLatestBlockhash({ commitment: this.client.commitment }).send().then((r) => r.value);
-      this.pokeHash = { at: wall, read };
-      read.catch(() => { if (this.pokeHash?.read === read) this.pokeHash = null; });
+    const have = this.pokeHash;
+    if (have && wall - have.at < POKE_BLOCKHASH_MS) return have.value;
+    if (!this.pokeHashRead) {
+      const read = within(this.client.rpc.getLatestBlockhash({ commitment: this.client.commitment }).send(), POKE_RPC_TIMEOUT_MS, "blockhash read").then((r) => {
+        this.pokeHash = { at: Date.now(), value: r.value };
+        return r.value;
+      });
+      this.pokeHashRead = read;
+      read.then(() => undefined, (e: unknown) => this.log("keeper poke blockhash read failed", { error: (e as Error)?.message ?? String(e) }))
+        .finally(() => { if (this.pokeHashRead === read) this.pokeHashRead = null; });
     }
-    return this.pokeHash.read;
+    if (have && wall - have.at < POKE_BLOCKHASH_MAX_MS) return have.value;
+    return this.pokeHashRead;
   }
-  private pokeHash: { at: number; read: Promise<{ blockhash: Blockhash; lastValidBlockHeight: bigint }> } | null = null;
+  private pokeHash: { at: number; value: PokeHash } | null = null;
+  private pokeHashRead: Promise<PokeHash> | null = null;
 }
 
 /** Keeper loop for perp marks: one pokeMarks pass every `everyMs`. Pokes are fire and forget, so a pass is short; passes may still overlap (at most maxInFlight) when the RPC is slow. */

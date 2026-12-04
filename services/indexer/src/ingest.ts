@@ -5,7 +5,9 @@
  *    by slot);
  *  - transactions: getSignaturesForAddress backfill from the stored cursor on start and after any
  *    websocket reconnect, then logsSubscribe per program; every transaction is fetched once
- *    (getTransaction) and its events and feed signatures stored;
+ *    (getTransaction) and its events and feed signatures stored, except a perp mark poke (a transaction whose only Onair
+ *    instruction is poke_mark: the keeper sends one every two seconds per perp), stored straight from its logs (pokeFromLogs:
+ *    its MarkPoked event is all it holds), so pokes cost the shared RPC no reads;
  *  - reorgs: everything is ingested at `confirmed`; a finality pass marks transactions finalized
  *    or, once the cluster has finalized past their slot without them, deletes them (events cascade)
  *    and re-reads the accounts they touched from chain.
@@ -299,7 +301,9 @@ export class Ingestor extends EventEmitter<IngestEvents> {
         this.watchers.set(`logs:${program}`, { up: true, since: Date.now() });
         for await (const n of it) {
           if (n.value.err) continue;
-          void this.ingest(n.value.signature);
+          const poke = pokeFromLogs(n.value.signature, Number(n.context.slot), n.value.logs ?? [], this.o.client.ids.onair_perps);
+          if (poke) void this.storeFromLogs(poke);
+          else void this.ingest(n.value.signature);
         }
       } catch (e) {
         if (this.stopped) return;
@@ -330,6 +334,27 @@ export class Ingestor extends EventEmitter<IngestEvents> {
     const cur = this.inflight.get(signature);
     if (cur) return cur;
     const p = this.ingestNow(signature).finally(() => this.inflight.delete(signature));
+    this.inflight.set(signature, p);
+    return p;
+  }
+
+  /** Stores a poke-only transaction from its logs (see pokeFromLogs); a failure falls back to the usual fetch. */
+  private storeFromLogs(raw: RawTx): Promise<void> {
+    const signature = raw.transaction.signatures[0]!;
+    if (this.inflight.has(signature)) return this.inflight.get(signature)!;
+    const p = (async () => {
+      if (await this.o.db.hasTx(signature)) return;
+      const d = decodeTransaction(raw, this.o.client.codecs, this.names);
+      if (!d.events.length) throw new Error("no MarkPoked event in the logs");
+      const fresh = await this.o.db.putTx({ signature, slot: d.slot, block_time: d.blockTime, status: "confirmed", failed: false, fee_payer: null, account_keys: [] }, d.events, []);
+      if (!fresh) return;
+      this.stored++;
+      for (const e of d.events) this.emit("event", { ...e, signature, slot: d.slot, block_time: d.blockTime, status: "confirmed" });
+    })().then(
+      () => { this.inflight.delete(signature); },
+      // Not stored from the logs (a database error, no event decoded): fetched as usual (ingest queues a retry if that fails too).
+      () => { this.inflight.delete(signature); return this.ingest(signature); },
+    );
     this.inflight.set(signature, p);
     return p;
   }
@@ -446,3 +471,42 @@ export class Ingestor extends EventEmitter<IngestEvents> {
 }
 
 export { IdlCodec };
+
+/** Programs a poke-only transaction may invoke besides onair_perps (its compute budget). */
+const POKE_SIDE_PROGRAMS = new Set(["ComputeBudget111111111111111111111111111111"]);
+
+/**
+ * A transaction whose only instructions are onair_perps poke_mark (and compute budget), rebuilt from its logsSubscribe logs as a RawTx
+ * that decodeTransaction reads like a fetched one: the MarkPoked events come from the "Program data:" lines, the block time is the
+ * event's own ts (the chain clock poke_mark read). Anything else (another Onair instruction, another program, an inner call, a
+ * truncated log) answers null and is fetched as usual.
+ */
+export function pokeFromLogs(signature: string, slot: number, logs: readonly string[], perpsProgram: string): RawTx | null {
+  if (!logs.length || logs.some((l) => l.startsWith("Log truncated"))) return null;
+  let pokes = 0;
+  let depth = 0;
+  for (const l of logs) {
+    const inv = /^Program (\w+) invoke \[(\d+)\]$/.exec(l);
+    if (inv) {
+      depth = Number(inv[2]);
+      if (depth > 1) return null;
+      if (inv[1] !== perpsProgram && !POKE_SIDE_PROGRAMS.has(inv[1]!)) return null;
+      continue;
+    }
+    const ix = /^Program log: Instruction: (\w+)$/.exec(l);
+    if (ix) {
+      if (ix[1] !== "PokeMark") return null;
+      pokes++;
+    }
+  }
+  if (!pokes) return null;
+  const data = logs.find((l) => l.startsWith("Program data: "));
+  // MarkPoked: 8-byte discriminator, perp (32), ts (i64 LE), spot, mark: the ts is the block time.
+  let blockTime: number | null = null;
+  try {
+    const b = Buffer.from(data!.slice("Program data: ".length), "base64");
+    if (b.length >= 48) blockTime = Number(b.readBigInt64LE(40));
+  } catch { return null; }
+  if (blockTime === null) return null;
+  return { slot, blockTime, meta: { err: null, logMessages: logs }, transaction: { signatures: [signature], message: { accountKeys: [], instructions: [] } } };
+}
