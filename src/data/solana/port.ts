@@ -40,7 +40,7 @@ export interface MarketView {
 export interface VerdictView { subject: string; grade: number; status: number; outcome: number; originalOutcome?: number; settledBy?: string; evidenceRoot: string; drandRound: number; settledAt: number; disputeEndsAt: number; confidenceBps: number; modelsAgree: boolean; pot: bigint; mode: Mode }
 export interface FrameRootView { subject: string; root: string; frameCount: number; firstTs: number; lastTs: number; committedAt: number }
 export interface CreatorView { bond: Record<Mode, bigint>; exposure: Record<Mode, bigint>; feedKey: string }
-export interface ResolverView { wallet: string; stake: bigint; votesCorrect: number; votesWrong: number; votesMissed: number }
+export interface ResolverView { wallet: string; stake: bigint; votesCorrect: number; votesWrong: number; votesMissed: number; /** the pool: Play (PTS stake) or Real (wSOL stake) */ mode?: Mode }
 export interface WithdrawRequestView { address: string; vault: string; kind: number; mode: Mode; seq: number; shares: bigint; requestedAt: number; readyAt: number }
 export interface DisputeView { address: string; verdict: string; subject?: string; disputer: string; bond: bigint; mode: Mode; status: number; openedAt: number; marketSubject?: boolean }
 

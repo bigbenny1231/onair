@@ -510,7 +510,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       return c ? { bond: { play: c.bond[0] ?? 0n, real: c.bond[1] ?? 0n }, exposure: { play: c.exposure[0] ?? 0n, real: c.exposure[1] ?? 0n }, feedKey: c.feedKey } : undefined;
     },
     async feedKey(creatorAccount) { return (await read.creator(A(creatorAccount)))?.feedKey; },
-    async resolvers() { return (await list.resolvers()).map(({ data: r }) => ({ wallet: r.wallet, stake: r.stake, votesCorrect: r.votesCorrect, votesWrong: r.votesWrong, votesMissed: r.votesMissed })); },
+    async resolvers() { return (await list.resolvers()).map(({ data: r }) => ({ wallet: r.wallet, stake: r.stake, votesCorrect: r.votesCorrect, votesWrong: r.votesWrong, votesMissed: r.votesMissed, mode: r.mode === 1 ? ("real" as const) : ("play" as const) })); },
     async disputes() {
       const ds = await list.disputes();
       return Promise.all(ds.map(async ({ address, data: x }) => ({ address, verdict: x.verdict, subject: (await read.verdict(x.verdict))?.subject, disputer: x.disputer, bond: x.bond, mode: mOf(x.mode), status: x.status, openedAt: Number(x.openedAt), marketSubject: x.marketSubject === true })));

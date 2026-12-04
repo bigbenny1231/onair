@@ -63,7 +63,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
     setClip("running");
     try {
       const r = await api.proof.verifyClip(p.callId);
-      if (!r) toast({ title: "Sample proof", body: "Demo data: these frames are samples, so no clip check runs", tone: "neutral" });
+      if (!r) toast(onChain ? { title: "No clip to check yet", body: "This call's frame hashes are not on chain yet, so there is nothing to compare", tone: "neutral" } : { title: "Sample proof", body: "Demo data: these frames are samples, so no clip check runs", tone: "neutral" });
       else toast({ title: r.ok ? (r.title ?? "Check passed") : "Check failed", body: r.detail, tone: r.ok ? "yes" : "no" });
     } catch (e) { toast({ title: "Could not check the clip", body: (e as Error).message, tone: "no" }); }
     finally { setClip("idle"); }
@@ -100,7 +100,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
       <div className="mt-7 grid gap-4 md:grid-cols-[1.35fr_1fr]">
         <div className="overflow-hidden rounded-[18px] border border-line-1 bg-black">
           <div className="vid-shade relative aspect-video"><StreamVideo src={s.video} poster={s.poster} />
-            <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-[8px] bg-black/60 px-2.5 py-1 text-[12px] font-semibold backdrop-blur-md"><Icon name="play" size={12} />{onChain ? "Stream (looping sample)" : "Replay · 30 s window"}</div>
+            <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-[8px] bg-black/60 px-2.5 py-1 text-[12px] font-semibold backdrop-blur-md"><Icon name="play" size={12} />{!onChain ? "Replay · 30 s window" : house ? "Channel still · Verify replay re-runs the window" : "Stream still · the ticks below are its frame hashes"}</div>
             <div className="num absolute right-3 top-3 rounded-[8px] bg-black/60 px-2 py-1 text-[11px] text-white/70 backdrop-blur-md">{house ? "checkpoint" : "frame"} {p.frames[Math.min(p.frames.length - 1, Math.floor(t * p.frames.length))]?.slice(0, 10)}</div>
           </div>
           <div className="px-4 py-3">

@@ -860,6 +860,14 @@ export function createSolanaServices(d: SolanaDeps): Services {
     return due.length ? rows.map((r) => { const x = due.find((y) => y.dispute === r.id); return x ? { ...r, refundDue: sol(x.mode, x.amount) } : r; }) : rows;
   }
 
+  let resolverCache: { at: number; rows: Awaited<ReturnType<typeof port.resolvers>> } | undefined;
+  const resolverRows = async () => {
+    if (resolverCache && Date.now() - resolverCache.at < 60_000) return resolverCache.rows;
+    const rows = await port.resolvers().catch(() => resolverCache?.rows ?? []);
+    resolverCache = { at: Date.now(), rows };
+    return rows;
+  };
+
   const houseSvc = solanaHouse({
     feed: d.feed, relayUrl: d.relayUrl, liveUrl: d.liveUrl, port, indexer, cluster: d.cluster ?? "mainnet", trustRelayDrand: d.trustRelayDrand === true, fetch: d.fetch as typeof fetch | undefined,
     resolve: (callId) => { const c = calls.get(callId); return c ? { address: c.address, streamId: c.streamId } : undefined; },
@@ -1388,11 +1396,15 @@ export function createSolanaServices(d: SolanaDeps): Services {
       async list() {
         const owner = port.owner();
         const ix = await indexer.resolvers();
-        if (ix) return ix.map(({ wallet: w, ...r }): Resolver => ({ ...r, name: w === owner ? "you" : r.name, accuracy: +(r.accuracy * 100).toFixed(1), you: w === owner }));
-        const rows = (await port.resolvers()).map((r) => ({ ...r, onPanel: false }));
+        // The indexer reads every stake at the Play scale and does not say the pool: the chain's Resolver accounts say which pool each stake
+        // sits in (read at most once a minute), so a Real stake is shown in SOL at its own scale.
+        const rows = await resolverRows();
+        const modeOf = (w: string) => rows.find((r) => r.wallet === w)?.mode ?? "play";
+        if (ix) return ix.map(({ wallet: w, ...r }): Resolver => { const md = modeOf(w); return { ...r, mode: md, stake: md === "real" ? r.stake / 10 : r.stake, name: w === owner ? "you" : r.name, accuracy: +(r.accuracy * 100).toFixed(1), you: w === owner }; });
         return rows.map((r): Resolver => {
           const votes = r.votesCorrect + r.votesWrong;
-          return { name: r.wallet === owner ? "you" : shortAddr(r.wallet), tier: tierOf(r.votesCorrect), stake: sol("play", r.stake), accuracy: votes ? +((100 * r.votesCorrect) / votes).toFixed(1) : 100, votes, you: r.wallet === owner, status: r.onPanel ? "panel" : "active" };
+          const md = r.mode ?? "play";
+          return { name: r.wallet === owner ? "you" : shortAddr(r.wallet), tier: tierOf(r.votesCorrect), stake: sol(md, r.stake), mode: md, accuracy: votes ? +((100 * r.votesCorrect) / votes).toFixed(1) : 100, votes, you: r.wallet === owner, status: "active" };
         });
       },
       disputes: async () => withRefunds(await disputesRaw()),

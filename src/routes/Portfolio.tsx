@@ -139,7 +139,7 @@ function PosRow({ p }: { p: Position }) {
 function ActivityRow({ p }: { p: Position }) {
   const s = streams.find((x) => x.id === p.streamId);
   const { open } = useUI();
-  const label = p.status === "won" ? `+${money((p.payout ?? 0) - p.size, p.mode)}` : p.status === "lost" ? `−${money(p.size, p.mode)}` : p.kind === "coin" ? `${fmt(p.size)} tokens` : money(p.size, p.mode);
+  const label = p.status === "won" ? ((p.payout ?? 0) - p.size > 0 ? `+${money((p.payout ?? 0) - p.size, p.mode)}` : "Stake back") : p.status === "lost" ? `−${money(p.size, p.mode)}` : p.kind === "coin" ? `${fmt(p.size)} tokens` : money(p.size, p.mode);
   return (
     <div className="flex items-center gap-3 px-5 py-4">
       {s ? <img src={s.poster} alt="" className="h-10 w-16 rounded-[8px] object-cover" /> : <span className="h-10 w-16 rounded-[8px] bg-white/[.05]" />}

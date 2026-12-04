@@ -61,7 +61,7 @@ if (onAir && INDEXER && typeof window !== "undefined") {
   setInterval(() => void refresh(), 10_000);
 }
 export { slippageBps, setSlippageBps, onSlippage, SLIPPAGE_CHOICES } from "./settings";
-export { DATA_SOURCE, demoFallback, onChain, copy, realFunds, realModeLine, NO_DEMO, serverStatus } from "./source";
+export { DATA_SOURCE, demoFallback, onChain, chainName, copy, realFunds, realModeLine, NO_DEMO, serverStatus } from "./source";
 import { onServerStatus, serverStatus as readServerStatus } from "./source";
 /** "retrying" while a devnet build can't reach the Onair server (it keeps asking with backoff instead of showing demo data). */
 export function useServerStatus() { return useSyncExternalStore(onServerStatus, readServerStatus, readServerStatus); }
