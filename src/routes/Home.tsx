@@ -23,13 +23,14 @@ import { ease, spring } from "@/design/tokens";
 
 const FEATURED_DEMO = ["botball", "pulse-main", "night-run"];
 /** The hero's streams: the demo picks where they are listed, else the first listed streams (solana mode lists only what is on chain). */
-const FEATURED = (() => { const f = FEATURED_DEMO.filter((id) => listedStreams.some((s) => s.id === id)); return (f.length >= Math.min(3, listedStreams.length) ? f : listedStreams.slice(0, 3).map((s) => s.id)); })();
+// Worked out on every render, not once at load: in solana mode the catalog (and so listedStreams) arrives after this module loads.
+const featuredIds = () => { const f = FEATURED_DEMO.filter((id) => listedStreams.some((s) => s.id === id)); return (f.length >= Math.min(3, listedStreams.length) ? f : listedStreams.slice(0, 3).map((s) => s.id)); };
 
 export default function Home() {
   useCatalogVersion(); // a creator's stream appears here for everyone
   return (
     <>
-      <Hero />
+      {featuredIds().length > 0 && <Hero />}
       <Page className="relative z-10 -mt-4 space-y-24 md:-mt-8 md:space-y-32">
         <StartShow />
         <ClosingSoon />
@@ -68,7 +69,10 @@ function StartShow() {
 
 /* ================= HERO ================= */
 function Hero() {
-  const [i, setI] = useState(0);
+  useCatalogVersion();
+  const FEATURED = featuredIds();
+  const [i0, setI] = useState(0);
+  const i = FEATURED.length ? i0 % FEATURED.length : 0;
   const s = streams.find((x) => x.id === FEATURED[i])!;
   const c = api.streams.creator(s.creatorId)!;
   const onAir = useOnAir(s);
@@ -78,7 +82,7 @@ function Hero() {
   const scale = useTransform(scrollYProgress, [0, 1], [1.02, 1.14]);
   const fade = useTransform(scrollYProgress, [0, 0.7], [1, 0]);
   const ly = useTransform(scrollYProgress, [0, 1], [0, -60]);
-  useEffect(() => { const t = setTimeout(() => setI((x) => (x + 1) % FEATURED.length), 14000); return () => clearTimeout(t); }, [i]);
+  useEffect(() => { const t = setTimeout(() => setI((x) => (x + 1) % Math.max(1, FEATURED.length)), 14000); return () => clearTimeout(t); }, [i, FEATURED.length]);
   const nav = useNavigate();
   return (
     <section ref={ref} className="relative h-[82svh] min-h-[600px] overflow-hidden md:h-[88vh] md:min-h-[680px]">
