@@ -294,7 +294,7 @@ jobs:
           cp $MEDIA/whip-publish.mjs "$RUNNER_TEMP/whip/"
           [ -z "$($DC exec -T mediamtx sh -c 'pgrep ffmpeg || true')" ] || { echo "FAIL: an FFmpeg runs before any phone publish"; exit 1; }
           f0=$(curl -skf "https://localhost/proof/studio/streams/$KEY" | node -p 'JSON.parse(require("fs").readFileSync(0)).frames')
-          t0=$(date +%s%3N)
+          t0=$(date +%s%3N); since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           (set +e; cd "$RUNNER_TEMP/whip" && WHIP_URL="https://localhost/whip/src/$ADDR/whip" WHIP_TOKEN="publisher:$KEY" DURATION_S=40 FFMPEG="$RUNNER_TEMP/bin/ffmpeg" NODE_TLS_REJECT_UNAUTHORIZED=0 \
             node whip-publish.mjs > "$RUNNER_TEMP/whip-media.log" 2>&1; echo "exit $?" >> "$RUNNER_TEMP/whip-media.log") &
           for _ in $(seq 1 30); do grep -q 'WHIP connected\|FAIL\|^exit' "$RUNNER_TEMP/whip-media.log" 2>/dev/null && break; sleep 1; done
@@ -303,15 +303,15 @@ jobs:
           # MediaMTX: the phone on src/<addr> (H.264 + Opus), its runOnReady FFmpeg publishing <addr> with H.264 + AAC (MPEG-4 Audio)
           ok=""
           for _ in $(seq 1 20); do
-            $DC logs --no-log-prefix mediamtx > "$RUNNER_TEMP/mtx-now.log" 2>&1
-            grep -q "is publishing to path '$ADDR', 2 tracks (H264, MPEG-4 Audio)" "$RUNNER_TEMP/mtx-now.log" && { ok=1; break; }
+            # only what MediaMTX logged since this check began (check 4's RTMP publish of <addr> also carried H264 + AAC)
+            $DC logs --no-log-prefix --since "$since" mediamtx > "$RUNNER_TEMP/mtx-now.log" 2>&1
+            grep -qE "\[RTSP\] \[session [0-9a-f]+\] is publishing to path '$ADDR', 2 tracks \((H264, MPEG-4 Audio|MPEG-4 Audio, H264)\)" "$RUNNER_TEMP/mtx-now.log" && { ok=1; break; }
             sleep 1
           done
           grep -E "src/$ADDR|path '$ADDR'|aac:" "$RUNNER_TEMP/mtx-now.log" | grep -v 'no stream is available' | tail -20
-          grep -q "\[WebRTC\] .*is publishing to path 'src/$ADDR', 2 tracks (H264, Opus)" "$RUNNER_TEMP/mtx-now.log" || { echo "FAIL: the phone did not publish H264 + Opus to src/<addr>"; exit 1; }
+          grep -qE "\[WebRTC\] .*is publishing to path 'src/$ADDR', 2 tracks \((H264, Opus|Opus, H264)\)" "$RUNNER_TEMP/mtx-now.log" || { echo "FAIL: the phone did not publish H264 + Opus to src/<addr>"; exit 1; }
           grep -q "\[path src/$ADDR\] runOnReady command started" "$RUNNER_TEMP/mtx-now.log" || { echo "FAIL: runOnReady did not start"; exit 1; }
           [ -n "$ok" ] || { echo "FAIL: the transcoder never published H264 + AAC to <addr>"; exit 1; }
-          grep -q "\[RTSP\] \[session [0-9a-f]*\] is publishing to path '$ADDR'" "$RUNNER_TEMP/mtx-now.log" || { echo "FAIL: <addr> is not published over RTSP"; exit 1; }
           # what viewers get, through Caddy
           NODE_TLS_REJECT_UNAUTHORIZED=0 HLS_BASE="https://localhost/hls/$ADDR" HLS_WAIT_S=30 FFPROBE="$RUNNER_TEMP/bin/ffprobe" node $MEDIA/hls-codecs.mjs > "$RUNNER_TEMP/codecs.txt" 2>&1 \
             || { cat "$RUNNER_TEMP/codecs.txt"; echo "FAIL: /hls/<addr>/ does not carry H.264 + AAC"; exit 1; }
@@ -331,7 +331,7 @@ jobs:
           done
           echo "$info"
           node -e 'const i=JSON.parse(process.argv[1]); if (!(i.frames >= Number(process.argv[2]) + 3 && i.lastFrameAt > Number(process.argv[3]))) { console.error(`FAIL: frames ${process.argv[2]} -> ${i.frames}, last ${i.lastFrameAt}`); process.exit(1) } console.log(`frames during the phone publish: ${process.argv[2]} -> ${i.frames}`)' "$info" "$f0" "$t0"
-          $DC logs --no-log-prefix --since 2m mediamtx | grep -E "\[RTSP\].*is reading from path '$ADDR', with TCP, 2 tracks \(H264, MPEG-4 Audio\)" || { echo "FAIL: nobody read the transcoded <addr> over RTSP"; exit 1; }
+          $DC logs --no-log-prefix --since "$since" mediamtx | grep -E "\[RTSP\].*is reading from path '$ADDR', with TCP, 2 tracks \((H264, MPEG-4 Audio|MPEG-4 Audio, H264)\)" || { echo "FAIL: nobody read the transcoded <addr> over RTSP"; exit 1; }
           # the publisher stops (the client DELETEs its WHIP session, as the app does): src/<addr> is no longer ready and its FFmpeg exits
           for _ in $(seq 1 60); do grep -q '^exit' "$RUNNER_TEMP/whip-media.log" && break; sleep 1; done
           cat "$RUNNER_TEMP/whip-media.log"
@@ -440,12 +440,13 @@ jobs:
           node $MEDIA/studio-sign.mjs sign "$RUNNER_TEMP/wallet.pem" start_stream "{\"stream\":\"$ADDR\",\"mode\":\"play\"}" https://localhost/proof > "$RUNNER_TEMP/start2.json"
           curl -skf -o "$RUNNER_TEMP/session2.json" -H 'content-type: application/json' --data-binary @"$RUNNER_TEMP/start2.json" https://localhost/proof/studio/streams || { echo "FAIL: second start_stream"; exit 1; }
           KEY2=$(node -p 'require(process.argv[1]).streamKey' "$RUNNER_TEMP/session2.json"); echo "::add-mask::$KEY2"
+          since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           (set +e; cd "$RUNNER_TEMP/whip" && WHIP_URL="https://localhost/whip/src/$ADDR/whip" WHIP_TOKEN="publisher:$KEY2" DURATION_S=90 NO_DELETE=1 FFMPEG="$RUNNER_TEMP/bin/ffmpeg" NODE_TLS_REJECT_UNAUTHORIZED=0 \
             node whip-publish.mjs > "$RUNNER_TEMP/whip-kick.log" 2>&1; echo "exit $?" >> "$RUNNER_TEMP/whip-kick.log") &
           for _ in $(seq 1 30); do grep -q 'WHIP connected\|FAIL\|^exit' "$RUNNER_TEMP/whip-kick.log" 2>/dev/null && break; sleep 1; done
           grep -q 'WHIP connected' "$RUNNER_TEMP/whip-kick.log" || { cat "$RUNNER_TEMP/whip-kick.log"; echo "FAIL: the WHIP client never connected"; exit 1; }
           up=""
-          for _ in $(seq 1 20); do [ -n "$($DC exec -T mediamtx sh -c 'pgrep ffmpeg || true')" ] && $DC logs --no-log-prefix --since 30s mediamtx | grep -q "is publishing to path '$ADDR', 2 tracks (H264, MPEG-4 Audio)" && { up=1; break; }; sleep 1; done
+          for _ in $(seq 1 20); do [ -n "$($DC exec -T mediamtx sh -c 'pgrep ffmpeg || true')" ] && $DC logs --no-log-prefix --since "$since" mediamtx | grep -qE "\[RTSP\] \[session [0-9a-f]+\] is publishing to path '$ADDR', 2 tracks \((H264, MPEG-4 Audio|MPEG-4 Audio, H264)\)" && { up=1; break; }; sleep 1; done
           [ -n "$up" ] || { echo "FAIL: the transcoder did not come up for the second session"; exit 1; }
           node $MEDIA/studio-sign.mjs sign "$RUNNER_TEMP/wallet.pem" stop_stream "{\"streamKey\":\"$KEY2\"}" https://localhost/proof > "$RUNNER_TEMP/stop2.json"
           code=$(curl -sk -o /dev/null -w '%{http_code}' -H 'content-type: application/json' --data-binary @"$RUNNER_TEMP/stop2.json" https://localhost/proof/studio/streams/stop)
