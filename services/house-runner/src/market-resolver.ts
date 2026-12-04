@@ -15,7 +15,8 @@
  *   settle    onair_proof settle_feed, grade F (FEED), subject = the link, evidence root = sha256 of the record's `evidence` string, signed
  *             by the house feed key (the house Creator's feed_key), paid by the house keeper. Only once the chain clock has reached end_ts,
  *             only while no verdict exists for the link, and (for YES / NO) only within ProofConfig's market verdict bound (end_ts +
- *             market_verdict_secs, 3 h by default; the program refuses later: VerdictTooLate). A VOID may be written at any time.
+ *             market_verdict_secs, 3 h by default; the program refuses later: VerdictTooLate). A VOID may be written at any time, so a
+ *             YES / NO that missed the bound (the runner was down) is written as VOID (refunds at 0.5), the record saying why (`lateVoid`).
  *   then      the keeper finalizes the verdict after the dispute window (600 s), resolves the market (resolve) and settles the perps
  *             that are still open on it (settle_outcome); nothing here does any of that.
  *
@@ -88,7 +89,7 @@ export function parseMarketRules(v: string | undefined): Record<string, string> 
  * The evidence of one market verdict: a small JSON string (fixed key order) and its sha256, the evidence root signed into settle_feed.
  * Anyone can recompute the root from the string the record publishes, and check the checkpoint against the house's signed checkpoint stream.
  */
-export function marketEvidence(a: { link: string; endTs: number; rule: string; outcome: MarketOutcome; obs: BotballObservation }): { evidence: string; root: Uint8Array } {
+export function marketEvidence(a: { link: string; endTs: number; rule: string; outcome: MarketOutcome; obs: BotballObservation; lateVoid?: LateVoid }): { evidence: string; root: Uint8Array } {
   const o = a.obs;
   const evidence = JSON.stringify({
     v: 1,
@@ -102,8 +103,23 @@ export function marketEvidence(a: { link: string; endTs: number; rule: string; o
     tick: o.simTick,
     checkpoint: { windowId: o.checkpoint.windowId, tick: o.checkpoint.tick, stateHash: o.checkpoint.stateHash },
     outcome: a.outcome,
+    ...(a.lateVoid ? { lateVoid: { observedOutcome: a.lateVoid.observedOutcome, verdictBound: a.lateVoid.verdictBound, chainNow: a.lateVoid.chainNow } } : {}),
   });
   return { evidence, root: new Uint8Array(createHash("sha256").update(evidence, "utf8").digest()) };
+}
+
+/**
+ * A YES / NO observation whose verdict could not land within ProofConfig's market verdict bound (the runner was down, the RPC failed): the
+ * program refuses a late YES / NO (VerdictTooLate) but takes a VOID at any time, so the market is voided at once (holders refunded at 0.5)
+ * instead of waiting 2 days for the keeper's void_stale.
+ */
+export interface LateVoid {
+  observedOutcome: Exclude<MarketOutcome, "VOID">;
+  /** end_ts + market_verdict_secs: the last second a YES / NO verdict could be written. */
+  verdictBound: number;
+  /** The chain clock when the runner switched to VOID. */
+  chainNow: number;
+  note: string;
 }
 
 /** onair_markets MarketLink.status. */
@@ -138,7 +154,8 @@ export interface MarketChain {
  *   observed  the observation is fixed; the verdict is not on chain yet (sends are retried)
  *   landed    our verdict is on chain (sent now, or found on chain after a send that errored or a restart)
  *   other     a verdict with another outcome was already on chain (never overwritten; logged)
- *   expired   the market verdict bound passed before a YES / NO verdict could land (the market voids as stale)
+ *   expired   (older records only) the bound passed and nothing was written. Now a late YES / NO turns into a VOID verdict instead:
+ *             `outcome` becomes VOID, `lateVoid` keeps the observed outcome and says why, and `evidence` is rewritten once to match
  *   closed    the market was no longer OPEN and had no verdict
  */
 export interface MarketRecord {
@@ -151,7 +168,9 @@ export interface MarketRecord {
   rule: { id: string; text: string };
   observedAt: number;
   observation: BotballObservation;
+  /** The outcome the verdict carries (VOID when `lateVoid` is set; the observed YES / NO is then in lateVoid.observedOutcome). */
   outcome: MarketOutcome;
+  lateVoid?: LateVoid;
   evidence: string;
   evidenceRoot: string;
   state: "observed" | "landed" | "other" | "expired" | "closed";
@@ -310,8 +329,16 @@ export class HouseMarketResolver {
       return done("closed");
     }
     if (r.outcome !== "VOID" && t.nowSec > r.endTs + t.verdictSecs) {
-      this.o.log(`[markets] ${r.link}: the market verdict bound (end + ${t.verdictSecs} s) passed before the verdict landed; it voids as stale`);
-      return done("expired");
+      // Too late for YES / NO (VerdictTooLate): void the market now. Saved before the send, so a retry or a restart sends the same VOID.
+      const observedOutcome = r.outcome;
+      const lateVoid: LateVoid = {
+        observedOutcome, verdictBound: r.endTs + t.verdictSecs, chainNow: t.nowSec,
+        note: `The observation (${observedOutcome}) could not be written before the market verdict bound (end + ${t.verdictSecs} s), so the market was voided: YES and NO holders are refunded at 0.5.`,
+      };
+      const { evidence, root } = marketEvidence({ link: r.link, endTs: r.endTs, rule: r.rule.id, outcome: "VOID", obs: r.observation, lateVoid });
+      r = { ...r, outcome: "VOID", lateVoid, evidence, evidenceRoot: bytesToHex(root), attempts: 0, nextTryAt: undefined, lastError: undefined };
+      this.save(r);
+      this.o.log(`[markets] ${r.link}: too late for ${observedOutcome} (bound ${lateVoid.verdictBound}, chain ${t.nowSec}); writing VOID instead (refunds at 0.5)`);
     }
     const block = this.o.chain.marketBlock?.();
     if (block) {

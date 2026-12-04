@@ -284,18 +284,56 @@ describe("house market resolver", () => {
     expect(t.chain.sends.map((s) => s.outcome)).toEqual(["VOID"]);
   });
 
-  it("a YES / NO past end + market_verdict_secs is not sent (the market voids as stale)", async () => {
+  it("a YES / NO too late for the market verdict bound is written as VOID at once, and the record says why", async () => {
     const t = mkResolver();
     await t.r.refresh(true);
     t.clock.set(END * 1000);
     t.r.onCheckpoint("botball", ck(1000));
-    t.chain.nowSec = END + 3 * 3600 + 1;
+    const observed = t.r.record(LINK)!;
+    expect(observed.outcome).toBe("YES");
+    t.chain.nowSec = END + 3 * 3600 + 1; // e.g. the runner was down past the bound
+    t.chain.fail = 1; // and the first VOID send fails
     await t.r.tick();
-    expect(t.chain.sends).toHaveLength(0);
-    expect(t.r.record(LINK)!.state).toBe("expired");
-    t.chain.nowSec = END + 10; // never retried
+    const rec = t.r.record(LINK)!;
+    expect(rec).toMatchObject({ state: "observed", outcome: "VOID", lateVoid: { observedOutcome: "YES", verdictBound: END + 3 * 3600, chainNow: END + 3 * 3600 + 1 } });
+    expect(rec.lateVoid!.note).toMatch(/voided.*refunded at 0\.5/);
+    expect(rec.observation).toEqual(observed.observation);
+    expect(rec.evidenceRoot).not.toBe(observed.evidenceRoot);
+    expect(rec.evidenceRoot).toBe(createHash("sha256").update(rec.evidence).digest("hex"));
+    expect(JSON.parse(rec.evidence)).toMatchObject({ outcome: "VOID", lateVoid: { observedOutcome: "YES", verdictBound: END + 3 * 3600 } });
+    expect(JSON.parse(readFileSync(join(t.dir, "markets", `${LINK}.json`), "utf8"))).toMatchObject({ outcome: "VOID", lateVoid: { observedOutcome: "YES" } });
+    // a restart retries the same VOID (same evidence root), never the YES
+    const b = mkResolver({ dir: t.dir, chain: t.chain });
+    b.clock.set(END * 1000 + 4 * 3600_000);
+    await b.r.tick();
+    expect(t.chain.sends.map((x) => [x.outcome, x.evidenceRoot])).toEqual([["VOID", rec.evidenceRoot], ["VOID", rec.evidenceRoot]]);
+    expect(b.r.record(LINK)).toMatchObject({ state: "landed", outcome: "VOID", lateVoid: { observedOutcome: "YES" } });
+    b.clock.set(b.clock.now() + 600_000);
+    await b.r.tick();
+    expect(t.chain.sends).toHaveLength(2);
+  });
+
+  it("a send that lands just inside the bound keeps YES; a VOID verdict already on chain after the switch counts as ours", async () => {
+    const t = mkResolver();
+    await t.r.refresh(true);
+    t.clock.set(END * 1000);
+    t.r.onCheckpoint("botball", ck(1000));
+    t.chain.nowSec = END + 3 * 3600;
     await t.r.tick();
-    expect(t.chain.sends).toHaveLength(0);
+    expect(t.chain.sends.map((x) => x.outcome)).toEqual(["YES"]);
+    const u = mkResolver({ score: { red: 4, blue: 0 } });
+    await u.r.refresh(true);
+    u.clock.set(END * 1000);
+    u.r.onCheckpoint("botball", ck(1000));
+    u.chain.nowSec = END + 5 * 3600;
+    u.chain.block = "house keeper out of SOL";
+    await u.r.tick(); // switched to VOID and saved, not sent
+    expect(u.r.record(LINK)).toMatchObject({ outcome: "VOID", lateVoid: { observedOutcome: "NO" } });
+    u.chain.verdicts.set(LINK, 3); // the VOID landed (another try, before the record said so)
+    u.chain.block = null;
+    await u.r.tick();
+    expect(u.chain.sends).toHaveLength(0);
+    expect(u.r.record(LINK)!.state).toBe("landed");
   });
 
   it("leaves alone a market not on a house stream, not a house market, without a rule, or not OPEN", async () => {
