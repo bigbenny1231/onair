@@ -1,0 +1,46 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>probe4</title>
+<style>body{margin:0;font:11px monospace}#o{white-space:pre-wrap;padding:4px;background:#ffd;max-height:20vh;overflow:auto}iframe{border:0;width:100%;height:80vh}</style>
+<div id="o">starting…</div><iframe id="f" src="about:blank"></iframe>
+<script type="module">
+import * as K from "https://esm.sh/@solana/kit@8.6.0";
+const BOX="https://5-161-243-156.sslip.io", GATE=BOX+"/rpc", PUB="https://api.devnet.solana.com";
+const PERPS="D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC", PERP="AsDaC9fSRNEL59Bp3Bf4kPsr96hr68xX5Xzd5ZLkX2ge";
+const q=new URLSearchParams(location.search); const MINUTES=Number(q.get("min")||6);
+const st={sent:0,sendErr:0,lastErr:"",weight:"?",age:"?",warmFor:0,coldFor:0,bal:"?",phase:"init"};
+const o=document.getElementById("o"); const show=()=>{o.textContent=JSON.stringify(st)};
+const rpc=async(url,m,p)=>{const r=await fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:m,params:p})});const j=await r.json();if(j.error)throw new Error(JSON.stringify(j.error).slice(0,160));return j.result};
+const b64=(u8)=>btoa(String.fromCharCode(...u8)); const unb64=(s)=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+(async()=>{
+ try{
+  if(q.get("app")!=="0") document.getElementById("f").src="/onair/";
+  const signer=await K.generateKeyPairSigner(); st.me=signer.address; st.phase="faucet"; show();
+  try{const r=await fetch(BOX+"/faucet",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({wallet:signer.address})});st.faucet=r.status+" "+(await r.text()).slice(0,120);}catch(e){st.faucet=String(e)}
+  show();
+  for(let i=0;i<20;i++){const b=await rpc(PUB,"getBalance",[signer.address,{commitment:"confirmed"}]);st.bal=b.value;show();if(b.value>0)break;await new Promise(r=>setTimeout(r,1500));}
+  if(!(st.bal>0)) throw new Error("no SOL");
+  const acc=await rpc(PUB,"getAccountInfo",[PERP,{encoding:"base64",commitment:"confirmed"}]);
+  const d0=unb64(acc.value.data[0]); const pm=K.getAddressDecoder().decode(d0.slice(136,168)); st.pm=pm;
+  const ix={programAddress:PERPS,accounts:[{address:PERP,role:K.AccountRole.WRITABLE},{address:pm,role:K.AccountRole.READONLY}],data:new Uint8Array([250,7,180,147,43,188,118,126])};
+  let bh=null,bhAt=0,seq=0; const end=Date.now()+MINUTES*60e3; st.phase="poking";
+  const watch=async()=>{while(Date.now()<end+5e3){try{const a=await rpc(PUB,"getAccountInfo",[PERP,{encoding:"base64",commitment:"confirmed"}]);const d=unb64(a.value.data[0]);const dv=new DataView(d.buffer);
+    st.weight=dv.getUint32(380,true); const lt=Number(dv.getBigInt64(248,true)); st.age=Math.round(Date.now()/1000-lt); if(st.weight>=15)st.warmFor++;else st.coldFor++;}catch(e){st.watchErr=String(e).slice(0,80)} show(); await new Promise(r=>setTimeout(r,2000));}};
+  watch();
+  while(Date.now()<end){
+    const t0=Date.now();
+    try{
+      if(!bh||Date.now()-bhAt>20e3){bh=(await rpc(GATE,"getLatestBlockhash",[{commitment:"confirmed"}])).value;bh.lastValidBlockHeight=BigInt(bh.lastValidBlockHeight);bhAt=Date.now();}
+      seq=(seq+1)%1000; const cuData=new Uint8Array([2,0,0,0,0]); new DataView(cuData.buffer).setUint32(1,30000+seq,true);
+      const cu={programAddress:"ComputeBudget111111111111111111111111111111",accounts:[],data:cuData};
+      const msg=K.pipe(K.createTransactionMessage({version:0}),x=>K.setTransactionMessageFeePayerSigner(signer,x),x=>K.setTransactionMessageLifetimeUsingBlockhash(bh,x),x=>K.appendTransactionMessageInstructions([cu,ix],x));
+      const tx=await K.signTransactionMessageWithSigners(msg); const wire=K.getBase64EncodedWireTransaction(tx);
+      const opts={encoding:"base64",skipPreflight:true,maxRetries:2};
+      const rs=await Promise.allSettled([rpc(GATE,"sendTransaction",[wire,opts]),rpc(PUB,"sendTransaction",[wire,opts])]);
+      if(rs.some(r=>r.status==="fulfilled"))st.sent++;else{st.sendErr++;st.lastErr=String(rs[0].reason).slice(0,100)}
+      setTimeout(()=>rpc(PUB,"sendTransaction",[wire,opts]).catch(()=>{}),1000);
+    }catch(e){st.sendErr++;st.lastErr=String(e).slice(0,100);bh=null}
+    show(); await new Promise(r=>setTimeout(r,Math.max(100,2000-(Date.now()-t0))));
+  }
+  st.phase="done"; show();
+ }catch(e){st.phase="error "+String(e).slice(0,200);show()}
+})();
+</script>
