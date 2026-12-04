@@ -121,12 +121,28 @@ describe("forward: the private RPC within budget, else the fallback (reads and s
     expect(seen).toEqual({ primary: 15, fallback: 5 });
     expect(f.stats).toMatchObject({ sendFallback: 5, refusedBusy: 0 });
   });
-  it("a send the private RPC answers 429 (or fails) goes to the fallback", async () => {
+  it("a send the private RPC answers 429 goes to the fallback", async () => {
     const busy = gate({ primary: async () => { throw new Busy(); } });
     expect(await forward(call("sendTransaction", ["tx"]), busy.f)).toEqual({ result: "public" });
     expect(busy.f.stats).toMatchObject({ upstream429: 1, sendFallback: 1, refusedBusy: 0 });
-    const down = gate({ primary: async () => { throw new Error("upstream unreachable"); } });
-    expect(await forward(call("sendTransaction", ["tx"]), down.f)).toEqual({ result: "public" });
+  });
+  it("a send that timed out or got a 5xx / non-JSON answer is not re-sent to the fallback (it may have landed): the error is the answer", async () => {
+    for (const msg of ["upstream unreachable", "upstream answered 502", "upstream answer is not JSON-RPC"]) {
+      const down = gate({ primary: async () => { throw new Error(msg); } });
+      await expect(forward(call("sendTransaction", ["tx"]), down.f)).rejects.toThrow(msg);
+      expect(down.seen.fallback).toBe(0);
+      expect(down.f.stats).toMatchObject({ upstreamFailed: 1, sendFallback: 0 });
+    }
+    // a read that failed the same way still goes to the fallback
+    const read = gate({ primary: async () => { throw new Error("upstream answered 502"); } });
+    expect(await forward(call("getSlot"), read.f)).toEqual({ result: "public" });
+  });
+  it("a send token is not spent when the shared budget then refuses", async () => {
+    const { f, seen } = gate({ upRps: 0.1, upBurst: 1, sendRps: 0.1, sendBurst: 2 });
+    await forward(call("getSlot"), f); // spends the only shared token
+    expect(await forward(call("sendTransaction", ["tx"]), f)).toEqual({ result: "public" }); // shared budget empty: fallback
+    expect(f.sends.waitMs(2)).toBe(0); // both send tokens are still there
+    expect(seen).toEqual({ primary: 1, fallback: 1 });
   });
   it("a send's JSON-RPC error (a failed preflight) is the answer, not a reason to send it elsewhere", async () => {
     const { f, seen } = gate({ primary: async () => ({ error: { code: -32002, message: "simulation failed" } }) });

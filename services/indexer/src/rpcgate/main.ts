@@ -48,7 +48,7 @@ async function post(url: string, c: RpcCall): Promise<Answer> {
   return j.error !== undefined ? { error: j.error } : { result: j.result };
 }
 
-/** One call for the app (gate.ts forward): the private RPC within its budgets, else the fallback for reads and sends alike. */
+/** One call for the app (gate.ts forward): the private RPC within its budgets, else the fallback (a send only if the private RPC never took it). */
 const fetchUpstream = (c: RpcCall): Promise<Answer> => forward(c, { up, sends, primary: (x) => post(upstream, x), fallback: fallback ? (x) => post(fallback, x) : undefined, stats });
 
 function cors(res: ServerResponse) {
