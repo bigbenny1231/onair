@@ -412,7 +412,7 @@ test("MediaMTX: pinned image, small memory cap, config mounted, publish auth ask
   const svc = (text, name) => { const i = text.indexOf(`\n  ${name}:`); const rest = text.slice(i + 1); const k = rest.slice(1).search(/\n  [a-z][\w-]*:/m); return k < 0 ? rest : rest.slice(0, k + 2); };
   const m = svc(compose, "mediamtx");
   assert.match(m, /image: bluenviron\/mediamtx:\d+\.\d+\.\d+\n/, "pinned to an exact version");
-  assert.match(m, /mem_limit: 128m/);
+  assert.match(m, /mem_limit: 512m/);
   assert.match(m, /- \.\/mediamtx\.yml:\/mediamtx\.yml:ro/);
   assert.match(m, /"\$\{MEDIAMTX_RTMP_BIND:-127\.0\.0\.1\}:\$\{MEDIAMTX_RTMP_PORT:-1963\}:1935"/);
   assert.match(m, /8189:8189\/udp/);
@@ -427,8 +427,15 @@ test("MediaMTX: pinned image, small memory cap, config mounted, publish auth ask
   assert.match(cfg, /^rtmpAddress: :1935$/m);
   assert.match(cfg, /^rtspAddress: :8554$/m);
   assert.ok(!/all_others/.test(cfg.replace(/#.*$/gm, "")), "only base58 paths exist");
+  // reads are public and never asked (HLS plays through a proof worker restart); the control API is asked (the worker allows only itself)
+  const excl = /^authHTTPExclude:\n((?:  - .*\n)+)/m.exec(cfg)?.[1] ?? "";
+  assert.match(excl, /^  - action: read$/m);
+  assert.doesNotMatch(excl, /action: api/, "the control API must go through the auth hook");
+  assert.match(cfg, /^pathDefaults:\n(?:  .*\n)*  maxReaders: [1-9]\d*$/m, "public reads are capped per path");
+  // one place sets the announced WebRTC host: the base compose file
+  assert.doesNotMatch(read("deploy/indexer/compose.box.yml"), /MTX_WEBRTCADDITIONALHOSTS/);
   const pw = svc(compose, "proof-worker");
-  for (const v of ["PROOF_MEDIAMTX_RTSP", "PROOF_MEDIAMTX_API", "PROOF_PUBLIC_RTMP", "PROOF_PUBLIC_WHIP", "PROOF_PUBLIC_HLS"]) assert.ok(pw.includes(`${v}: \${${v}:-}`), `${v} reaches the proof worker`);
+  for (const v of ["PROOF_MEDIAMTX_RTSP", "PROOF_MEDIAMTX_API", "PROOF_MEDIAMTX_API_PASS", "PROOF_PUBLIC_RTMP", "PROOF_PUBLIC_WHIP", "PROOF_PUBLIC_HLS"]) assert.ok(pw.includes(`${v}: \${${v}:-}`), `${v} reaches the proof worker`);
   const sh = read("deploy/indexer/remote-setup.sh");
   assert.match(sh, /ufw allow 8189\/udp/);
   assert.match(sh, /ufw allow 8189\/tcp/);
@@ -438,6 +445,17 @@ test("MediaMTX: pinned image, small memory cap, config mounted, publish auth ask
   // the proof worker's own Studio range moves off 1955 so MediaMTX can publish it
   assert.match(sh, /echo "PROOF_STUDIO_RTMP_BIND=127\.0\.0\.1"/);
   assert.match(sh, /echo "PROOF_STUDIO_RTMP_HOST_PORTS=21955-21962"/);
+  // the API password is generated once into the box's secrets (which become .env) and never echoed on its own
+  assert.match(sh, /grep -q '\^PROOF_MEDIAMTX_API_PASS=' "\$SECRETS" \|\| echo "PROOF_MEDIAMTX_API_PASS=\$\(openssl rand -hex 32\)" >> "\$SECRETS"/);
+  assert.equal((sh.match(/PROOF_MEDIAMTX_API_PASS/g) ?? []).length, 3, "only the generation line (and its comment) names it");
+  // an old box's proof worker holds 1955: it is stopped before MediaMTX is recreated on that port
+  const up = sh.indexOf("dc up -d --force-recreate --no-deps mediamtx");
+  const stop = sh.lastIndexOf("dc stop proof-worker", up);
+  assert.ok(up > 0 && stop > 0 && !/\n\s*dc (up|run|start)\b/.test(sh.slice(stop, up)), "dc stop proof-worker runs right before MediaMTX is brought up");
+  assert.ok(sh.indexOf("dc up -d --build --force-recreate --no-deps proof-worker") > up, "the worker comes back after MediaMTX");
+  // no IPv4 address, no deploy: OBS and WebRTC would otherwise get an unusable address
+  const ip = sh.indexOf("IP=$(curl -4");
+  assert.ok(ip > 0 && sh.indexOf("[[ $IP =~ ^([0-9]{1,3}\\.){3}[0-9]{1,3}$ ]] || {", ip) > ip, "the detected address is checked to be IPv4");
   const box = read("deploy/indexer/compose.box.yml");
   assert.match(box, /proof-worker:\n(?:    #.*\n)*    depends_on:\n      mediamtx:/);
 });

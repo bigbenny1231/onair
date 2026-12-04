@@ -52,11 +52,6 @@ services:
   agents:
     environment:
       SCREENING_SKIP_URI_PREFIX: ${SCREENING_SKIP_URI_PREFIX:-}
-  # Creators' live video (deploy/mediamtx.yml): RTMP for OBS on the public 1955, WHIP for the phone (Caddy /whip, ICE on 8189 UDP+TCP),
-  # HLS for viewers (Caddy /hls), RTSP for the proof worker. remote-setup.sh opens the ports and announces the box's public IP.
-  mediamtx:
-    environment:
-      MTX_WEBRTCADDITIONALHOSTS: ${MEDIAMTX_PUBLIC_HOST:-127.0.0.1}
   # Devnet fee faucet for Play burners (services/indexer/src/faucet): small grants to nearly empty wallets, rate limited, devnet only.
   # Public at /faucet through Caddy. Its key (keys/faucet/faucet.json) is made on the box and topped up from the deployer by indexer-deploy.
   faucet:
