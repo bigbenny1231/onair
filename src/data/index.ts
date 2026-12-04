@@ -295,9 +295,9 @@ export function phaseClock(c: LiveCall): { endsAt: number; total: number } {
 /** Show Coin price per 1K tokens in the active mode's unit (1K tokens = the first holder level, so it's the price people actually think in). */
 export const coinPx = (sym: string, mode: Mode) => api.coins.price(sym) * 1e3 * (mode === "play" ? 100 : 1);
 /** Format a per-token SOL price as a per-1K label in the active mode. */
-export const pxPer1K = (solPerToken: number, mode: Mode) => { const v = solPerToken * 1e3 * (mode === "play" ? 100 : 1); if (!(v > 0)) return "—"; return mode === "play" ? `${smallPx(v) ?? fmt(v, v < 100 ? 1 : 0)} pts` : `${smallPx(v) ?? v.toFixed(3)} SOL`; };
+export const pxPer1K = (solPerToken: number, mode: Mode) => { const v = solPerToken * 1e3 * (mode === "play" ? 100 : 1); if (!(v > 0)) return "—"; return mode === "play" ? `${smallPx(v, 1) ?? fmt(v, v < 100 ? 1 : 0)} pts` : `${smallPx(v) ?? v.toFixed(3)} SOL`; };
 /** A fresh curve's price can sit far below the usual decimals: two significant digits rather than a rounded 0.000. */
-const smallPx = (v: number) => (v > 0 && v < 0.01 ? v.toPrecision(2) : undefined);
+const smallPx = (v: number, below = 0.01) => (v > 0 && v < below ? v.toPrecision(2) : undefined);
 export const coinPxLabel = (sym: string, mode: Mode) => (api.coins.graduated?.(sym) ? "Graduated" : pxPer1K(api.coins.price(sym), mode));
 /** A price of 0 is one not read yet (Solana mode, before the pool): "—", never a price of zero. */
 export const coinPxFmt = (mode: Mode) => (v: number) => (!(v > 0) ? "—" : smallPx(v) ?? (mode === "play" ? fmt(v, v < 100 ? 1 : 0) : v.toFixed(3)));

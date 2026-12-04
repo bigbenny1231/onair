@@ -214,7 +214,7 @@ export function CoinEntry({ sym, streamId, className }: { sym: string; streamId?
     <motion.button type="button" onClick={() => { haptic(6); open({ k: "coin", sym, streamId }); }} whileTap={{ scale: 0.985 }} transition={spring.snappy}
       className={cn("group relative block w-full overflow-hidden rounded-[20px] border text-left transition-[border-color,background] duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally", className)}
       style={{ borderColor: tint(c.hue, 22), background: `linear-gradient(100deg, ${tint(c.hue, 13)}, ${tint(c.hue, 3)} 55%, rgba(255,255,255,.015))` }}
-      aria-label={`$${sym} Show Coin: ${oneLiner(cr.name, sym)} Open to see perks and buy.`}>
+      aria-label={`$${sym} Show Coin: ${oneLiner(cr.name, sym, c.perks.length > 0)} Open to see perks and buy.`}>
       <span aria-hidden className="coin-entry-sheen pointer-events-none absolute inset-y-0 -left-1/3 w-1/3" />
       {/* phone: three tidy rows, nothing truncated that matters */}
       <div className="relative p-3.5 sm:hidden">
@@ -269,7 +269,7 @@ export function CoinPanel({ sym, streamId }: { sym: string; streamId?: string })
         <Coin sym={sym} size={44} ring />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5"><span className="num text-[16px] font-semibold">${sym}</span><span className="text-[12px] text-fg-3">Show Coin</span><ShowCoinTip align="right" /></div>
-          <p className="text-[13px] leading-snug text-fg-2">{oneLiner(cr.name, sym)}</p>
+          <p className="text-[13px] leading-snug text-fg-2">{oneLiner(cr.name, sym, c.perks.length > 0)}</p>
         </div>
       </div>
       <div className="rounded-[14px] bg-white/[.03] p-3 ring-1 ring-line-1">

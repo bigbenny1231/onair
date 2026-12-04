@@ -98,7 +98,7 @@ function Room({ s }: { s: Stream }) {
             </motion.div>
           </div>
           {call && <div data-b="lower" className="-mx-4 bg-black px-3 pb-2.5 pt-2 md:hidden"><LiveCallGraphic call={call} compactMode={false} ride={ride} /></div>}
-          <div data-b="ticker" className="-mx-4 md:mx-0 md:mt-3 md:overflow-hidden md:rounded-[12px]"><OddsTicker items={ticker} /></div>
+          {ticker.length > 0 && <div data-b="ticker" className="-mx-4 md:mx-0 md:mt-3 md:overflow-hidden md:rounded-[12px]"><OddsTicker items={ticker} /></div>}
 
           <div data-b="info" className="mt-5 flex flex-wrap items-center gap-3">
             <Link to="/live" className="press grid h-9 w-9 place-items-center rounded-full bg-white/[.05] text-fg-2 hover:text-fg-1 md:hidden" aria-label="Back to Live"><Icon name="chevronLeft" size={18} /></Link>

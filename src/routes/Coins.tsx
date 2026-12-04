@@ -128,8 +128,8 @@ function CoinView({ c }: { c: Coin }) {
       {/* 2 — what you get + how to buy */}
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
         <section className="surface rounded-[24px] p-5 md:p-6">
-          <div className="flex items-end justify-between gap-3"><div><h2 className="flex items-center gap-2 text-h3"><Icon name="gift" size={17} style={{ color: c.hue }} />Holder levels</h2><p className="mt-1 text-[13px] text-fg-3">Perks unlock automatically from what you hold. Costs use the live price.</p></div></div>
-          <div className="mt-4"><TierLadder c={c} held={held} mode={mode} /></div>
+          <div className="flex items-end justify-between gap-3"><div><h2 className="flex items-center gap-2 text-h3"><Icon name="gift" size={17} style={{ color: c.hue }} />Holder levels</h2><p className="mt-1 text-[13px] text-fg-3">{c.perks.length ? "Perks unlock automatically from what you hold. Costs use the live price." : "The creator hasn't set any holder perks yet. Holding the coin still backs them."}</p></div></div>
+          {c.perks.length > 0 && <div className="mt-4"><TierLadder c={c} held={held} mode={mode} /></div>}
         </section>
         <aside className="space-y-4 lg:sticky lg:top-[88px] lg:self-start">
           <div className="surface rounded-[24px] p-5"><CoinTrade sym={c.sym} /></div>

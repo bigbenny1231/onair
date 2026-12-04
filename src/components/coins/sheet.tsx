@@ -48,7 +48,7 @@ export function CoinBuy({ sym, focus, onBought, className }: { sym: string; focu
             <div className="num mt-1 text-[17px] font-semibold tracking-[-0.02em]">{money(t.cost, mode)}</div>
             <div className="mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-fg-3">{t.p.name}</div>
           </button>); })}
-        {!targets.length && <div className="col-span-2 rounded-[14px] bg-white/[.03] p-3 text-[13px] text-fg-2">You're at the top level. Buy more any time to back {v.cr.name}.</div>}
+        {!targets.length && <div className="col-span-2 rounded-[14px] bg-white/[.03] p-3 text-[13px] text-fg-2">{v.c.perks.length ? <>You're at the top level. Buy more any time to back {v.cr.name}.</> : <>No holder levels set yet. Buy any amount to back {v.cr.name}.</>}</div>}
       </div>
       <button type="button" onClick={() => setPick("custom")} className={cn("mt-2 flex h-11 w-full items-center gap-2 rounded-[12px] px-3 text-[13px] ring-1 transition", pick === "custom" ? "bg-white/[.06] ring-white/20" : "bg-white/[.02] text-fg-3 ring-line-1")}>
         <span className="font-semibold">Custom</span>
@@ -158,7 +158,7 @@ function CoinSheetBody({ sym, streamId, focus }: { sym: string; streamId?: strin
       </div>
     </div>
   );
-  const lead = <p className="mt-4 text-[19px] font-semibold leading-snug tracking-[-0.02em] md:text-[21px]">Back {cr.name}. <span className="text-fg-2">Hold ${sym} to unlock perks in their streams.</span></p>;
+  const lead = <p className="mt-4 text-[19px] font-semibold leading-snug tracking-[-0.02em] md:text-[21px]">Back {cr.name}. <span className="text-fg-2">{c.perks.length ? <>Hold ${sym} to unlock perks in their streams.</> : <>Hold ${sym} to back their show.</>}</span></p>;
   const status = (
     <div className="rounded-[16px] p-3.5 ring-1" style={{ background: tint(c.hue, 7), ["--tw-ring-color" as string]: tint(c.hue, 22) }}>
       <div className="flex items-center justify-between gap-2"><span className="text-[12.5px] text-fg-3">You hold <b className="num font-semibold text-fg-1">{fmt(held)}</b> ${sym}</span>{c.perks.length > 0 && <LevelPill c={c} idx={lvl.idx} size="sm" />}</div>

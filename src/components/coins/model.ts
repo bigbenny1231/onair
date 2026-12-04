@@ -5,7 +5,7 @@ import type { Coin, Mode, PerkTier, Position } from "@/data/types";
 import { useUI } from "@/state/ui";
 
 export const TERM = "Show Coin";
-export const oneLiner = (creator: string, sym: string) => `Back ${creator}. Hold $${sym} to unlock perks in their streams.`;
+export const oneLiner = (creator: string, sym: string, hasPerks = true) => (hasPerks ? `Back ${creator}. Hold $${sym} to unlock perks in their streams.` : `Back ${creator}. Hold $${sym} to back their show.`);
 
 export const heldOf = (positions: Position[], sym: string, mode: Mode) =>
   positions.filter((p) => p.kind === "coin" && p.sym === sym && p.mode === mode && p.status !== "closed").reduce((a, p) => a + p.size, 0);
