@@ -45,3 +45,16 @@ describe("RPC transport retries", () => {
     expect(s.calls()).toBe(1);
   });
 });
+
+describe("OnairClient.now()", () => {
+  it("spaces its three clock reads (300 ms, then 600 ms) and falls back to the local clock", async () => {
+    const client = new OnairClient({ rpcUrl: "http://127.0.0.1:1" });
+    const at: number[] = [];
+    (client as unknown as { rpc: unknown }).rpc = { getSlot: () => ({ send: async () => { at.push(Date.now()); throw new Error("429"); } }), getBlockTime: () => ({ send: async () => 1 }) };
+    const t = await client.now();
+    expect(Math.abs(t - Date.now() / 1000)).toBeLessThan(2);
+    expect(at).toHaveLength(3);
+    expect(at[1]! - at[0]!).toBeGreaterThanOrEqual(290);
+    expect(at[2]! - at[1]!).toBeGreaterThanOrEqual(590);
+  });
+});
