@@ -107,7 +107,8 @@ export function mergeIndexed(into: Fixtures, catalog: DynCatalog, rows: DynStrea
     }
     const next: Coin = {
       sym: e.sym, name: clip(row?.name, 60) || e.sym, creatorId, hue: hueColor(row?.hue, e.sym), pitch: clip(row?.pitch, 140),
-      supply: Number(row?.supply) || 0, maxSupply: Number(row?.maxSupply) || 800, holders: Number(row?.holders) || 0, change24h: Number(row?.change24h) || 0,
+      // supply and maxSupply are read off the coin's DBC pool by the data layer (the indexer serves a meta default, 800, when unset)
+      supply: 0, maxSupply: 0, holders: Number(row?.holders) || 0, change24h: Number(row?.change24h) || 0, known: { supply: false, holders: Number(row?.holders) > 0, change24h: Number(row?.change24h) !== 0 },
       // The same holder levels Studio gives a creator's own coin (the levels are app-side; nothing on chain names them).
       perks: tiers(e.sym, `Vote on what ${clip(row?.name, 60) || e.sym} does next`).slice(0, 3).map((t, i) => ({ ...t, hold: HOLD_LEVELS[i]! })), votes: [], topHolders: [],
     };
@@ -141,4 +142,15 @@ export function applyGates(streams: Stream[], catalog: DynCatalog, rows: DynStre
     if (s.voidGateUntil !== gate) { s.voidGateUntil = gate; changed = true; }
   }
   return changed;
+}
+
+/**
+ * Solana mode: take the sample Show Coins (the static fixtures' demo coins) out of the coin list, so every coin anything lists, searches or
+ * opens is one the chain has. A coin the catalog does name under a sample's symbol comes back through mergeIndexed with the indexer's own
+ * meta and figures, never the sample's holders, votes or supply. Returns true when anything was removed.
+ */
+export function dropSampleCoins(into: Pick<Fixtures, "coins">): boolean {
+  const before = into.coins.length;
+  for (let i = into.coins.length - 1; i >= 0; i--) { const c = into.coins[i]!; if (SAMPLE_SYMS.has(c.sym) && !dynamicSyms.has(c.sym)) into.coins.splice(i, 1); }
+  return into.coins.length !== before;
 }

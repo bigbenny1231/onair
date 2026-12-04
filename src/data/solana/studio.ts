@@ -17,7 +17,7 @@ import type { Coin, CreatorKind, CreatorProfile, Mode, OwnCreator, ProfileInput,
 import { coins, creators, streams, tiers } from "../fixtures";
 import { forgetDynamic } from "../dynamic";
 import { HANDLE_RE, hueFor, profileToCreator, profileToStream, streamCategory, streamIdFor, validateProfile } from "../creatorProfile";
-import { fnv, GRADUATION_M, MIN_BOND_PLAY_PTS } from "../math";
+import { fnv, MIN_BOND_PLAY_PTS } from "../math";
 import { deriveSalt, fromBase64, isSealedV3, legacyPackKeyMessage, masterKey, PACK_APP_ID, PACK_BACKUP_DOMAIN, packKeyMessage, packKeyMessageV3, seal, sha256Hex, unseal } from "./packVault";
 import { claimHandle, handleHolder, loadOwnCoin, loadProfile, storeOwnCoin, storeProfile, type ProfileStorage } from "./profileStore";
 import type { StudioPort } from "./studioPort";
@@ -168,7 +168,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   const storage = d.storage === undefined ? (typeof localStorage !== "undefined" ? localStorage : null) : d.storage;
 
   let st: StudioState = {
-    live: false, ingestUrl: "", bond: 0, exposure: 0, exposureCap: 0, fees30d: { calls: 0, markets: 0, coin: 0 },
+    live: false, ingestUrl: "", bond: 0, exposure: 0, exposureCap: 0, fees30d: { calls: 0, markets: 0, coin: 0 }, fees30dKnown: { calls: false, markets: false, coin: false },
     source: "chain", registered: false, bridgeStatus: { state: "no-key", via: "chain" },
   };
   const subs = new Set<() => void>();
@@ -293,13 +293,14 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   }
 
   /** Puts the connected creator's own Show Coin into the catalog at once (the way the sample build does), so the Studio shows it without waiting for the indexer. */
-  function ensureOwnCoin(owner: string, c: { sym: string; name: string; pitch: string }) {
+  function ensureOwnCoin(_owner: string, c: { sym: string; name: string; pitch: string }) {
     if (coins.some((x) => x.sym === c.sym)) return;
     const creatorId = ownHandle ? streamIdFor(ownHandle) : "";
     const coin: Coin = {
-      sym: c.sym, name: c.name, creatorId, pitch: c.pitch, hue: st.profile?.hue ?? "#888888", supply: 1, maxSupply: GRADUATION_M, holders: 1, change24h: 0,
+      // No placeholder figures: supply and the graduation point come from the pool once the data layer reads it, holders from the indexer.
+      sym: c.sym, name: c.name, creatorId, pitch: c.pitch, hue: st.profile?.hue ?? "#888888", supply: 0, maxSupply: 0, holders: 0, change24h: 0, known: { supply: false, holders: false, change24h: false },
       perks: tiers(c.sym, `Vote on what ${c.name} does next`).slice(0, 3).map((t, i) => ({ ...t, hold: HOLD_LEVELS[i]! })),
-      votes: [], topHolders: [{ name: st.profile?.handle ?? short(owner), amount: 1 }],
+      votes: [], topHolders: [],
     };
     coins.push(coin);
     forgetDynamic(undefined, c.sym);
@@ -482,7 +483,39 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       ingest: st.ingest ? { ...st.ingest, frameRoots: (workerKeysByOwner.get(owner) ?? []).includes(c.feedKey) } : st.ingest,
     });
   }
-  const quietRefresh = () => { void refresh().catch(() => undefined); };
+  const quietRefresh = () => { void refresh().catch(() => undefined); void refreshFees().catch(() => undefined); };
+
+  /**
+   * The creator's call fees over 30 days, from the indexer: its CallSettled events (creator_fee, in the mode's base units) for the calls of
+   * this creator's stream. Markets and coin fees have no indexed per-creator source, so they stay unknown (the Earnings page leaves them out).
+   * Read at most once a minute per stream and mode.
+   */
+  let feesRead = { key: "", at: 0 };
+  async function refreshFees() {
+    const owner = port.owner(); if (!owner || !d.indexerUrl) return;
+    const md = mode.get();
+    const stream = st.streamAddress; if (!stream) return;
+    const key = `${stream}:${md}`;
+    if (feesRead.key === key && now() - feesRead.at < 60_000) return;
+    feesRead = { key, at: now() };
+    const base = d.indexerUrl.replace(/\/+$/, "");
+    const get = async <T,>(path: string): Promise<T | undefined> => { try { const r = await http(`${base}${path}`); return r.ok ? ((await r.json()) as T) : undefined; } catch { return undefined; } };
+    const [calls, settled] = await Promise.all([
+      get<{ id?: string }[]>(`/v1/streams/${stream}/calls?limit=500`),
+      get<{ block_time?: number | null; data?: { call?: string; creator_fee?: string | number; settled_at?: string | number } }[]>("/v1/events?name=CallSettled&limit=5000"),
+    ]);
+    if (!Array.isArray(calls) || !Array.isArray(settled)) return;
+    const mine = new Set(calls.map((c) => c.id).filter((x): x is string => typeof x === "string"));
+    const since = now() / 1000 - 30 * 86_400;
+    let fee = 0n;
+    for (const e of settled) {
+      const call = e.data?.call; if (!call || !mine.has(call)) continue;
+      const at = Number(e.data?.settled_at ?? e.block_time ?? 0); if (!(at >= since)) continue;
+      try { fee += BigInt(String(e.data?.creator_fee ?? 0).split(".")[0]!); } catch { /* not a number: skipped */ }
+    }
+    if (mode.get() !== md || st.streamAddress !== stream) return;
+    set({ fees30d: { calls: toSolEq(md, fee), markets: 0, coin: 0 }, fees30dKnown: { calls: true, markets: false, coin: false } });
+  }
 
   // Poll while someone watches: Bridge status, encoder frames, bond cooldown.
   let timer: ReturnType<typeof setInterval> | undefined;

@@ -11,10 +11,11 @@
  */
 import { CALL_PHASE, DISPUTE_STATUS, FUND_STATUS, fromBase, GRADE_LETTER, MARKET_STATUS, math, dbcMath, OUTCOME, RESOLVER_EXIT_DELAY_SECS, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS, VOID_REFUND_SECS, VOTE_ACTION, VOTE_STATUS } from "@onair/sdk";
 import { pmAmmPricePpm } from "./pmamm";
-import { bumpCatalog } from "../dynamic";
-import { coins as fxCoins, perps as fxPerps, questions as fxQuestions, segmentMarkets as fxMarkets, streams as fxStreams, vaults as fxVaults } from "../fixtures";
+import { curveFigures, estimateView, type CoinCurveFigures } from "./coinCurve";
+import { bumpCatalog, HOLD_LEVELS, hueColor } from "../dynamic";
+import { coins as fxCoins, perps as fxPerps, questions as fxQuestions, segmentMarkets as fxMarkets, streams as fxStreams, tiers } from "../fixtures";
 import { browserStorage, savePerkEdit, withSavedPerks } from "./profileStore";
-import { curvePrice, disputeBond, fromUnit, payoutMultiplier, perpPnl, perpQuote, toUnit, winPayout } from "../math";
+import { disputeBond, fromUnit, payoutMultiplier, perpPnl, perpQuote, toUnit, winPayout } from "../math";
 import { LOCK_MS } from "../timing";
 import type { ChatMsg, Services, StudioState, Unsub, WalletState } from "../services/contracts";
 import type { CallStatus, ChainFundState, Coin, Dispute, LiveCall, Mode, Perp, Position, Proof, ProofStep, Resolver, Ride, SegmentMarket, Side, Vault, VaultLogEntry, Vote } from "../types";
@@ -118,9 +119,16 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const stream = streamOf(sid, m);
       return stream ? { stream, house: !!sid && sid in CHANNEL_OF } : null; // no pinned stream for it: nothing to hang the entry on
     };
+    // A market or perp hangs on the stream the indexer names for it (the pin then checks the account really points there); an entry the
+    // indexer does not describe falls back to the app's own list of which stream carries it.
+    const [ixMarkets, ixPerps] = await Promise.all([indexer.markets().catch(() => undefined), indexer.perps().catch(() => undefined)]);
+    const onStreamAddr = (addr: string | undefined, m: Mode): Opts | null => {
+      const e = addr ? streams.find((s) => s[m] === addr) : undefined;
+      return e ? { stream: addr!, house: e.id in CHANNEL_OF } : null;
+    };
     const [markets, perps, coins] = await Promise.all([
-      keep(c.markets, "market", (x, m) => onStream(fxMarkets.find((f) => f.id === x.id)?.streamId)(x, m)),
-      keep(c.perps, "perp", (x, m) => onStream(fxPerps.find((f) => f.sym === x.sym)?.streamId)(x, m)),
+      keep(c.markets, "market", (x, m) => { const r = ixMarkets?.find((y) => y.id === x[m]); return r?.streamId ? onStreamAddr(r.streamId, m) : onStream(fxMarkets.find((f) => f.id === x.id)?.streamId)(x, m); }),
+      keep(c.perps, "perp", (x, m) => { const r = ixPerps?.find((y) => y.id === x[m]); return r?.streamId ? onStreamAddr(r.streamId, m) : onStream(fxPerps.find((f) => f.sym === x.sym)?.streamId)(x, m); }),
       keep(c.coins, "coin", (x, m) => ({ sym: x.sym, streams: fxStreams.filter((s) => s.coin === x.sym).map((s) => streamOf(s.id, m)).filter((a): a is string => !!a) })),
     ]);
     return { ...c, streams, markets, perps, coins };
@@ -431,21 +439,42 @@ export function createSolanaServices(d: SolanaDeps): Services {
   // ---------------------------------------------------------------- markets (pm-AMM)
   const marketState = new Map<string, { link: string; mode: Mode; yesR: number; noR: number; yes: number; l0?: number; secsLeft: number }>();
   /** Reserves and L0 are raw I80F48 bit patterns on chain: the value is bits / 2^48 base units. */
+  /** Time left to a market's end (the chain's end_ts), as the indexer words it. */
+  const closesInLabel = (msLeft: number) => {
+    const sec = Math.max(0, Math.round(msLeft / 1000));
+    return sec === 0 ? "closed" : sec < 3600 ? `${Math.ceil(sec / 60)}m` : sec < 86400 ? `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m` : `${Math.floor(sec / 86400)}d`;
+  };
+  const marketRows = async (sid: string | undefined) => {
+    await ready; const md = mode.get();
+    const rows = await Promise.all(catalog.markets.filter((e) => e[md]).map((e) => marketRow(e.id, md)));
+    return rows.filter((m): m is SegmentMarket => !!m && (!sid || m.streamId === sid));
+  };
   const fixedToSol = (md: Mode, bits: bigint) => Number(bits) / 2 ** 48 / (md === "play" ? 1e8 : 1e9);
-  async function marketRow(m: SegmentMarket, md: Mode): Promise<SegmentMarket | undefined> {
-    const link = addrOf(catalog.markets, "id", m.id, md);
+  /** What a listed market says (question, stream), for position labels. */
+  const marketInfo = new Map<string, { question: string; streamId: string }>();
+  async function marketRow(id: string, md: Mode): Promise<SegmentMarket | undefined> {
+    const link = addrOf(catalog.markets, "id", id, md);
     if (!link) return undefined;
     const ix = (await indexer.markets())?.find((x) => x.id === link);
     const mv = await port.market(link);
+    if (!mv && !ix) return undefined;
+    // The stream it was pinned to (the indexer's, checked on chain at pin time), else the app's own list of where it runs.
+    const streamId = (ix?.streamId ? streamIdOf(ix.streamId) : undefined) ?? fxMarkets.find((f) => f.id === id)?.streamId;
+    if (!streamId) return undefined;
+    // The chain holds no question text for a market: the indexer serves what the operator published for it.
+    const question = (ix?.question ?? "").trim() || "Untitled market";
+    const closesIn = mv?.endTs ? closesInLabel(mv.endTs * 1000 - now()) : ix?.closesIn ?? "—";
+    marketInfo.set(id, { question, streamId });
+    const m: SegmentMarket = { id, streamId, question, yes: 50, volume: 0, closesIn, kind: ix?.kind ?? "Segment" };
     const yesR = mv ? fixedToSol(md, mv.reserveYes) : 1, noR = mv ? fixedToSol(md, mv.reserveNo) : 1;
     // Settled: the outcome. Open: the pm-AMM price Phi((y - x) / (L0 sqrt(T - t))) that the program and the perps use, not the raw reserve ratio.
     // Wave 1g: a voided market (MarketLink VOID, or COLLECTED after a void) refunds each share at 0.5.
     const voided = !!mv && (mv.status === MARKET_VOID || (mv.status === MARKET_COLLECTED && mv.outcome === OUTCOME.VOID));
     const secsLeft = mv ? mv.endTs - port.nowSecs() : 0;
     const ppm = mv?.lZero ? pmAmmPricePpm(mv.reserveYes, mv.reserveNo, mv.lZero, secsLeft) : undefined;
-    const yes = voided ? 50 : mv?.resolved ? (mv.outcome === OUTCOME.YES ? 100 : 0) : ppm !== undefined ? ppm / 10_000 : (noR / (yesR + noR)) * 100;
+    const yes = voided ? 50 : mv?.resolved ? (mv.outcome === OUTCOME.YES ? 100 : 0) : ppm !== undefined ? ppm / 10_000 : mv ? (noR / (yesR + noR)) * 100 : (ix!.yes <= 1 ? ix!.yes * 100 : ix!.yes); // no account read: the indexer's price
     marketState.set(m.id, { link, mode: md, yesR, noR, yes, l0: mv?.lZero ? fixedToSol(md, mv.lZero) : undefined, secsLeft });
-    return { ...m, yes: Math.round(yes), volume: ix ? ix.volume : 0, closesIn: ix?.closesIn ?? m.closesIn, ...(voided ? { voided: true, refundEndsAt: (Math.max(mv!.endTs, mv!.voidAt) + VOID_REFUND_SECS) * 1000 } : {}) };
+    return { ...m, yes: Math.round(yes), volume: ix ? ix.volume : 0, ...(voided ? { voided: true, refundEndsAt: (Math.max(mv!.endTs, mv!.voidAt) + VOID_REFUND_SECS) * 1000 } : {}) };
   }
 
   // ---------------------------------------------------------------- perps
@@ -460,8 +489,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
     clearTimeout(quoteTimers.get(k));
     quoteTimers.set(k, setTimeout(() => { quoteTimers.delete(k); void quiet(port.quoteRef!(i)); }, 700));
   }
-  const fxPerp = (sym: string) => fxPerps.find((p) => p.sym === sym)!;
+  /** Read off each PerpMarket: the hourly borrow rate and whether it is a moment market (gain capped at 2x). */
   const borrow = new Map<string, number>();
+  const momentPerp = new Map<string, boolean>();
+  const perpTerms = (sym: string) => ({ moment: momentPerp.get(sym) ?? false, borrowPerHour: borrow.get(sym) ?? 0 });
   async function readMark(sym: string) {
     await ready;
     const a = perpAddr(sym, mode.get());
@@ -469,7 +500,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const pv = await port.perp(a);
     if (!pv) return marks.get(sym);
     const v = Number(pv.lastMark) / 10_000;
-    marks.set(sym, v); borrow.set(sym, pv.borrowBpsHour / 10_000);
+    marks.set(sym, v); borrow.set(sym, pv.borrowBpsHour / 10_000); if (pv.moment !== undefined) momentPerp.set(sym, pv.moment);
     markHub.get(sym)?.emit({ time: Math.floor(now() / 1000), value: +v.toFixed(2) });
     return v;
   }
@@ -489,13 +520,23 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const [i, f = ""] = Math.max(0, x).toFixed(dec).split(".");
     return BigInt(i! + f.padEnd(dec, "0").slice(0, dec));
   };
-  /** Inverse of the curve's area: SOL raised = 1e-2 x s^2.6 / 2.6 (s in millions, onair_math curve.rs). */
-  const supplyAtRaise = (raisedSol: number) => Math.pow(Math.max(0, raisedSol) * 2.6 * 100, 1 / 2.6);
+  /** The pool's own curve read off its config (price, supply sold, graduation point), whatever its fee mode; and a swap view for estimates when no exact one. */
+  const curves = new Map<string, CoinCurveFigures>();
+  const estViews = new Map<string, import("@onair/sdk").dbcMath.DbcView>();
   async function refreshSupply(sym: string, md: Mode) {
     const mint = coinMint(sym, md); if (!mint) return;
     const pool = await port.coinPool(mint);
-    if (pool) supply.set(sym, supplyAtRaise(Number(pool.quoteReserve) / QUOTE_PER_SOL[md]));
+    const fig = pool?.curve ? curveFigures(pool.curve, QUOTE_PER_SOL[md]) : undefined;
+    if (fig) { supply.set(sym, fig.soldM); curves.set(sym, fig); } else { supply.delete(sym); curves.delete(sym); }
+    const est = pool?.curve ? estimateView(pool.curve) : undefined;
+    if (est) estViews.set(sym, est); else estViews.delete(sym);
     if (pool?.dbc) dbcViews.set(sym, pool.dbc); else dbcViews.delete(sym);
+    // Every view of the coin (lists, stream rooms, Studio) reads the shared catalog entry: put the pool's figures there.
+    const entry = fxCoins.find((c) => c.sym === sym);
+    if (entry && fig) {
+      const sold = +fig.soldM.toFixed(4), max = +fig.maxM.toFixed(4);
+      if (entry.supply !== sold || entry.maxSupply !== max || entry.known?.supply !== true) { entry.supply = sold; entry.maxSupply = max; entry.known = { ...entry.known, supply: true }; bumpCatalog(); }
+    }
   }
   /**
    * A coin page or coin bar opened before the coin list read the pool (a link straight to a coin, a stream room): read it now, at most
@@ -518,6 +559,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
     return n;
   }
 
+  /** The holder levels a coin gets when nothing saved others (the same app-side levels Studio and dynamic.ts give a creator's coin). */
+  const defaultPerks = (sym: string, name: string) => tiers(sym, "Vote on what " + name + " does next").slice(0, 3).map((t, i) => ({ ...t, hold: HOLD_LEVELS[i]! }));
   // ---- holder votes and creator funds (P6-02 / P6-03): read from onair_coins, text from the question stores
   const texts = new Map<string, string>();
   async function textOf(hash: string): Promise<string | undefined> {
@@ -765,43 +808,39 @@ export function createSolanaServices(d: SolanaDeps): Services {
     open();
     return () => { stopped = true; followSessionListeners.delete(onSession); if (timer) clearTimeout(timer); ws?.close(); };
   }
-  const costBetween = (s0: number, s1: number) => 0.01 * (Math.pow(s1, 2.6) - Math.pow(s0, 2.6)) / 2.6; // SOL, s in millions
-  const tokensForCost = (s0: number, sol: number) => Math.pow(Math.pow(s0, 2.6) + (sol * 2.6) / 0.01, 1 / 2.6) - s0; // millions
+  /**
+   * Quotes run the DBC swap math on the pool's own curve. `exact` only with the exact view (the flat base fee, still on its curve); with a fee
+   * schedule the same math runs on the base fee as an estimate. No pool read yet: no number rather than a sample.
+   */
   function coinQuote(sym: string, solIn: number): { tokens: number; avg: number; impact: number; after: number; exact?: boolean } {
-    const v = dbcViews.get(sym);
+    const exact = dbcViews.get(sym);
+    const v = exact ?? estViews.get(sym);
     const mdq = mode.get();
+    const s0 = supply.get(sym);
+    if (s0 === undefined && !exact) ensureSupply(sym);
     if (v && solIn > 0) {
       const r = dbcMath.dbcBuy(v, baseUnits(solIn, QUOTE_PER_SOL[mdq]));
       if (r) {
         const tokens = Number(r.out) / 10 ** COIN_DECIMALS;
         const p0 = Number(v.sqrtPrice) ** 2; const p1 = Number(r.sqrtAfter) ** 2;
-        return { tokens, avg: tokens ? solIn / tokens : 0, impact: p0 ? (p1 / p0 - 1) * 100 : 0, after: (supply.get(sym) ?? 0) + tokens / 1e6, exact: true };
+        return { tokens, avg: tokens ? solIn / tokens : 0, impact: p0 ? (p1 / p0 - 1) * 100 : 0, after: (s0 ?? 0) + tokens / 1e6, ...(exact ? { exact: true } : {}) };
       }
     }
-    const s0 = supply.get(sym);
-    if (s0 === undefined) { ensureSupply(sym); return { tokens: 0, avg: 0, impact: 0, after: 0 }; } // pool not read yet: no number rather than a sample
-    const fee = 0.99; // estimate only: the pool's own fee applies once its config is read
-    const dS = tokensForCost(s0, solIn * fee);
-    const tokens = dS * 1e6;
-    const p0 = curvePrice(s0), p1 = curvePrice(s0 + dS);
-    return { tokens, avg: tokens ? solIn / tokens : p0, impact: p0 ? (p1 / p0 - 1) * 100 : 0, after: s0 + dS };
+    return { tokens: 0, avg: 0, impact: 0, after: s0 ?? 0 };
   }
   function coinSellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number; exact?: boolean } {
-    const v = dbcViews.get(sym);
+    const exact = dbcViews.get(sym);
+    const v = exact ?? estViews.get(sym);
+    const s0 = supply.get(sym);
     if (v && tokens > 0) {
       const r = dbcMath.dbcSell(v, baseUnits(tokens, 10 ** COIN_DECIMALS));
       if (r) {
         const sol = Number(r.out) / QUOTE_PER_SOL[mode.get()];
         const p0 = Number(v.sqrtPrice) ** 2; const p1 = Number(r.sqrtAfter) ** 2;
-        return { sol, avg: tokens ? sol / tokens : 0, impact: p0 ? (1 - p1 / p0) * 100 : 0, after: Math.max(0, (supply.get(sym) ?? 0) - tokens / 1e6), exact: true };
+        return { sol, avg: tokens ? sol / tokens : 0, impact: p0 ? (1 - p1 / p0) * 100 : 0, after: Math.max(0, (s0 ?? 0) - tokens / 1e6), ...(exact ? { exact: true } : {}) };
       }
     }
-    const s0 = supply.get(sym);
-    if (s0 === undefined) return { sol: 0, avg: 0, impact: 0, after: 0 };
-    const dS = Math.min(s0, tokens / 1e6);
-    const solOut = costBetween(s0 - dS, s0) * 0.99;
-    const p0 = curvePrice(s0), p1 = curvePrice(s0 - dS);
-    return { sol: solOut, avg: tokens ? solOut / tokens : p0, impact: p0 ? (1 - p1 / p0) * 100 : 0, after: s0 - dS };
+    return { sol: 0, avg: 0, impact: 0, after: s0 ?? 0 };
   }
 
   async function feedKeyOf(streamAddr: string) { const st = await port.stream(streamAddr); return st ? port.feedKey(st.creator).catch(() => undefined) : undefined; }
@@ -811,6 +850,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
   const vlogHub = new Hub<VaultLogEntry>();
   /** vault account address → app vault id (sentinel, oracle, ...) */
   const vaultIds = new Map<string, string>();
+  /** app vault id → the name the indexer gives it (position labels) */
+  const vaultNames = new Map<string, string>();
   async function pollVaultLog() {
     if (!vaultIds.size) {
       await ready;
@@ -871,7 +912,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       refreshCatalog,
       get: base.streams.get,
       creator: base.streams.creator,
-      segmentMarkets: async (sid) => { await ready; const md = mode.get(); return (await Promise.all(fxMarkets.filter((m) => !sid || m.streamId === sid).map((m) => marketRow(m, md)))).filter((m): m is SegmentMarket => !!m); },
+      segmentMarkets: (sid) => marketRows(sid),
       subscribeCall,
       async follow(sid) { await followMsg("follow", sid); },
       async unfollow(sid) { await followMsg("unfollow", sid); },
@@ -952,7 +993,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
     },
 
     markets: {
-      list: async (sid) => { await ready; const md = mode.get(); return (await Promise.all(fxMarkets.filter((m) => !sid || m.streamId === sid).map((m) => marketRow(m, md)))).filter((m): m is SegmentMarket => !!m); },
+      list: (sid) => marketRows(sid),
       quote({ id, side, amount }) {
         // An estimate on the last read reserves (complete-set mint + swap on x*y = k), priced after the fill with the same
         // pm-AMM formula the program uses; the program's own curve sets the real fill and the receipt shows the real shares.
@@ -976,8 +1017,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
         await ensureOwner();
         const tx = await port.marketBuy({ link, side, amount: toBase(md, amount), mode: md });
         const shares = sol(md, tx.shares);
-        const label = fxMarkets.find((m) => m.id === id)?.question ?? id;
-        const position: Position = { id: `${link}:${side}`, kind: "market", label, side, size: amount, entry: shares ? (fromUnit(amount, md) / shares) * 100 : 0, shares, marketId: id, streamId: fxMarkets.find((m) => m.id === id)?.streamId, status: "open", mode: md, at: now(), tx: tx.signature };
+        const label = marketInfo.get(id)?.question ?? id;
+        const position: Position = { id: `${link}:${side}`, kind: "market", label, side, size: amount, entry: shares ? (fromUnit(amount, md) / shares) * 100 : 0, shares, marketId: id, streamId: marketInfo.get(id)?.streamId, status: "open", mode: md, at: now(), tx: tx.signature };
         const prev = positionById(position.id);
         addPosition(prev && prev.status === "open" ? { ...position, size: prev.size + amount, shares: (prev.shares ?? 0) + shares } : position);
         afterTx();
@@ -1010,16 +1051,26 @@ export function createSolanaServices(d: SolanaDeps): Services {
       async list() {
         await ready; const md = mode.get();
         const ix = await indexer.perps();
-        const rows = await Promise.all(fxPerps.filter((p) => perpAddr(p.sym, md)).map(async (p): Promise<Perp> => {
-          const a = perpAddr(p.sym, md)!; const row = ix?.find((x) => x.id === a);
-          const mark = (await readMark(p.sym)) ?? p.mark;
+        // Every perp the (pinned) catalog names: mark, borrow rate and kind from the PerpMarket account, title, stream, open interest and the
+        // mark history from the indexer. A perp neither answers for is left out.
+        const rows = await Promise.all(catalog.perps.filter((e) => e[md]).map(async (e): Promise<Perp | undefined> => {
+          const a = e[md]!; const row = ix?.find((x) => x.id === a);
+          const mark = (await readMark(e.sym)) ?? row?.mark;
+          if (mark === undefined) return undefined;
+          const streamId = (row?.streamId ? streamIdOf(row.streamId) : undefined) ?? fxPerps.find((f) => f.sym === e.sym)?.streamId;
+          if (!streamId) return undefined;
           const series = row?.series.length ? row.series : [{ time: Math.floor(now() / 1000), value: mark }];
           // Wave 1h: the indexer serves the open interest cap and room in SOL-equivalent units; Play shows points.
           const u = (x: number) => (md === "play" ? x * 100 : x);
           const cap = row?.room ? { oiCap: u(row.oiCap ?? 0), room: { long: u(row.room.long), short: u(row.room.short) } } : {};
-          return { ...p, mark, change24h: row ? +(row.change24h * 100).toFixed(1) : 0, oi: row ? row.oi : 0, borrowPerHour: borrow.get(p.sym) ?? p.borrowPerHour, series, ...cap };
+          if (!momentPerp.has(e.sym) && row) momentPerp.set(e.sym, row.moment);
+          if (!borrow.has(e.sym) && row) borrow.set(e.sym, row.borrowPerHour);
+          return {
+            sym: e.sym, title: (row?.title ?? "").trim() || e.sym, streamId, mark, change24h: row ? +(row.change24h * 100).toFixed(1) : 0, oi: row ? row.oi : 0,
+            ...perpTerms(e.sym), series, ...cap,
+          };
         }));
-        return rows;
+        return rows.filter((p): p is Perp => !!p);
       },
       mark: markOf,
       subscribeMark(sym, cb) {
@@ -1030,14 +1081,14 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const poll = setInterval(() => void quiet(readMark(sym)), pollMs);
         return () => { off(); sub?.(); clearInterval(poll); };
       },
-      quote: ({ sym, side, collateral, lev }) => { const md = mode.get(); const a = perpAddr(sym, md); if (a) noteQuote({ kind: "perpOpen", perp: a, mode: md }); const p = fxPerp(sym); return perpQuote({ yesMark: markOf(sym), side, collateral, lev, moment: p.moment, borrowPerHour: borrow.get(sym) ?? p.borrowPerHour }); },
+      quote: ({ sym, side, collateral, lev }) => { const md = mode.get(); const a = perpAddr(sym, md); if (a) noteQuote({ kind: "perpOpen", perp: a, mode: md }); return perpQuote({ yesMark: markOf(sym), side, collateral, lev, ...perpTerms(sym) }); },
       async open({ sym, side, collateral, lev, mode: md }) {
         await ready;
         const a = perpAddr(sym, md);
         if (!a) throw new Error("This perp is not on chain in this mode");
         await ensureOwner();
-        const p = fxPerp(sym); const entry = (await readMark(sym)) ?? markOf(sym);
-        const q = perpQuote({ yesMark: entry, side, collateral, lev, moment: p.moment, borrowPerHour: borrow.get(sym) ?? p.borrowPerHour });
+        const entry = (await readMark(sym)) ?? markOf(sym);
+        const q = perpQuote({ yesMark: entry, side, collateral, lev, ...perpTerms(sym) });
         const tx = await port.perpOpen({ perp: a, side, collateral: toBase(md, collateral), leverage: q.lev, mode: md });
         const pv = await port.perpPosition(tx.position);
         const position: Position = {
@@ -1047,7 +1098,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         addPosition(position); afterTx();
         return receipt(tx, position);
       },
-      pnl(pos, mark) { if (pos.status === "open" && positionById(pos.id)) noteQuote({ kind: "perpClose", position: pos.id, mode: pos.mode }); const p = fxPerp(pos.sym!); return perpPnl({ side: pos.side as "LONG" | "SHORT", entryYes: pos.entry, markYes: mark ?? markOf(pos.sym!), collateral: pos.size, lev: pos.lev ?? 1, moment: p.moment }); },
+      pnl(pos, mark) { if (pos.status === "open" && positionById(pos.id)) noteQuote({ kind: "perpClose", position: pos.id, mode: pos.mode }); return perpPnl({ side: pos.side as "LONG" | "SHORT", entryYes: pos.entry, markYes: mark ?? markOf(pos.sym!), collateral: pos.size, lev: pos.lev ?? 1, moment: perpTerms(pos.sym!).moment }); },
       async close(id) {
         const pos = positionById(id);
         if (!pos) throw new Error("No such position");
@@ -1063,19 +1114,32 @@ export function createSolanaServices(d: SolanaDeps): Services {
       async list() {
         await ready; const md = mode.get();
         const ix = await indexer.coins();
-        return fxCoins.filter((c) => coinMint(c.sym, md)).map((c): Coin => {
-          const row = ix?.find((x) => x.mint === coinMint(c.sym, md));
-          // Supply, holders and top holders live in the DBC pool, which the indexer does not follow: it serves
-          // them only where meta was published; otherwise the coin shows no holder numbers rather than samples.
-          if (row?.supply) supply.set(c.sym, row.supply);
-          void quiet(refreshHeld(c.sym, md)); void quiet(refreshSupply(c.sym, md));
+        // Every coin the (pinned) catalog names: the app's entry for its name, creator, hue, pitch and perk levels when it has one (the indexer's
+        // meta, merged in dynamic.ts), else the catalog's own meta. Every figure is read here: none is taken from the entry.
+        return catalog.coins.filter((e) => e[md]).map((e): Coin => {
+          const mint = e[md]!;
+          const c = fxCoins.find((x) => x.sym === e.sym);
+          const row = ix?.find((x) => x.mint === mint);
+          // Supply sold and the graduation point come from the DBC pool's own curve (refreshSupply); the indexer serves holders, the 24h change
+          // and top holders only where someone published them, so a coin without them shows "—" rather than a sample or a zero.
+          void quiet(refreshHeld(e.sym, md)); void quiet(refreshSupply(e.sym, md));
           // Votes and the fund come from onair_coins, never from the sample fixtures (nothing sample on chain)
-          void quiet(refreshGov(c.sym, md));
-          const gov = govOf(c.sym, md);
+          void quiet(refreshGov(e.sym, md));
+          const gov = govOf(e.sym, md);
           const live = gov?.funds.find((f) => f.chain?.status === "raising" || f.chain?.status === "funded") ?? gov?.funds[0];
-          const { fund: _fund, ...rest } = c;
-          // Perk levels the creator saved in this browser replace the sample ones (metadata only: nothing on chain).
-          return withSavedPerks({ ...rest, votes: gov?.votes ?? [], ...(live ? { fund: live } : {}), supply: supply.get(c.sym) ?? 0, holders: row?.holders ?? 0, change24h: row?.change24h ?? 0, topHolders: row?.topHolders?.length ? row.topHolders : [] }, browserStorage());
+          const name = c?.name || row?.name || e.meta?.name || e.sym;
+          const holders = Number(row?.holders) || 0, change24h = Number(row?.change24h) || 0;
+          const fig = curves.get(e.sym);
+          const known = { supply: !!fig, holders: holders > 0, change24h: change24h !== 0 };
+          if (c) { c.holders = holders; c.change24h = change24h; c.known = known; if (fig) { c.supply = +fig.soldM.toFixed(4); c.maxSupply = +fig.maxM.toFixed(4); } }
+          const perks = c?.perks?.length ? c.perks : defaultPerks(e.sym, name);
+          // Perk levels the creator saved in this browser replace the default ones (metadata only: nothing on chain).
+          return withSavedPerks({
+            sym: e.sym, name, creatorId: c?.creatorId ?? row?.creatorId ?? "", hue: c?.hue ?? hueColor(row?.hue ?? e.meta?.hue, e.sym), pitch: c?.pitch || row?.pitch || e.meta?.pitch || "",
+            ...(c?.pitchAt !== undefined ? { pitchAt: c.pitchAt } : {}), perks, votes: gov?.votes ?? [], ...(live ? { fund: live } : {}),
+            supply: fig ? +fig.soldM.toFixed(4) : 0, maxSupply: fig ? +fig.maxM.toFixed(4) : 0, holders, change24h, known,
+            topHolders: row?.topHolders?.length ? row.topHolders : [],
+          }, browserStorage());
         });
       },
       /** Edits one perk level (index undefined = add) of the connected creator's own Show Coin. Metadata only: no transaction. */
@@ -1084,13 +1148,15 @@ export function createSolanaServices(d: SolanaDeps): Services {
         if (!coinMint(i.sym, i.mode)) throw new Error(`$${i.sym} is not on chain in this mode`);
         const mine = d.coinSymbolOf ? await d.coinSymbolOf(owner).catch(() => undefined) : undefined;
         if (mine !== i.sym) throw new Error("Only the creator of this Show Coin can edit its perks");
-        const base = fxCoins.find((c) => c.sym === i.sym)?.perks ?? [];
+        const base = fxCoins.find((c) => c.sym === i.sym)?.perks ?? defaultPerks(i.sym, i.sym);
         const saved = withSavedPerks({ sym: i.sym, perks: base }, browserStorage()).perks;
         savePerkEdit(i.sym, saved, { index: i.index, perk: i.perk }, browserStorage());
         return {};
       },
-      price: (sym) => { ensureSupply(sym); return curvePrice(supply.get(sym) ?? 1); },
-      curvePrice: (s) => curvePrice(s),
+      // The pool's own price, (sqrtPrice / 2^64)^2 in base units scaled by the decimals; 0 (shown as "—") until the pool was read.
+      price: (sym) => { ensureSupply(sym); return curves.get(sym)?.price ?? 0; },
+      curvePrice: (s) => base.coins.curvePrice(s),
+      curve: (sym) => { ensureSupply(sym); const f = curves.get(sym); return f ? { priceAt: f.priceAt, maxM: f.maxM, gradSol: f.gradSol } : undefined; },
       // Estimates on the pool's supply (the pool follows this curve); the swap itself carries a slippage floor from a program-side simulation.
       quote: (sym, s) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && s > 0) noteQuote({ kind: "coinBuy", mint, amount: toBase(md, toUnit(s, md)), mode: md }); return coinQuote(sym, s); },
       sellQuote: (sym, t) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && t > 0) noteQuote({ kind: "coinSell", mint, amount: BigInt(Math.floor(t * 10 ** COIN_DECIMALS)), mode: md }); return coinSellQuote(sym, t); },
@@ -1277,14 +1343,23 @@ export function createSolanaServices(d: SolanaDeps): Services {
       async list() {
         await ready; const md = mode.get();
         const ix = await indexer.vaults();
-        return fxVaults.map((v): Vault => {
-          const kind = catalog.vaults.find((c) => c.id === v.id)?.kind;
-          const row = ix?.find((x) => x.kind === kind && x.mode === md);
-          if (row) vaultIds.set(row.id, v.id);
-          return row
-            ? { ...v, tvl: row.tvl, navChange30d: +(row.navChange30d * 100).toFixed(2), drawdown: +(row.drawdown * 100).toFixed(2), agents: row.agents, quorum: row.quorum, alloc: row.alloc, series: row.series.length > 1 ? row.series : [row.tvl, row.tvl], log: row.log }
-            : { ...v, tvl: 0, navChange30d: 0, drawdown: 0, series: [0, 0], log: [] };
-        });
+        // The vaults on chain (the catalog lists each kind once), every field from the indexer's view of the Vault account: name, tagline and
+        // risk by kind, signers and threshold, NAV and its history. A vault the indexer has no row for is left out rather than shown with sample text.
+        const out: Vault[] = [];
+        for (const v of catalog.vaults) {
+          const row = ix?.find((x) => x.kind === v.kind && x.mode === md);
+          if (!row) continue;
+          vaultIds.set(row.id, v.id); vaultNames.set(v.id, row.name);
+          // The indexer serves where the NAV sits in SOL-equivalent; the page shows each part as a share of the whole.
+          const parts = (row.alloc ?? []).filter(([, x]) => Number(x) > 0);
+          const total = parts.reduce((a, [, x]) => a + Number(x), 0);
+          out.push({
+            id: v.id, name: row.name, tagline: row.tagline ?? "", risk: row.risk, tvl: row.tvl, navChange30d: +(row.navChange30d * 100).toFixed(2), drawdown: +(row.drawdown * 100).toFixed(2),
+            agents: row.agents, quorum: row.quorum, alloc: total > 0 ? parts.map(([k, x]) => [k, Math.round((Number(x) / total) * 100)] as [string, number]) : [],
+            series: row.series.length > 1 ? row.series : [row.tvl, row.tvl], log: row.log ?? [],
+          });
+        }
+        return out;
       },
       async deposit({ id, amount, mode: md }) {
         await ready;
@@ -1292,7 +1367,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         if (kind == null) throw new Error("This vault is not on chain");
         await ensureOwner();
         const tx = await port.vaultDeposit({ kind, amount: toBase(md, amount), mode: md });
-        const position: Position = { id: `vault:${id}:${md}`, kind: "vault", label: fxVaults.find((v) => v.id === id)?.name ?? id, size: amount, entry: 1, status: "open", mode: md, at: now(), tx: tx.signature };
+        const position: Position = { id: `vault:${id}:${md}`, kind: "vault", label: vaultNames.get(id) ?? id, size: amount, entry: 1, status: "open", mode: md, at: now(), tx: tx.signature };
         const prev = positionById(position.id);
         addPosition(prev ? { ...position, size: prev.size + amount } : position); afterTx();
         return receipt(tx, position);

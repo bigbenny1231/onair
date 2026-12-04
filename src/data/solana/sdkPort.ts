@@ -473,7 +473,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     async eligible(owner) { return !!(await read.profile(await pda.core.profile(A(owner))))?.eligible; },
     async perp(address) {
       const p = await read.perpMarket(A(address));
-      return p ? { address, mode: mOf(p.mode), lastMark: p.lastMark, lastMarkTs: Number(p.lastMarkTs), borrowBpsHour: p.borrowBpsHour, maxLeverage: p.maxLeverage, gainCapK: p.gainCapK, settled: p.settledAt > 0n } : undefined;
+      return p ? { address, mode: mOf(p.mode), lastMark: p.lastMark, lastMarkTs: Number(p.lastMarkTs), borrowBpsHour: p.borrowBpsHour, maxLeverage: p.maxLeverage, gainCapK: p.gainCapK, settled: p.settledAt > 0n, moment: p.kind === 1 } : undefined;
     },
     async perpPosition(address) {
       const p = await read.perpPosition(A(address));
@@ -493,7 +493,14 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       // A migrated or full pool no longer swaps on its curve: its quote is not exact (undefined falls back to the estimate and the label drops).
       const done = pool.poolState.isMigrated !== 0 || (cfg ? pool.poolState.quoteReserve >= cfg.migrationQuoteThreshold : false);
       const dbc = cfg && !done ? dbcMath.dbcView(cfg, { sqrtPrice: pool.poolState.sqrtPrice }) : undefined;
-      return { quoteReserve: pool.poolState.quoteReserve, ...(dbc ? { dbc } : {}) };
+      // The pool's own curve and price whatever its fee mode: the price, the supply sold and the graduation point all come from it.
+      const points = cfg ? cfg.curve.filter((p) => p.sqrtPrice > 0n && p.liquidity > 0n).map((p) => ({ sqrtPrice: p.sqrtPrice, liquidity: p.liquidity })) : [];
+      const curve = cfg && points.length ? {
+        sqrtPrice: pool.poolState.sqrtPrice, sqrtStartPrice: cfg.sqrtStartPrice, points, migrationSqrtPrice: cfg.migrationSqrtPrice || undefined,
+        migrationQuoteThreshold: cfg.migrationQuoteThreshold, swapBaseAmount: cfg.swapBaseAmount, baseDecimals: cfg.tokenDecimal,
+        feeNumerator: cfg.poolFees.baseFee.cliffFeeNumerator, feeOnQuote: cfg.collectFeeMode === 0, done,
+      } : undefined;
+      return { quoteReserve: pool.poolState.quoteReserve, ...(dbc ? { dbc } : {}), ...(curve ? { curve } : {}) };
     },
     async verdict(subject) {
       const k = await proofKeys(subject); if (!k) return undefined;
