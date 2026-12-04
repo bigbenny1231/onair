@@ -93,6 +93,11 @@ export interface CoinService {
   price(sym: string): number;
   /** The curve itself: SOL per token at s million sold. */
   curvePrice(s: number): number;
+  /**
+   * Solana mode: one coin's own DBC curve, read from its pool config (undefined until the pool was read, or when it cannot be derived):
+   * price per token at s million sold, the tokens sold at graduation (millions) and the raise that graduates it (SOL-equivalent).
+   */
+  curve?(sym: string): { priceAt(s: number): number; maxM: number; gradSol: number } | undefined;
   /** `exact`: Solana mode computed it from the DBC pool's own curve, fee and price; absent = an estimate (the pool could not be read, or its fee is not the flat base fee). */
   quote(sym: string, sol: number): { tokens: number; avg: number; impact: number; after: number; exact?: boolean };
   sellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number; exact?: boolean };
@@ -183,6 +188,8 @@ export interface StudioState {
   bridge?: { game: string; key: string; at: number };
   bond: number; exposure: number; exposureCap: number;
   fees30d: { calls: number; markets: number; coin: number };
+  /** Solana mode: which of fees30d has a real source (the indexer's settled calls for `calls`); a source marked false is not shown. Unset = all (mock). */
+  fees30dKnown?: { calls: boolean; markets: boolean; coin: boolean };
   coinLaunched?: string;
   /** Stream id of the connected creator (appended, creator flow). */
   streamId?: string;

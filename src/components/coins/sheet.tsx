@@ -13,7 +13,7 @@ import { Ticker } from "@/components/ui/Ticker";
 import { HoldButton } from "@/components/ui/HoldButton";
 import { Sheet } from "@/components/ui/Sheet";
 import { Segmented } from "@/components/ui";
-import { canAct, costIn, levelOf, momentsFor, useShowCoin } from "./model";
+import { canAct, changeLabel, changeTone, costIn, holdersLabel, levelOf, momentsFor, useShowCoin } from "./model";
 import { HolderMomentCard, LevelPill, RisksDisclosure, ShowCoinTip, TierLadder, tint } from "./index";
 
 /* ================= buy ================= */
@@ -152,8 +152,8 @@ function CoinSheetBody({ sym, streamId, focus }: { sym: string; streamId?: strin
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><h2 className="num text-[24px] font-semibold tracking-[-0.03em]">${sym}</h2><span className="rounded-full px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-[.1em]" style={{ color: c.hue, background: tint(c.hue, 14) }}>Show Coin</span><ShowCoinTip /></div>
         <div className="num mt-0.5 flex flex-wrap items-center gap-x-2 text-[12.5px] text-fg-3">
           <span className="font-semibold text-fg-1"><Ticker value={coinPx(sym, mode)} format={coinPxFmt(mode)} flash /> {mode === "play" ? "pts" : "SOL"}<span className="font-normal text-fg-3"> / 1K</span></span>
-          <span className={cn("font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}% 24h</span>
-          <span>{fmt(c.holders)} holders</span>
+          <span className={cn("font-semibold", changeTone(c))}>{changeLabel(c)} 24h</span>
+          <span>{holdersLabel(c, fmt)} holders</span>
         </div>
       </div>
     </div>

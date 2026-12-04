@@ -58,3 +58,12 @@ export function momentsFor(c: Coin, _streamId?: string): HolderMoment[] {
 }
 /** Whether a holder can act on a moment: holds the coin, at the level the creator set for it (if any). */
 export const canAct = (m: HolderMoment, held: number, idx: number) => held > 0 && idx >= m.level;
+
+/* ---------- figures that may have no real source yet (Solana mode marks them in Coin.known) ---------- */
+export const knows = (c: Coin, k: keyof NonNullable<Coin["known"]>) => !c.known || c.known[k] !== false;
+/** "+4.2%", or "—" when nothing reports the coin's 24h move. */
+export const changeLabel = (c: Coin, suffix = "%") => (knows(c, "change24h") ? `${c.change24h >= 0 ? "+" : ""}${c.change24h}${suffix}` : "—");
+export const changeTone = (c: Coin, soft = false) => (!knows(c, "change24h") ? (soft ? "bg-white/[.06] text-fg-3" : "text-fg-3") : c.change24h >= 0 ? (soft ? "bg-yes-soft text-yes" : "text-yes") : soft ? "bg-no-soft text-no" : "text-no");
+export const holdersLabel = (c: Coin, f: (n: number) => string) => (knows(c, "holders") ? f(c.holders) : "—");
+/** The curve is full: only once the pool's own graduation point is known. */
+export const graduated = (c: Coin) => knows(c, "supply") && c.maxSupply > 0 && c.supply >= c.maxSupply;

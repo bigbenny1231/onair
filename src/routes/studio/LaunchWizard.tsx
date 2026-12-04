@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "@/components/icons";
-import { api, coins, copy, pxPer1K, useApiList, useOwn, useStudio } from "@/data";
+import { api, coins, copy, onChain, pxPer1K, useApiList, useOwn, useStudio } from "@/data";
 import { GRADUATION_M } from "@/data/math";
 import type { Coin } from "@/data/types";
 import { CurveChart } from "@/components/charts/CurveChart";
@@ -151,10 +151,11 @@ export function LaunchWizard({ onPhase }: { onPhase: (p: LaunchPhase) => void })
 
       <div className="surface rounded-[24px] p-5 md:p-6">
         <Micro>The curve</Micro>
-        <div className="mt-3"><CurveChart supply={1} max={GRADUATION_M} hue={creator?.hue ?? "#888"} fmtPrice={(p) => pxPer1K(p, mode)} /></div>
+        {/* On chain the coin gets a Meteora DBC pool on the platform's curve config: its price and graduation point are read from that pool once it exists (the coin page), never drawn from the demo curve. */}
+        {!onChain && <div className="mt-3"><CurveChart supply={1} max={GRADUATION_M} hue={creator?.hue ?? "#888"} fmtPrice={(p) => pxPer1K(p, mode)} /></div>}
         <div className="mt-4 space-y-2 text-[13px] leading-relaxed text-fg-3">
-          <p><b className="num font-semibold text-fg-1">{facts.curve}</b></p>
-          <p><b className="font-semibold text-fg-1">Graduates at {facts.graduation}.</b> At graduation the pool moves to an open market and its liquidity is locked forever.</p>
+          {onChain ? <p><b className="font-semibold text-fg-1">A Meteora bonding curve.</b> The price rises as people buy and falls as they sell; the coin page shows the live price and the graduation point read from its pool.</p> : <p><b className="num font-semibold text-fg-1">{facts.curve}</b></p>}
+          <p><b className="font-semibold text-fg-1">{onChain ? "Graduates when the curve fills." : `Graduates at ${facts.graduation}.`}</b> At graduation the pool moves to an open market and its liquidity is locked forever.</p>
           <p><b className="font-semibold text-fg-1">No presale.</b> You buy on the same curve as everyone else.</p>
         </div>
       </div>

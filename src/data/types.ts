@@ -107,6 +107,11 @@ export interface Coin {
     chain?: ChainFundState;
   };
   topHolders: { name: string; amount: number }[];
+  /**
+   * Solana mode: which figures have a real source yet. A figure marked false is unknown (shown as "—", not as 0): supply and
+   * maxSupply until the coin's DBC pool was read, holders and change24h when the indexer has no number for them. Unset = all known (mock).
+   */
+  known?: { supply?: boolean; holders?: boolean; change24h?: boolean };
 }
 
 /** A creator fund on chain (a viewer challenge is one with a single milestone). */

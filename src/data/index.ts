@@ -18,7 +18,7 @@ export * from "./timing";
 export * from "./fixtures";
 import { creators as fxCreators, streams as fxStreams } from "./fixtures";
 import { loadOnAir, onAirStreams } from "./onAir";
-import { applyGates, bumpCatalog, mergeIndexed } from "./dynamic";
+import { applyGates, bumpCatalog, dropSampleCoins, mergeIndexed } from "./dynamic";
 import { coins as fxCoins } from "./fixtures";
 export { useCatalogVersion } from "./dynamic";
 // What the lists show (Home, Live, search). Solana mode lists only the streams the indexer's catalog names (see onAir.ts) and their
@@ -33,6 +33,8 @@ if (DATA_SOURCE === "solana") {
   for (const c of fxCreators) Object.assign(c, { bond: 0, exposure: 0, exposureCap: 0 });
   for (const c of fxCoins) { Object.assign(c, { perks: [], votes: [], topHolders: [], holders: 0, change24h: 0 }); delete c.fund; }
 }
+// A chain build lists only the Show Coins the chain has: the sample coins go before the catalog is merged in.
+if (DATA_SOURCE === "solana") dropSampleCoins(fixtures);
 if (onAir?.catalog?.streams.length) { mergeIndexed(fixtures, onAir.catalog, onAir.rows ?? [], onAir.coinRows, onAir.creatorRows); applyGates(fxStreams, onAir.catalog, onAir.rows ?? []); }
 const listedNow = (o: NonNullable<typeof onAir>, reset: boolean) => onAirStreams(fxStreams, o, reset);
 const creatorsOf = (list: Stream[]) => fxCreators.filter((c) => list.some((s) => s.creatorId === c.id));
@@ -273,7 +275,7 @@ export function useVaultLog(vault?: string, max = 20) {
 export const fmt = (n: number, d = 0) => n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 export const compact = (n: number) => (Math.abs(n) >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : Math.abs(n) >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : Math.abs(n) >= 1e4 ? `${(n / 1e3).toFixed(1)}K` : fmt(n));
 /** amount in the mode's unit → label */
-export const money = (v: number, mode: Mode, d?: number) => (mode === "play" ? `${fmt(Math.round(v))} pts` : `${fmt(v, d ?? (Math.abs(v) < 10 ? 3 : 2))} SOL`);
+export const money = (v: number, mode: Mode, d?: number) => (!Number.isFinite(v) ? "—" : mode === "play" ? `${fmt(Math.round(v))} pts` : `${fmt(v, d ?? (Math.abs(v) < 10 ? 3 : 2))} SOL`);
 export const pct = (v: number, d = 0) => `${v.toFixed(d)}%`;
 /** Parimutuel multiplier for a side at today's pools. The 2% fee comes from the losing pool, so it never drops below 1. */
 export const multiplier = (c: LiveCall, side: "YES" | "NO") => api.calls.multiplier(c, side);
@@ -292,12 +294,17 @@ export function phaseClock(c: LiveCall): { endsAt: number; total: number } {
 /** Show Coin price per 1K tokens in the active mode's unit (1K tokens = the first holder level, so it's the price people actually think in). */
 export const coinPx = (sym: string, mode: Mode) => api.coins.price(sym) * 1e3 * (mode === "play" ? 100 : 1);
 /** Format a per-token SOL price as a per-1K label in the active mode. */
-export const pxPer1K = (solPerToken: number, mode: Mode) => { const v = solPerToken * 1e3 * (mode === "play" ? 100 : 1); return mode === "play" ? `${fmt(v, v < 100 ? 1 : 0)} pts` : `${v.toFixed(3)} SOL`; };
+export const pxPer1K = (solPerToken: number, mode: Mode) => { const v = solPerToken * 1e3 * (mode === "play" ? 100 : 1); if (!(v > 0)) return "—"; return mode === "play" ? `${smallPx(v) ?? fmt(v, v < 100 ? 1 : 0)} pts` : `${smallPx(v) ?? v.toFixed(3)} SOL`; };
+/** A fresh curve's price can sit far below the usual decimals: two significant digits rather than a rounded 0.000. */
+const smallPx = (v: number) => (v > 0 && v < 0.01 ? v.toPrecision(2) : undefined);
 export const coinPxLabel = (sym: string, mode: Mode) => pxPer1K(api.coins.price(sym), mode);
-export const coinPxFmt = (mode: Mode) => (v: number) => (mode === "play" ? fmt(v, v < 100 ? 1 : 0) : v.toFixed(3));
+/** A price of 0 is one not read yet (Solana mode, before the pool): "—", never a price of zero. */
+export const coinPxFmt = (mode: Mode) => (v: number) => (!(v > 0) ? "—" : smallPx(v) ?? (mode === "play" ? fmt(v, v < 100 ? 1 : 0) : v.toFixed(3)));
 /** SOL needed (from the current curve) to end up holding `tokens` more. Binary search on the quote. */
 export const costForTokens = (sym: string, tokens: number) => {
   if (tokens <= 0) return 0;
+  // No price yet (Solana mode, before the coin's pool is read): no cost rather than the search's upper bound.
+  if (!(api.coins.quote(sym, 0.001).tokens > 0)) return NaN;
   let lo = 0, hi = 1;
   while (api.coins.quote(sym, hi).tokens < tokens && hi < 1e6) hi *= 2;
   for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (api.coins.quote(sym, mid).tokens < tokens) lo = mid; else hi = mid; }
