@@ -121,7 +121,7 @@ jobs:
           if grep -E 'ERR|WAR|unknown field|json:|invalid' "$RUNNER_TEMP/mtx-start.log"; then echo "FAIL: mediamtx logged a config error or warning"; exit 1; fi
           grep -q 'MediaMTX v1.12.3' "$RUNNER_TEMP/mtx-start.log" || { echo "FAIL: not v1.12.3"; exit 1; }
           # the -ffmpeg variant: FFmpeg with the native AAC encoder and the Opus decoder, the transcode script mounted, its password set
-          $DC exec -T mediamtx ffmpeg -hide_banner -version | head -1
+          $DC exec -T mediamtx ffmpeg -hide_banner -version | sed -n 1p
           $DC exec -T mediamtx sh -c 'ffmpeg -hide_banner -encoders | grep -q " aac " && ffmpeg -hide_banner -decoders | grep -q " opus " && test -r /onair/mediamtx-aac.sh && test ${#ONAIR_TRANSCODER_PASS} -ge 16' \
             || { echo "FAIL: the mediamtx container lacks FFmpeg AAC/Opus, the script or the transcoder password"; exit 1; }
           for l in '\[RTSP\] listener opened on :8554' '\[RTMP\] listener opened on :1935' '\[HLS\] listener opened on :8888' '\[WebRTC\] listener opened on :8889' '\[API\] listener opened on :9997'; do
