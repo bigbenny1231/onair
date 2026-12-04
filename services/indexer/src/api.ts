@@ -379,6 +379,18 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     }
     return scan(req, "scan", `markets:${st ?? ""}`, () => views.markets(st));
   };
+  // The creator fees of one stream's calls settled since a time (unix ms; at most a year back): Studio's 30-day earnings. One cache entry per
+  // (stream, minute of `since`); a stream the indexer does not know is a 404 from memory, without a query (not a zero that reads as known).
+  route("GET", "/v1/streams/:id/creator-fees", async (p, q, req) => {
+    const st = addr(p.id, "stream");
+    const raw = q.get("since");
+    const sinceMs = raw === null ? Date.now() - 30 * 86_400_000 : Number(raw);
+    if (raw !== null && (raw.trim() === "" || !Number.isSafeInteger(sinceMs) || sinceMs < 0)) throw new HttpError(400, "since must be unix milliseconds");
+    const since = Math.max(sinceMs, Date.now() - 366 * 86_400_000);
+    const minute = Math.floor(since / 60_000) * 60_000;
+    if (!(await streamKnown(st))) { heavyGate(req, "scan", true); throw new HttpError(404, "no such stream"); }
+    return scan(req, "scan", `s-fees:${st}:${minute}`, () => views.creatorFees(st, minute));
+  });
   route("GET", "/v1/streams/:id/markets", async (p, _q, req) => marketsOf(req, addr(p.id, "stream")));
   route("GET", "/v1/creators", async (_p, _q, req) => scan(req, "scan", "creators", () => views.creators()));
   route("GET", "/v1/creators/:id", async (p) => found(await views.creator(addr(p.id, "creator")), "creator"));
