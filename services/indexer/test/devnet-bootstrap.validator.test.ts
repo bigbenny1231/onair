@@ -170,6 +170,7 @@ describe.skipIf(!E2E)("e2e: devnet bootstrap on a local validator", () => {
     const keys = join(dir, "keys");
     const r = await bootstrapDevnet(client, { admin: TEST_ADMIN, keysDir: keys, rpcUrl: val.rpcUrl, allowLocalTest: true, seedMarkets: true });
     expect(r.seeded!.skipped).toEqual([]);
+    expect(r.seeded!.vaultDepositDone).toEqual({ oracle: r.vaults.oracle, tempo: r.vaults.tempo });
     for (const [vid, cap] of [["oracle", 2_000n], ["tempo", 1_500n]] as const) {
       const v = await client.account<{ free: bigint; reserved: bigint; outstanding: bigint; deployed: bigint }>("quorum_vaults", r.vaults[vid]!, "Vault");
       expect(BigInt(v!.free) + BigInt(v!.reserved) + BigInt(v!.outstanding) + BigInt(v!.deployed)).toBeGreaterThanOrEqual(cap * 1_000_000n);
