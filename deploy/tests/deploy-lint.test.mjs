@@ -384,3 +384,15 @@ test("indexer-deploy: FEEDER_ENABLED (default false) and HOUSE_IDLE_PAUSE_MS (de
   assert.match(read("deploy/indexer/stage-keys.mjs"), /put\("agents\/verdict\.json"/);
   assert.match(read("services/indexer/src/devnet/top-up.ts"), /\{ label: "verdict", key: "verdictKey", sol: 0\.5 \}/);
 });
+
+test("devnet-bootstrap: seed_markets input (default off) adds --seed-markets; the seeded market's labels reach the indexer", () => {
+  const wf = read(".github/workflows/devnet-bootstrap.yml");
+  assert.match(wf, /workflow_dispatch:\n    inputs:\n      seed_markets:\n        description: [^\n]+\n        type: boolean\n        default: false/);
+  assert.match(wf, /SEED_MARKETS: \$\{\{ inputs\.seed_markets && 'true' \|\| 'false' \}\}/);
+  assert.match(wf, /if \[ "\$SEED_MARKETS" = true \]; then node src\/devnet\/bootstrap-devnet\.ts --seed-markets; else node src\/devnet\/bootstrap-devnet\.ts; fi/);
+  const src = read("services/indexer/src/devnet/bootstrap-devnet.ts");
+  assert.match(src, /seedMarkets: args\.includes\("--seed-markets"\), seedResolvers: args\.includes\("--seed-resolvers"\)/);
+  assert.match(src, /ks\.get\(name\)/, "resolver keys go to the ops key dir");
+  assert.match(read("scripts/chain/ops-keys.sh"), /\*\.json\) echo ops;;/, "resolver-play-*.json lands in ops-keys.enc");
+  assert.match(read("deploy/indexer/seed-meta.mjs"), /items\.push\(\{ kind: "market", id: m\.link, data: \{ slug: m\.slug, question: m\.question \} \}\)/);
+});

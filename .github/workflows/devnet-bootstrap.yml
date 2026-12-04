@@ -13,9 +13,19 @@
 # Run: by hand only, from main: Actions > devnet-bootstrap > Run workflow (branch: main). A push never runs it.
 # Safe to re-run: an account that already exists is skipped, and keys already in devnet/ops-keys.enc are reused,
 # never replaced. A run that fails half way still commits the keys it made, so the next run finishes the job.
+# Input seed_markets (default off): also seeds the demo liquidity (bootstrap-devnet.ts --seed-markets): Play points into the Oracle (2,000) and
+# Tempo (1,500) vaults up to their allowance caps, one house market on the botball stream (1,000 PTS from the Oracle vault) with its perp, and three
+# throwaway Play resolvers staked with 10,000 PTS each (keys in devnet/ops-keys.enc like the other ops keys). About 1.5 SOL from the deployer on a
+# first run (the points come from throwaway wallets' daily claims, about 0.03 SOL per 1,000), nothing on a re-run. The market and perp are skipped,
+# and the log says so, when pm-AMM or Metaplex token metadata is not deployed on devnet.
 name: devnet-bootstrap
 on:
   workflow_dispatch:
+    inputs:
+      seed_markets:
+        description: Also seed vault liquidity, one house market and perp, and 3 Play resolvers (about 1.5 SOL on the first run)
+        type: boolean
+        default: false
 permissions:
   contents: write
   actions: read
@@ -144,10 +154,11 @@ jobs:
           DEVNET_FEE_RECIPIENTS: ${{ vars.DEVNET_FEE_RECIPIENTS }}
           DEVNET_ALLOWANCE_PTS: ${{ vars.DEVNET_ALLOWANCE_PTS }}
           DEVNET_FUND_SOL: ${{ vars.DEVNET_FUND_SOL }}
+          SEED_MARKETS: ${{ inputs.seed_markets && 'true' || 'false' }}
         run: |
           set -euo pipefail
           umask 077
-          node src/devnet/bootstrap-devnet.ts
+          if [ "$SEED_MARKETS" = true ]; then node src/devnet/bootstrap-devnet.ts --seed-markets; else node src/devnet/bootstrap-devnet.ts; fi
       - name: Encrypt operational keys
         # Runs after a failed bootstrap too, so a half-finished run keeps the keys it already used on chain.
         if: always()
