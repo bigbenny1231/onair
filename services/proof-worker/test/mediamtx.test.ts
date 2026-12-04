@@ -109,6 +109,7 @@ describe("MediaMTX control API client", () => {
     expect(calls.map((c) => [c.method, c.url])).toEqual([["GET", "http://mediamtx:9997/v3/paths/get/Path1"], ["POST", "http://mediamtx:9997/v3/rtmpconns/kick/c-1"]]);
     expect(calls.every((c) => c.auth === `Basic ${Buffer.from("worker:the-api-pass-0123456789").toString("base64")}`)).toBe(true);
     expect(await api.listPublishing!()).toEqual(["A", "C"]);
+    expect(await api.listSources!()).toEqual([{ path: "A", type: "rtmpConn" }, { path: "C", type: "webRTCSession" }]);
     status = 404;
     await expect(api.kickPublisher("Gone")).resolves.toBeUndefined();
     status = 401;
@@ -212,7 +213,9 @@ describe("POST /mediamtx/auth", () => {
   const { worker } = fakeWorker();
   const API_PASS = "api-pass-0123456789abcdef";
   const TRANSCODER_PASS = "transcoder-pass-0123456789abcdef";
-  const sessions = new StudioSessions({ worker, ingress: mediamtxIngress(MTX), feedKeys: [], coreProgram: CORE, mediaApiPass: API_PASS, transcoderPass: TRANSCODER_PASS });
+  // a publish that is let in holds the stream against the other encoder for 15 s (see the one-encoder tests below): the clock moves past it
+  let clock = Date.now();
+  const sessions = new StudioSessions({ worker, ingress: mediamtxIngress(MTX), feedKeys: [], coreProgram: CORE, mediaApiPass: API_PASS, transcoderPass: TRANSCODER_PASS, now: () => clock });
   const server = createProofServer({} as ProofWorker, new LocalDiskBlobStore(tmp()), "tok-123456", undefined, { studio: sessions });
   let base = "";
   const w = wallet();
@@ -232,6 +235,7 @@ describe("POST /mediamtx/auth", () => {
     // OBS over RTMP: user/pass in the query (MediaMTX also fills user/password)
     expect(await auth({ action: "publish", protocol: "rtmp", path: stream, query: `user=publisher&pass=${key}` })).toBe(200);
     expect(await auth({ action: "publish", protocol: "rtmp", path: stream, user: "publisher", password: key })).toBe(200);
+    clock += 16_000;
     // the phone over WHIP, to the hidden path src/<address>: Bearer publisher:<key> (as user/password, or as the raw token)
     expect(await auth({ action: "publish", protocol: "webrtc", path: `src/${stream}`, token: `publisher:${key}` })).toBe(200);
     expect(await auth({ action: "publish", protocol: "webrtc", path: `src/${stream}`, user: "publisher", password: key })).toBe(200);
@@ -241,6 +245,7 @@ describe("POST /mediamtx/auth", () => {
     expect(await auth({ action: "publish", protocol: "webrtc", path: `src/${await subject("mtx-other")}`, token: `publisher:${key}` })).toBe(401);
     expect(await auth({ action: "publish", protocol: "webrtc", path: `src/src/${stream}`, token: `publisher:${key}` })).toBe(401);
     expect(await auth({ action: "publish", protocol: "webrtc", path: `src/${stream}`, token: `publisher:${key}x` })).toBe(401);
+    clock += 16_000;
     // wrong or missing key, another path, a protocol creators do not use
     expect(await auth({ action: "publish", protocol: "rtmp", path: stream, query: `user=publisher&pass=${key}x` })).toBe(401);
     expect(await auth({ action: "publish", protocol: "rtmp", path: stream })).toBe(401);
@@ -306,6 +311,108 @@ describe("POST /mediamtx/auth", () => {
     expect(await auth({ action: "publish", protocol: "rtmp", path: stream, password: key })).toBe(401);
     expect(await auth({ action: "publish", protocol: "webrtc", path: `src/${stream}`, password: key })).toBe(401);
     expect(await auth({ action: "publish", protocol: "rtsp", path: stream, user: "transcoder", password: TRANSCODER_PASS, ip: "127.0.0.1" })).toBe(401);
+  });
+});
+
+describe("MediaMTX: one encoder at a time per stream, and a cap on live phones", () => {
+  async function setup(maxLiveWhip?: number) {
+    let clock = Date.now();
+    let listed: { path: string; type: string }[] = [];
+    const api: MediaMtxApi = { kickPublisher: async () => undefined, listPublishing: async () => listed.map((l) => l.path), listSources: async () => listed };
+    const sessions = new StudioSessions({ worker: fakeWorker().worker, ingress: mediamtxIngress({ ...MTX, api }), feedKeys: [], coreProgram: CORE, now: () => clock, ...(maxLiveWhip !== undefined ? { maxLiveWhip } : {}) });
+    const w = wallet();
+    const stream = await subject(`one-enc-${Math.random()}`);
+    const r = await sessions.start(signed(w, "start_stream", { stream, mode: "play" }));
+    const key = r.streamKey as string;
+    const obs = () => sessions.authorizeMediaDetail({ action: "publish", protocol: "rtmp", path: stream, query: `user=publisher&pass=${key}` });
+    const phone = () => sessions.authorizeMediaDetail({ action: "publish", protocol: "webrtc", path: `src/${stream}`, token: `publisher:${key}` });
+    return { sessions, stream, key, obs, phone, list: (l: typeof listed) => { listed = l; return sessions.refreshPublishers(); }, tick: (ms: number) => { clock += ms; } };
+  }
+
+  it("refuses the phone while OBS holds the stream, and OBS while the phone does; the same encoder reconnecting is let in", async () => {
+    const t = await setup();
+    expect(t.obs()).toEqual({ ok: true });
+    // OBS was just let in (MediaMTX does not list it yet): the phone is refused with words the app shows, and the session says why
+    expect(t.phone()).toEqual({ ok: false, reason: "obs_live" });
+    expect(t.sessions.info(t.key)).toMatchObject({ blockedBy: "obs" });
+    expect(t.obs()).toEqual({ ok: true }); // OBS reconnecting takes its own path back
+    t.tick(16_000);
+    await t.list([{ path: t.stream, type: "rtmpConn" }]); // MediaMTX lists OBS: still refused after the 15 s
+    expect(t.phone()).toMatchObject({ reason: "obs_live" });
+    // OBS stops: the phone goes live, and the transcoder's RTSP publish of <address> is the phone's, not OBS
+    await t.list([]);
+    expect(t.phone()).toEqual({ ok: true });
+    t.tick(16_000);
+    await t.list([{ path: `src/${t.stream}`, type: "webRTCSession" }, { path: t.stream, type: "rtspSession" }]);
+    expect(t.phone()).toEqual({ ok: true }); // the phone reconnecting
+    expect(t.obs()).toEqual({ ok: false, reason: "phone_live" });
+    expect(t.sessions.info(t.key)).toMatchObject({ blockedBy: "phone" });
+    // the reason is shown for 30 s
+    t.tick(31_000);
+    expect(t.sessions.info(t.key)).not.toHaveProperty("blockedBy");
+    // a wrong key is refused without a reason (nothing to tell a stranger)
+    expect(t.sessions.authorizeMediaDetail({ action: "publish", protocol: "rtmp", path: t.stream, password: "nope" })).toEqual({ ok: false });
+  });
+
+  it("the auth hook answers MediaMTX with the reason, which MediaMTX hands to the WHIP client", async () => {
+    const t = await setup();
+    const server = createProofServer({} as ProofWorker, new LocalDiskBlobStore(tmp()), "tok-123456", undefined, { studio: t.sessions });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mediamtx/auth`;
+      const post = (b: unknown) => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) });
+      expect((await post({ action: "publish", protocol: "rtmp", path: t.stream, password: t.key })).status).toBe(200);
+      const r = await post({ action: "publish", protocol: "webrtc", path: `src/${t.stream}`, token: `publisher:${t.key}` });
+      expect(r.status).toBe(401);
+      expect(await r.json()).toEqual({ error: "obs_live: Your OBS stream is live; stop it to go live from the phone" });
+      expect(await (await post({ action: "publish", protocol: "rtmp", path: t.stream, password: "wrong" })).json()).toEqual({ error: "not allowed" });
+    } finally { await new Promise<void>((r) => server.close(() => r())); }
+  });
+
+  it("caps the phones live at once (PROOF_MAX_LIVE_WHIP); a phone already live may reconnect; 0 is no cap", async () => {
+    const t = await setup(2);
+    const others = [await subject("cap-a"), await subject("cap-b")];
+    await t.list(others.map((o) => ({ path: `src/${o}`, type: "webRTCSession" })));
+    expect(t.phone()).toEqual({ ok: false, reason: "phone_cap" });
+    await t.list([{ path: `src/${others[0]}`, type: "webRTCSession" }]);
+    expect(t.phone()).toEqual({ ok: true });
+    // now three are live (the pending one counts): this phone may still reconnect
+    await t.list([...others, t.stream].map((o) => ({ path: `src/${o}`, type: "webRTCSession" })));
+    expect(t.phone()).toEqual({ ok: true });
+    const free = await setup(0);
+    await free.list(Array.from({ length: 50 }, (_, i) => ({ path: `src/${others[0]}${i}`, type: "webRTCSession" })));
+    expect(free.phone()).toEqual({ ok: true });
+    // the default is 10
+    const def = await setup();
+    await def.list(Array.from({ length: 10 }, (_, i) => ({ path: `src/x${i}`, type: "webRTCSession" })));
+    expect(def.phone()).toMatchObject({ reason: "phone_cap" });
+  });
+
+  it("a failed MediaMTX list keeps the last one; with no live session the list is dropped and MediaMTX is not asked", async () => {
+    let calls = 0;
+    let fail = false;
+    const api: MediaMtxApi = { kickPublisher: async () => undefined, listSources: async () => { calls++; if (fail) throw new Error("paths/list answered 500"); return [{ path: "src/abc", type: "webRTCSession" }]; } };
+    const warns: string[] = [];
+    const sessions = new StudioSessions({ worker: fakeWorker().worker, ingress: mediamtxIngress({ ...MTX, api }), feedKeys: [], coreProgram: CORE, log: (l, m) => { if (l === "warn") warns.push(m); } });
+    await sessions.refreshPublishers();
+    expect(calls).toBe(0);
+    const w = wallet();
+    const r = await sessions.start(signed(w, "start_stream", { stream: await subject("list-fail"), mode: "play" }));
+    await sessions.refreshPublishers();
+    fail = true;
+    await sessions.refreshPublishers();
+    expect(calls).toBe(2);
+    expect(warns).toEqual(["could not list MediaMTX publishers"]);
+    await sessions.stop(signed(w, "stop_stream", { streamKey: r.streamKey }));
+    await sessions.refreshPublishers();
+    expect(calls).toBe(2);
+  });
+
+  it("config: PROOF_MAX_LIVE_WHIP defaults to 10", () => {
+    const base = { PROOF_STUDIO: "on", PROOF_DATA_DIR: "/tmp/x", PROOF_MEDIAMTX_RTSP: "rtsp://mediamtx:8554", PROOF_PUBLIC_RTMP: "rtmp://1.2.3.4:1955" };
+    expect(loadConfig(base).studio!.mediamtx!.maxLiveWhip).toBe(10);
+    expect(loadConfig({ ...base, PROOF_MAX_LIVE_WHIP: "4" }).studio!.mediamtx!.maxLiveWhip).toBe(4);
+    expect(() => loadConfig({ ...base, PROOF_MAX_LIVE_WHIP: "-1" })).toThrow(/PROOF_MAX_LIVE_WHIP/);
   });
 });
 

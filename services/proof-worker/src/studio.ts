@@ -176,6 +176,8 @@ export interface StudioIngress {
   kickPath?(path: string): Promise<void>;
   /** The paths that have a publisher now; absent when the ingest cannot tell. */
   publishingPaths?(): Promise<string[]>;
+  /** The paths that have a publisher now, with the publisher's kind (MediaMTX's source type: rtmpConn, webRTCSession, rtspSession, ...). */
+  publishers?(): Promise<{ path: string; type: string }[]>;
 }
 
 /** The worker's own RTMP ingest (an authenticating gate, then ffmpeg on stdin): one per session, on a port from a small pool. */
@@ -214,6 +216,8 @@ export interface MediaMtxApi {
   kickPublisher(path: string): Promise<void>;
   /** The paths that have a publisher now (ready or with a source). */
   listPublishing?(): Promise<string[]>;
+  /** The same, with each publisher's source type (rtmpConn, webRTCSession, rtspSession, ...; "" when MediaMTX gives none). */
+  listSources?(): Promise<{ path: string; type: string }[]>;
 }
 /** The user name the proof worker presents to MediaMTX's control API (its password is PROOF_MEDIAMTX_API_PASS). */
 export const MEDIAMTX_API_USER = "worker";
@@ -223,6 +227,12 @@ export const MEDIAMTX_API_USER = "worker";
  */
 export function mediamtxApi(base: string, pass?: string, fetchImpl: typeof fetch = fetch): MediaMtxApi {
   const headers: Record<string, string> = pass ? { authorization: `Basic ${Buffer.from(`${MEDIAMTX_API_USER}:${pass}`).toString("base64")}` } : {};
+  const listSources = async () => {
+    const r = await fetchImpl(`${base}/v3/paths/list?itemsPerPage=1000`, { headers, signal: AbortSignal.timeout(3000) });
+    if (!r.ok) throw new Error(`MediaMTX API paths/list answered ${r.status}`);
+    const j = (await r.json()) as { items?: { name?: string; ready?: boolean; source?: { type?: string } | null }[] };
+    return (j.items ?? []).filter((i) => typeof i.name === "string" && (i.ready || i.source)).map((i) => ({ path: i.name!, type: String(i.source?.type ?? "") }));
+  };
   return {
     async kickPublisher(path) {
       const signal = AbortSignal.timeout(3000);
@@ -236,13 +246,18 @@ export function mediamtxApi(base: string, pass?: string, fetchImpl: typeof fetch
       if (!k.ok && k.status !== 404) throw new Error(`MediaMTX API ${kind}/kick answered ${k.status}`);
     },
     async listPublishing() {
-      const r = await fetchImpl(`${base}/v3/paths/list?itemsPerPage=1000`, { headers, signal: AbortSignal.timeout(3000) });
-      if (!r.ok) throw new Error(`MediaMTX API paths/list answered ${r.status}`);
-      const j = (await r.json()) as { items?: { name?: string; ready?: boolean; source?: unknown }[] };
-      return (j.items ?? []).filter((i) => typeof i.name === "string" && (i.ready || i.source)).map((i) => i.name!);
+      return (await listSources()).map((p) => p.path);
     },
+    listSources,
   };
 }
+
+/** What a creator is told when MediaMTX refuses a publish for one of these reasons (the auth hook's answer reaches a WHIP client). */
+export const MEDIA_REFUSALS = {
+  obs_live: "Your OBS stream is live; stop it to go live from the phone",
+  phone_live: "Your phone is live; stop it to stream from OBS",
+  phone_cap: "Too many phones are live on this server right now; try again in a few minutes, or stream from OBS",
+} as const;
 
 /** The user name a MediaMTX publisher presents; the password is the session's stream key. */
 export const MEDIAMTX_USER = "publisher";
@@ -300,6 +315,7 @@ export function mediamtxIngress(o: { rtspBase: string; publicRtmp: string; publi
     whip: !!o.publicWhip,
     ...(o.api ? { kickPath: kickStream } : {}),
     ...(o.api?.listPublishing ? { publishingPaths: () => o.api!.listPublishing!() } : {}),
+    ...(o.api?.listSources ? { publishers: () => o.api!.listSources!() } : {}),
     async open(_streamId, opts) {
       if (!opts?.path) throw new InputError("a MediaMTX session needs the stream address");
       return session(opts.path, randomKey());
@@ -358,6 +374,8 @@ export async function creatorPda(authority: string, coreProgram: Address): Promi
 /** `tier`: "bonded" = the creator's REAL on-chain bond is at least the configured minimum (the payer covers its frame proofs); "credit" = no such bond, the creator prepays. */
 interface Session {
   authority: string; stream: string; streamId: string; creator: string; ingest: IngestSession; startedAt: number;
+  /** the last publish refused because the creator's other encoder held the stream: which one held it, and when (shown by the app for 30 s) */
+  blocked?: { by: "obs" | "phone"; at: number };
   /** when the idle clocks start: the start, or the restart that restored the session (the worker's frame counters start again at 0) */
   activeSince: number;
   calls: number; tier: "credit" | "bonded"; /** the creator's real bond in lamports (L4); undefined without a chain reader */ bond?: number;
@@ -426,6 +444,11 @@ export interface StudioOptions {
   sessionFile?: string;
   /** PROOF_MEDIAMTX_API_PASS: MediaMTX's control API is allowed (action "api") only for user "worker" with this password; absent: the API is refused */
   mediaApiPass?: string;
+  /**
+   * PROOF_MAX_LIVE_WHIP: phones (WHIP publishes) live at once on this MediaMTX, each with its own AAC FFmpeg (~45 MB, a few % of a core);
+   * a phone beyond it is refused (default 10, sized to the mediamtx container's mem_limit). 0 = no cap.
+   */
+  maxLiveWhip?: number;
   /** PROOF_MEDIAMTX_TRANSCODER_PASS: an RTSP publish to a live session's <address> is allowed only from loopback, as user "transcoder" with this password (MediaMTX's own FFmpeg); absent: refused */
   transcoderPass?: string;
   /** warnings (a failed save, a failed kick) */
@@ -438,6 +461,12 @@ export class StudioSessions {
   /** live sessions by stream address (MediaMTX's path name) */
   private readonly byStream = new Map<string, Session>();
   private readonly starts = new Map<string, number[]>();
+  /**
+   * Who publishes what on MediaMTX, for the auth hook (which must answer at once: MediaMTX asks it from inside its path manager, so the hook can
+   * never call MediaMTX's API back). `polled` is MediaMTX's own list (refreshPublishers, every 2 s while a session lives); `pending` holds the
+   * publishes this hook allowed in the last 15 s, which MediaMTX may not list yet (a phone's ICE takes a moment).
+   */
+  private readonly publishing = { polled: new Map<string, string>(), pending: new Map<string, number>() };
   /** open_call registrations in flight (one debit per call id, however many requests race). */
   private readonly opening = new Map<string, Promise<unknown>>();
   readonly guard: ReplayGuard;
@@ -515,6 +544,35 @@ export class StudioSessions {
       try { await kickPath(p); n++; this.o.log?.("info", "kicked a publisher with no live session", { path: p }); } catch (e) { this.warn("could not kick a publisher with no live session", e, { path: p }); }
     }
     return n;
+  }
+
+  /** Reads MediaMTX's publishers for the auth hook's OBS/phone check and phone cap (see `publishing`). Best effort: a failed read keeps the last list. */
+  async refreshPublishers(): Promise<void> {
+    const list = this.o.ingress.publishers;
+    if (!list) return;
+    if (!this.byStream.size) { this.publishing.polled.clear(); return; }
+    try {
+      const rows = await list();
+      this.publishing.polled = new Map(rows.map((r) => [r.path, r.type]));
+    } catch (e) { this.warn("could not list MediaMTX publishers", e); }
+  }
+
+  private pendingLive(path: string) {
+    const t = this.publishing.pending.get(path);
+    if (t === undefined) return false;
+    if (t > this.nowMs()) return true;
+    this.publishing.pending.delete(path);
+    return false;
+  }
+  /** A phone publishes (or was just let in to publish) src/<stream>. */
+  private phoneLive(stream: string) { const p = MEDIAMTX_SRC_PREFIX + stream; return this.publishing.polled.has(p) || this.pendingLive(p); }
+  /** OBS publishes (or was just let in to publish) <stream> over RTMP. The transcoder's RTSP publish of <stream> is the phone, not OBS. */
+  private obsLive(stream: string) { return this.publishing.polled.get(stream) === "rtmpConn" || this.pendingLive(stream); }
+  private livePhones() {
+    const n = new Set<string>();
+    for (const p of this.publishing.polled.keys()) if (p.startsWith(MEDIAMTX_SRC_PREFIX)) n.add(p);
+    for (const p of [...this.publishing.pending.keys()]) if (p.startsWith(MEDIAMTX_SRC_PREFIX) && this.pendingLive(p)) n.add(p);
+    return n.size;
   }
 
   private warn(msg: string, e: unknown, fields: Record<string, unknown> = {}) {
@@ -653,6 +711,25 @@ export class StudioSessions {
    * other action are refused.
    */
   authorizeMedia(req: MediaAuthRequest): boolean {
+    return this.authorizeMediaDetail(req).ok;
+  }
+
+  /**
+   * authorizeMedia with the reason of a refusal that the creator can act on (MediaMTX passes the hook's answer on to a WHIP client):
+   *   obs_live    a phone's WHIP publish while OBS holds the stream (the two would take <address> from each other in turn)
+   *   phone_live  an OBS publish while the phone holds it
+   *   phone_cap   a phone beyond PROOF_MAX_LIVE_WHIP
+   */
+  authorizeMediaDetail(req: MediaAuthRequest): { ok: boolean; reason?: keyof typeof MEDIA_REFUSALS } {
+    const ok = this.checkMedia(req);
+    if (ok !== true) return ok === false ? { ok: false } : { ok: false, reason: ok };
+    // a creator's publish that is let in counts as live at once (MediaMTX lists it only once it is up)
+    const p = req.action === "publish" && req.protocol !== "rtsp" ? String(req.path ?? "") : "";
+    if (p) this.publishing.pending.set(p, this.nowMs() + 15_000);
+    return { ok: true };
+  }
+
+  private checkMedia(req: MediaAuthRequest): boolean | keyof typeof MEDIA_REFUSALS {
     const action = String(req.action ?? "");
     const protocol = String(req.protocol ?? "");
     // MediaMTX's control API (internal network only): the proof worker itself, with its own password, and nobody else on the network
@@ -675,14 +752,22 @@ export class StudioSessions {
     const token = String(req.token ?? "");
     const given = [req.password, token, token.includes(":") ? token.slice(token.indexOf(":") + 1) : undefined, q.get("pass") ?? undefined]
       .filter((v): v is string => typeof v === "string" && v.length > 0);
-    return given.some((g) => safeEqual(g, want));
+    if (!given.some((g) => safeEqual(g, want))) return false;
+    // One encoder at a time (overridePublisher would let OBS and the phone's transcoder take <address> from each other every few seconds).
+    // The same encoder reconnecting is let in (it takes its own path back).
+    if (protocol === "rtmp" && this.phoneLive(p.stream)) { s.blocked = { by: "phone", at: this.nowMs() }; return "phone_live"; }
+    if (protocol === "webrtc" && this.obsLive(p.stream)) { s.blocked = { by: "obs", at: this.nowMs() }; return "obs_live"; }
+    const cap = this.o.maxLiveWhip ?? 10;
+    if (protocol === "webrtc" && cap > 0 && !this.phoneLive(p.stream) && this.livePhones() >= cap) return "phone_cap";
+    return true;
   }
 
   info(key: string) {
     const s = this.byKey.get(key);
     if (!s) return undefined;
     const i = this.o.worker.streamInfo(s.streamId);
-    return { streamId: s.streamId, stream: s.stream, running: i?.running ?? false, frames: i?.frames ?? 0, lastFrameAt: i?.lastFrameAt ?? null, error: i?.error ?? null };
+    const blocked = s.blocked && this.nowMs() - s.blocked.at < 30_000 ? { blockedBy: s.blocked.by } : {};
+    return { streamId: s.streamId, stream: s.stream, running: i?.running ?? false, frames: i?.frames ?? 0, lastFrameAt: i?.lastFrameAt ?? null, error: i?.error ?? null, ...blocked };
   }
 
   private session(authority: string, key: unknown) {

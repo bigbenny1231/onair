@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cameraSupported, keepScreenOn, letScreenSleep, phoneHold, preferH264, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopPhoneSession, stopStream, swapPhoneStream, whipConfigured } from "./phoneCamera";
+import { cameraSupported, keepScreenOn, letScreenSleep, phoneHold, preferH264, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopPhoneSession, stopStream, swapPhoneStream, whipConfigured, whipRefusal, WhipRefused } from "./phoneCamera";
 
 const fakeStream = (tracks: { stop: () => void; kind: string }[] = []) => ({ getTracks: () => tracks }) as unknown as MediaStream;
 
@@ -111,6 +111,18 @@ describe("publishWhip", () => {
     const offline = async () => { throw new Error("offline"); };
     await expect(publishWhip("https://x/whip", fakeStream(), undefined, { RTCPeerConnection: FakePC as never, fetch: offline as never, iceTimeoutMs: 10 })).rejects.toThrow("offline");
     expect(FakePC.last.closed).toBe(true);
+  });
+  it("a refusal with the stream server's words (OBS already live, too many phones) throws them as they are; anything else names the status", async () => {
+    const body = '{"error":"authentication failed: server replied with code 401: {\\"error\\":\\"obs_live: Your OBS stream is live; stop it to go live from the phone\\"}"}';
+    const fetch = async () => ({ status: 400, headers: { get: () => null }, text: async (): Promise<string> => body });
+    const err = await publishWhip("https://x/whip", fakeStream(), "publisher:k", { RTCPeerConnection: FakePC as never, fetch: fetch as never, iceTimeoutMs: 10 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(WhipRefused);
+    expect(err).toMatchObject({ reason: "obs_live", message: "Your OBS stream is live; stop it to go live from the phone" });
+    expect(FakePC.last.closed).toBe(true);
+    expect(whipRefusal(401, '{"error":"phone_cap: Too many phones are live on this server right now; try again in a few minutes, or stream from OBS"}')).toMatchObject({ reason: "phone_cap", message: expect.stringMatching(/^Too many phones/) });
+    const plain = whipRefusal(400, '{"error":"authentication failed: server replied with code 401: {\\"error\\":\\"not allowed\\"}"}');
+    expect(plain).not.toBeInstanceOf(WhipRefused);
+    expect(plain.message).toBe("The stream server answered 400");
   });
   it("a bad answer closes the peer and DELETEs the session the server already made", async () => {
     const calls: string[] = [];

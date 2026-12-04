@@ -134,7 +134,7 @@ export async function publishWhip(url: string, stream: MediaStream, token?: stri
     await waitForIce(pc, deps.iceTimeoutMs ?? 2000);
     const sdp = pc.localDescription?.sdp ?? offer.sdp ?? "";
     const res = await doFetch(url, { method: "POST", headers: { "Content-Type": "application/sdp", ...auth }, body: sdp });
-    if (res.status !== 201) throw new Error(`The stream server answered ${res.status}`);
+    if (res.status !== 201) throw whipRefusal(res.status, await res.text().catch(() => ""));
     const answer = await res.text();
     const loc = res.headers?.get("Location") ?? null;
     resource = loc ? resolveLocation(url, loc) : undefined;
@@ -174,6 +174,17 @@ export async function publishWhip(url: string, stream: MediaStream, token?: stri
       if (resource) void doFetch(resource, { method: "DELETE", headers: auth }).catch(() => {});
     },
   };
+}
+
+/** A WHIP publish the stream server refused with words for the creator (OBS already live, too many phones): `message` is shown as it is. */
+export class WhipRefused extends Error {
+  constructor(readonly reason: "obs_live" | "phone_live" | "phone_cap", message: string) { super(message); this.name = "WhipRefused"; }
+}
+const REFUSAL = /\b(obs_live|phone_live|phone_cap): ([^"\\]{1,200})/;
+/** The proof worker's refusal reaches the phone inside MediaMTX's answer (`authentication failed: server replied with code 401: {"error":"obs_live: ..."}`). */
+export function whipRefusal(status: number, body: string): Error {
+  const m = REFUSAL.exec(body);
+  return m ? new WhipRefused(m[1] as WhipRefused["reason"], m[2]!.trim()) : new Error(`The stream server answered ${status}`);
 }
 
 /** True when the sample or real state has a WHIP endpoint to publish to. */

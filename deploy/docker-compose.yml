@@ -552,6 +552,8 @@ services:
       # The transcoder's password (the same .env value MediaMTX's FFmpeg uses): RTSP publishes to <stream address> are allowed only with it.
       # Required with PROOF_PUBLIC_WHIP; remote-setup.sh generates it once on the box.
       PROOF_MEDIAMTX_TRANSCODER_PASS: ${MEDIAMTX_TRANSCODER_PASS:-}
+      # Phones live at once (each runs one AAC FFmpeg in the mediamtx container, sized to its mem_limit); 0 = no cap.
+      PROOF_MAX_LIVE_WHIP: ${PROOF_MAX_LIVE_WHIP:-10}
       PROOF_PUBLIC_RTMP: ${PROOF_PUBLIC_RTMP:-}
       PROOF_PUBLIC_WHIP: ${PROOF_PUBLIC_WHIP:-}
       PROOF_PUBLIC_HLS: ${PROOF_PUBLIC_HLS:-}
@@ -595,11 +597,14 @@ services:
     # digest is read from a trusted pull.
     image: bluenviron/mediamtx:1.12.3-ffmpeg
     restart: unless-stopped
+    # a small init as PID 1: it reaps the transcode scripts' children (FFmpeg, sed) and passes signals on to MediaMTX
+    init: true
     environment:
       # MediaMTX reads MTX_<KEY> as an override of mediamtx.yml (a list is comma-separated).
       MTX_WEBRTCADDITIONALHOSTS: ${MEDIAMTX_PUBLIC_HOST:-127.0.0.1}
       # The transcoder's password on MediaMTX's own RTSP (user "transcoder", from loopback; the proof worker checks it). remote-setup.sh
-      # generates it once on the box; empty: phone video never reaches viewers (the script refuses to start).
+      # generates it once on the box; empty: phone video never reaches viewers (the script refuses to start). It sits on FFmpeg's command
+      # line, so users of the host can read it with ps; the worker also requires the publish to come from this container's loopback.
       ONAIR_TRANSCODER_PASS: ${MEDIAMTX_TRANSCODER_PASS:-}
     volumes:
       - ./mediamtx.yml:/mediamtx.yml:ro
@@ -612,8 +617,11 @@ services:
     networks: [internal, edge]
     # Remuxing is cheap; each live phone adds one FFmpeg that copies video and encodes one AAC track (a few percent of a core, ~30 MB).
     cpus: 1.0
-    # HLS muxers keep 7 segments of every live path in memory (2 s each) plus WebRTC buffers per viewer, plus ~30 MB per live phone's FFmpeg
+    # HLS muxers keep 7 segments of every live path in memory (2 s each) plus WebRTC buffers per viewer, plus ~45 MB per live phone's FFmpeg:
+    # the proof worker admits at most PROOF_MAX_LIVE_WHIP phones (default 10: ~450 MB of FFmpeg + MediaMTX's own ~150-300 MB). Raise both together.
     mem_limit: 768m
+    # threads and processes: MediaMTX's own few dozen, plus about 8 per live phone (two shells, FFmpeg's threads, sed)
+    pids_limit: 256
     logging: *logging
 
   postgres:

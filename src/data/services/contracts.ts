@@ -187,6 +187,8 @@ export interface ResolverService {
 
 export interface StudioState {
   live: boolean; ingestUrl: string; streamKey?: string;
+  /** MediaMTX takes one encoder at a time: set while the stream server recently refused one because the other ("obs" or "phone") was live. */
+  encoderBlockedBy?: "obs" | "phone";
   bridge?: { game: string; key: string; at: number };
   bond: number; exposure: number; exposureCap: number;
   fees30d: { calls: number; markets: number; coin: number };

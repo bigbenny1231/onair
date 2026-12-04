@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { timingSafeEqual } from "node:crypto";
 import type { Logger } from "./log.js";
 import type { BlobStore, CallRecord } from "./store.js";
-import type { StudioSessions } from "./studio.js";
+import { MEDIA_REFUSALS, type StudioSessions } from "./studio.js";
 import { clientIp, RateLimiter } from "./clientip.js";
 import { InputError, type ProofWorker } from "./worker.js";
 import { isAuthorityAddress } from "./feedkey.js";
@@ -143,8 +143,9 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
       // GET and four Studio POSTs reach this service) and a request that came through a proxy (X-Forwarded-For) is refused outright.
       if (opts.studio && method === "POST" && path === "/mediamtx/auth") {
         if (req.headers["x-forwarded-for"] !== undefined) return json(res, 403, { error: "internal route" });
-        const ok = opts.studio.authorizeMedia((await body(req, 16 * 1024)) as Parameters<StudioSessions["authorizeMedia"]>[0]);
-        return ok ? json(res, 200, { ok: true }) : json(res, 401, { error: "not allowed" });
+        const r = opts.studio.authorizeMediaDetail((await body(req, 16 * 1024)) as Parameters<StudioSessions["authorizeMedia"]>[0]);
+        // MediaMTX hands this body to a refused WHIP client: the reason code leads, then the words the app shows
+        return r.ok ? json(res, 200, { ok: true }) : json(res, 401, { error: r.reason ? `${r.reason}: ${MEDIA_REFUSALS[r.reason]}` : "not allowed" });
       }
 
       // ---- Studio (wallet-signed; see studio.ts)
