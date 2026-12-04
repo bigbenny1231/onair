@@ -143,6 +143,52 @@ export function marketIdFor(houseAuthority: string): bigint {
   return 8_000_000n + BigInt(createHash("sha256").update(`onair-devnet-seed-market:${houseAuthority}`).digest().readUInt32BE(0) % 1_000_000);
 }
 
+/**
+ * The pm-AMM market id of the end-to-end test's short house market (e2e-house-market.ts, local validator only): derived like marketIdFor but in its own
+ * range (9,000,000 up), so it never takes the seeded market's id.
+ */
+export function e2eMarketIdFor(houseAuthority: string): bigint {
+  return 9_000_000n + BigInt(createHash("sha256").update(`onair-e2e-house-market:${houseAuthority}`).digest().readUInt32BE(0) % 1_000_000);
+}
+
+/** The pm-AMM market with id `marketId` and the onair_markets accounts around it (its MarketLink and the per-market authority PDA). */
+export async function houseMarketKeys(client: OnairClient, marketId: bigint): Promise<{ pmMarket: string; link: string; yesMint: string; noMint: string; pmVault: string; pmAuth: string }> {
+  const pmMarket = await client.pda(SEED_PROGRAMS.pmAmm, ["market", u64le(marketId)]);
+  return {
+    pmMarket,
+    link: await client.pda("onair_markets", ["link", base58Decode(pmMarket)]),
+    yesMint: await client.pda(SEED_PROGRAMS.pmAmm, ["yes_mint", base58Decode(pmMarket)]),
+    noMint: await client.pda(SEED_PROGRAMS.pmAmm, ["no_mint", base58Decode(pmMarket)]),
+    pmVault: await client.pda(SEED_PROGRAMS.pmAmm, ["vault", base58Decode(pmMarket)]),
+    pmAuth: await client.pda("onair_markets", ["pm_auth", base58Decode(pmMarket)]),
+  };
+}
+
+/**
+ * Opens a Play house market on `stream`: onair_markets create_market signed by the house authority, followed in the same transaction (the program
+ * requires it) by the Oracle vault's deposit_liquidity of `liquidity` points for the same link, funded by the admin. --seed-markets opens the seeded
+ * market with it; e2e-house-market.ts (local validator only) a short one for the end-to-end test of the house market resolver.
+ */
+export async function openHouseMarket(client: OnairClient, a: {
+  admin: KeyPairSigner; house: KeyPairSigner; houseCreator: string; stream: string; oracle: string; ptsMint: string;
+  marketId: bigint; endTs: number; name: string; segment: number; liquidity: bigint;
+}): Promise<{ pmMarket: string; link: string }> {
+  const { pmMarket, link, yesMint, noMint, pmVault, pmAuth } = await houseMarketKeys(client, a.marketId);
+  const metaOf = (mint: string) => client.pda(SEED_PROGRAMS.tokenMetadata, ["metadata", base58Decode(SEED_PROGRAMS.tokenMetadata), base58Decode(mint)]);
+  // create_market must be followed, in the same transaction, by the Oracle deposit_liquidity for the same link (as in src/dev/seed.ts)
+  const ixs = [
+    await client.ix("onair_markets", "create_market", {
+      market_id: a.marketId, end_ts: BigInt(a.endTs), name: a.name, initial_price_bps: 5000, kind: 0, mode: 0, stream: a.stream, segment: a.segment,
+    }, { creator: a.house, pm_market: pmMarket, collateral_mint: a.ptsMint, yes_mint: yesMint, no_mint: noMint, pm_vault: pmVault, yes_metadata: await metaOf(yesMint), no_metadata: await metaOf(noMint), token_metadata_program: SEED_PROGRAMS.tokenMetadata }),
+    await client.ix("onair_markets", "deposit_liquidity", { amount: a.liquidity }, {
+      admin: a.admin, link, authority: pmAuth, pm_market: pmMarket, collateral_mint: a.ptsMint, pm_vault: pmVault, core_creator: a.houseCreator,
+      stage: await client.pda("onair_markets", ["stage", base58Decode(link)]), oracle_vault: a.oracle, oracle_treasury: await client.pda("quorum_vaults", ["treasury", base58Decode(a.oracle)]),
+    }),
+  ];
+  await client.send(ixs, { payer: a.admin, computeUnits: 1_000_000, lookupTables: await client.ensureLookupTable(a.admin, OnairClient.lookupAddressesFor(ixs)) });
+  return { pmMarket, link };
+}
+
 /** Throwaway funders (one 1,000-point daily claim each) a step needs to add `missing` points. */
 export function fundersFor(missing: bigint): number {
   return missing > 0n ? Number((missing + 1_000n * PTS - 1n) / (1_000n * PTS)) : 0;
@@ -591,29 +637,14 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
         log(why);
       } else {
         const marketId = marketIdFor(house.address);
-        const pmMarket = await client.pda(SEED_PROGRAMS.pmAmm, ["market", u64le(marketId)]);
-        const link = await client.pda("onair_markets", ["link", base58Decode(pmMarket)]);
+        const { pmMarket, link, pmAuth } = await houseMarketKeys(client, marketId);
         if ((await has(pmMarket)) && !(await has(link))) throw new Error(`pm-AMM market id ${marketId} (${pmMarket}) is already used on this cluster by something else; nothing was created`);
-        const yesMint = await client.pda(SEED_PROGRAMS.pmAmm, ["yes_mint", base58Decode(pmMarket)]);
-        const noMint = await client.pda(SEED_PROGRAMS.pmAmm, ["no_mint", base58Decode(pmMarket)]);
-        const pmVault = await client.pda(SEED_PROGRAMS.pmAmm, ["vault", base58Decode(pmMarket)]);
-        const pmAuth = await client.pda("onair_markets", ["pm_auth", base58Decode(pmMarket)]);
-        const metaOf = (mint: string) => client.pda(SEED_PROGRAMS.tokenMetadata, ["metadata", base58Decode(SEED_PROGRAMS.tokenMetadata), base58Decode(mint)]);
-        const oracle = vaults.oracle!;
         let endTs = 0;
         await step(`markets.create_market(house ${SEED.marketSlug}, ${SEED.liquidity / PTS} PTS)`, link, async () => {
           endTs = (await client.now()) + 5 * 86_400;
-          // create_market must be followed, in the same transaction, by the Oracle deposit_liquidity for the same link (as in src/dev/seed.ts)
-          const ixs = [
-            await client.ix("onair_markets", "create_market", {
-              market_id: marketId, end_ts: BigInt(endTs), name: SEED.marketName, initial_price_bps: 5000, kind: 0, mode: 0, stream: houseStreams.botball!, segment: SEED.segment,
-            }, { creator: house, pm_market: pmMarket, collateral_mint: ptsMint, yes_mint: yesMint, no_mint: noMint, pm_vault: pmVault, yes_metadata: await metaOf(yesMint), no_metadata: await metaOf(noMint), token_metadata_program: SEED_PROGRAMS.tokenMetadata }),
-            await client.ix("onair_markets", "deposit_liquidity", { amount: SEED.liquidity }, {
-              admin, link, authority: pmAuth, pm_market: pmMarket, collateral_mint: ptsMint, pm_vault: pmVault, core_creator: houseCreator,
-              stage: await client.pda("onair_markets", ["stage", base58Decode(link)]), oracle_vault: oracle, oracle_treasury: await client.pda("quorum_vaults", ["treasury", base58Decode(oracle)]),
-            }),
-          ];
-          await client.send(ixs, { payer: admin, computeUnits: 1_000_000, lookupTables: await client.ensureLookupTable(admin, OnairClient.lookupAddressesFor(ixs)) });
+          await openHouseMarket(client, {
+            admin, house, houseCreator, stream: houseStreams.botball!, oracle: vaults.oracle!, ptsMint, marketId, endTs, name: SEED.marketName, segment: SEED.segment, liquidity: SEED.liquidity,
+          });
         });
         const linkData = await client.account<{ end_ts: string | number | bigint }>("onair_markets", link, "MarketLink");
         endTs = linkData ? Number(linkData.end_ts) : endTs;
