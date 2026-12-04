@@ -1,6 +1,6 @@
 /** --seed-markets planning (src/devnet/bootstrap-devnet.ts): what it costs, how many daily claims it takes, and the house market's pm-AMM id. */
 import { describe, expect, it } from "vitest";
-import { fundersFor, marketIdFor, mergeSeeded, SEED_MARKETS, seedMarketsCost, vaultDepositSettled } from "../src/devnet/bootstrap-devnet.ts";
+import { e2eMarketIdFor, fundersFor, marketIdFor, mergeSeeded, SEED_MARKETS, seedMarketsCost, vaultDepositSettled } from "../src/devnet/bootstrap-devnet.ts";
 import { PTS } from "../src/dev/local.ts";
 import { readFileSync } from "node:fs";
 import { SEED, seedQuestion } from "../src/dev/seed.ts";
@@ -30,6 +30,15 @@ describe("seed markets plan", () => {
     expect(a).toBe(marketIdFor("AjQFFgm2ThUTJwcraEjeWe99fDVy2FFNPVSot2EgQAE1"));
     expect(a).not.toBe(marketIdFor("7aEyu1PA6NpJyK2cxK3zT2tf2krn2VyEKWYddy6EVS1d"));
     expect(a >= 8_000_000n && a < 9_000_000n).toBe(true);
+  });
+
+  it("gives the e2e run's short house market its own id range, never the seeded market's", () => {
+    for (const h of ["AjQFFgm2ThUTJwcraEjeWe99fDVy2FFNPVSot2EgQAE1", "7aEyu1PA6NpJyK2cxK3zT2tf2krn2VyEKWYddy6EVS1d"]) {
+      const e = e2eMarketIdFor(h);
+      expect(e).toBe(e2eMarketIdFor(h));
+      expect(e >= 9_000_000n && e < 10_000_000n).toBe(true);
+      expect(e).not.toBe(marketIdFor(h));
+    }
   });
 });
 
