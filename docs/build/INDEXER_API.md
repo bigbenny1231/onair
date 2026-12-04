@@ -94,11 +94,32 @@ seconds from `MarkPoked` events. Wave 1h adds `oiCap`, `oiLong`, `oiShort`, `sid
 and `room: { long, short }`, all in the market's units like `oi`. `oiCap` is 1% of the pool depth at the
 cut; a side may carry up to 2 x oiCap x its price (YES for long, NO for short), so `room` is that cap
 minus the side's open notional at the current mark (0 when full; opens past it are refused
-`OpenInterestCap`).
+`OpenInterestCap`). `twapSecs` is `PerpMarket.twap_window_secs` (the window the mark averages pm-AMM spot over; null when
+unset), `markEverySecs` the median gap between the last 21 `MarkPoked` samples (null with fewer than three), and
+`lastMarkAt` (ms) `PerpMarket.last_mark_ts` (null before the first mark).
 
-`Coin`: `{ sym, mint, name, creatorId, hue, pitch, supply, maxSupply, holders, change24h, perks,
-votes: [{ id, q, options, split, endsIn, spawnsMarket }], fund?: { title, raised, goal, backers },
-topHolders }`. Supply, holders and top holders come from meta (the curve pool is not indexed).
+`Coin`: `{ sym, mint, name, creatorId, hue, pitch, supply, maxSupply, holders, holdersSource?, holdersAt?,
+change24h, changeBasis?, changeSince?, price?, priceAt?, perks, votes: [{ id, q, options, split, endsIn, spawnsMarket }],
+fund?: { title, raised, goal, backers }, topHolders }`. Holders, top holders, price and change are read off the chain by the
+coin-stats loop (`src/coin-stats.ts`, table `coin_stats` / `coin_prices`; `INDEXER_COIN_STATS_MS`, default 60 000, 0 = off;
+`INDEXER_COIN_SAMPLE_SECS`, default 300):
+
+- `holders`: wallets holding the coin, from the mint's token accounts (Show Coins are Token-2022: `getProgramAccounts` on the
+  mint's owner program with a memcmp on the mint at offset 0; the classic Token program adds dataSize 165). An account counts
+  when it is initialized or frozen with amount > 0 and its owner is an on-curve key; off-curve owners (program addresses: the
+  DBC pool's base vault, the DAMM vault, the holder fund, vote escrows) are left out, and the pool's base vault and
+  `Coin.damm_base_vault` are left out by address too. Tokens locked in a holder vote (`VoteLock`) or staked against a spend vote
+  (`VetoStake`) are counted for the voter / vetoer. A wallet counts once. `holdersSource` is `"chain"` (this count) or `"meta"`
+  (numbers an admin published, only when the chain has not been read); `holders: null` = unknown, `0` = nobody holds any.
+  `topHolders`: the ten largest, `{ wallet, name, amount }` with `amount` in millions of tokens. A coin's holders are read again
+  when its pool's sqrt price moved (a swap; the DBC program itself is not followed), on an onair_coins vote / veto event, and at
+  least every 5 minutes; a failing read backs off per mint (doubling from one pass up to 30 minutes).
+- `price`: SOL-equivalent per whole token from the DBC pool's sqrt price, `(sqrtPrice / 2^64)^2 x 10^decimals / quotePerSol`
+  (Play 1e8, Real 1e9: the app's `coinCurve.ts priceAtSqrt`); absent once the pool migrated.
+- `change24h` (percent): `(price now - price then) / price then`. `changeBasis: "24h"` measures against the stored sample
+  nearest to 24 h ago (within an hour); a coin younger than 24 h is measured since launch against the price at the pool
+  config's `sqrt_start_price` (`changeBasis: "since_launch"`). `changeSince` (ms) is the reference time. `null` when the
+  indexer has no sample that old, the current price is over 15 minutes old, or the pool migrated.
 
 `Vault`: `{ id, kind, name, tagline, navChange30d, tvl, agents, quorum: [threshold, signers], risk,
 drawdown, alloc: [[label, amount]], series, log: [[hh:mm:ss, text]], mode, paused }`. `kind` is the

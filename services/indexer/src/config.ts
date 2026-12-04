@@ -14,6 +14,9 @@ export interface IndexerConfig {
   programIds?: ProgramIds;
   backfillLimit: number;
   finalityMs: number;
+  /** Show Coin stats loop period (ms, 0 = off) and seconds between stored price samples (src/coin-stats.ts). */
+  coinStatsMs: number;
+  coinSampleSecs: number;
   wsMaxPerIp: number;
   trustProxy: boolean;
   /** INDEXER_FOLLOWS_PUBLIC=true: GET /v1/follows/:wallet and the follows:<wallet> topic are public again (default: private, read with a session token). */
@@ -65,6 +68,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): IndexerConfig 
     programIds: env.ONAIR_PROGRAM_IDS ? (JSON.parse(env.ONAIR_PROGRAM_IDS) as ProgramIds) : undefined,
     backfillLimit: Number(env.INDEXER_BACKFILL_LIMIT ?? 20000),
     finalityMs: Number(env.INDEXER_FINALITY_MS ?? 4000),
+    /** Show Coin stats pass (holders, price samples); 0 turns the loop off. */
+    coinStatsMs: Math.max(0, Number(env.INDEXER_COIN_STATS_MS ?? 60_000) || 0),
+    /** Seconds between stored price samples of a coin (the 24 h change reads them). */
+    coinSampleSecs: posInt(env.INDEXER_COIN_SAMPLE_SECS, 300),
     wsMaxPerIp: Number(env.INDEXER_WS_MAX_PER_IP ?? 20),
     trustProxy: env.INDEXER_TRUST_PROXY !== "false",
     followsPublic: env.INDEXER_FOLLOWS_PUBLIC === "true",
