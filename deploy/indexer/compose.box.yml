@@ -33,7 +33,7 @@ services:
       SOLANA_RPC_URL: ${HOUSE_SOLANA_RPC_URL:-${SOLANA_RPC_URL:-}}
   keeper:
     environment:
-      KEEPER_POKE_MS: ${KEEPER_POKE_MS:-15000}
+      KEEPER_POKE_MS: ${KEEPER_POKE_MS:-3000}
   relay:
     environment:
       HOUSE_VIEWERS_TOKEN: ${HOUSE_VIEWERS_TOKEN:-}

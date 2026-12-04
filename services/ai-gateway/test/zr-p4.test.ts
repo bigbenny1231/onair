@@ -356,3 +356,13 @@ describe("headline chess: a long viewer comment", () => {
     expect(calls).toBe(1);
   });
 });
+
+describe("coach pick: a long reason", () => {
+  it("is cut to 90 characters and the card is kept", async () => {
+    const g = makeGateway({ anthropic: answer({ card: "Press", reason: "B".repeat(150) }) });
+    const r = (await g.gateway.run("coach_pick", { matchId: "m", window: 1, team: "red", persona: "Coach", cards: ["Press", "Counter"], state: {} }, { requestId: "long-reason" })) as unknown as { status: string; output: { card: string; reason: string } };
+    expect(r.status).toBe("ok");
+    expect(r.output.card).toBe("Press");
+    expect([...r.output.reason].length).toBe(90);
+  });
+});

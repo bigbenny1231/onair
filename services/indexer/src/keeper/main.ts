@@ -24,9 +24,11 @@ const keeper = new Keeper({
   closeEveryPasses: num(env.KEEPER_CLOSE_EVERY_PASSES, 15),
   slowEveryPasses: num(env.KEEPER_SLOW_EVERY, 1),
   withdrawBatch: num(env.KEEPER_WITHDRAW_BATCH, 5),
+  // One poke per perp about this often (a trade needs a landed sample at least every 5 s over the last 15 s).
+  pokeEverySecs: Math.max(1, num(env.KEEPER_POKE_MS, 3000) / 1000),
 });
 const ac = new AbortController();
 for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => ac.abort());
 log("keeper running", { signer: signer.address, everyMs: Number(env.KEEPER_INTERVAL_MS ?? 2000) });
-const pokeMs = Number(env.KEEPER_POKE_MS ?? 5000);
+const pokeMs = num(env.KEEPER_POKE_MS, 3000);
 await Promise.all([runKeeper(keeper, Number(env.KEEPER_INTERVAL_MS ?? 2000), ac.signal, log), pokeMs > 0 ? runPokes(keeper, pokeMs, ac.signal, log) : Promise.resolve()]);
