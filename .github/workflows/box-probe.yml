@@ -1,0 +1,27 @@
+# Throwaway reachability probe of the devnet box's media ports from a GitHub runner (no secrets). Not for main.
+name: box-probe
+on:
+  push:
+    branches: [box-probe]
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: TCP ports
+        run: |
+          for p in 443 1955 8189; do
+            if timeout 6 bash -c "</dev/tcp/5.161.243.156/$p"; then echo "tcp $p OPEN"; else echo "tcp $p CLOSED/FILTERED"; fi
+          done
+      - name: UDP 8189 STUN binding (no credentials; ICE agents may ignore it)
+        run: |
+          python3 - <<'PY'
+          import os, socket, struct
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(4)
+          tid = os.urandom(12)
+          s.sendto(struct.pack("!HHI", 0x0001, 0, 0x2112A442) + tid, ("5.161.243.156", 8189))
+          try:
+              d, a = s.recvfrom(2048); print("udp 8189 answered", len(d), "bytes, type", hex(struct.unpack("!H", d[:2])[0]))
+          except socket.timeout:
+              print("udp 8189: no answer (expected for an ICE agent without credentials; not conclusive)")
+          PY
