@@ -2,22 +2,16 @@ name: box-probe
 on: { push: { branches: [box-probe] } }
 permissions: { contents: read }
 jobs:
-  chrome:
+  v6cand:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      BOX: https://5-161-243-156.sslip.io
-      ADDR: HoMbi5QDC5sqT4PVsqyz7YjVBhyCxyzghXgL22MDNwR2
-      KEY: 2Dky8yfwMz6IKrge4DoWgpbL
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
-      - run: google-chrome --version && mkdir -p "$RUNNER_TEMP/p" && cp scripts/ci/media/chrome-whip.mjs "$RUNNER_TEMP/p/" && cd "$RUNNER_TEMP/p" && echo '{"type":"module","private":true}' > package.json && npm install --no-audit --no-fund --silent playwright-core@1.49.1
-      - name: probe
+      - name: does MediaMTX announce an IPv6 additional host, with ports published on all addresses?
         run: |
-          frames() { curl -s -m 5 "$BOX/proof/studio/streams/$KEY" | grep -o '"frames":[0-9]*'; }
-          run() { echo "== $1 (before: $(frames))"; (cd "$RUNNER_TEMP/p" && LABEL="$1" WHIP_URL="$BOX/whip/src/$ADDR/whip" WHIP_TOKEN="publisher:$KEY" HOLD_S=20 timeout 90 node chrome-whip.mjs) || echo "[$1] script exit $?"; echo "== $1 (after: $(frames)) hls: $(curl -s -m 5 -o /dev/null -w %{http_code} $BOX/hls/$ADDR/index.m3u8)"; sleep 6; }
-          run "udp-open"
-          sudo iptables -I OUTPUT -p udp -d 5.161.243.156 -j DROP
-          run "udp-blocked"
-          sudo iptables -I OUTPUT -p tcp -d 5.161.243.156 --dport 8189 -j REJECT
-          run "udp-and-tcp8189-blocked"
+          docker run -d --name m -e MTX_WEBRTCADDITIONALHOSTS=203.0.113.7,2001:db8::7 -e MTX_WEBRTCLOCALUDPADDRESS=:8189 -e MTX_WEBRTCLOCALTCPADDRESS=:8189 -e MTX_WEBRTCIPSFROMINTERFACES=no \
+            -p 8889:8889 -p 8189:8189/udp -p 8189:8189/tcp bluenviron/mediamtx:1.12.3-ffmpeg
+          sleep 3; docker ps --format '{{.Ports}}'
+          offer=$(printf 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=sendonly\r\na=ice-ufrag:abcd\r\na=ice-pwd:abcdefghijklmnopqrstuvwx\r\na=fingerprint:sha-256 AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99\r\na=setup:actpass\r\na=rtcp-mux\r\na=rtpmap:102 H264/90000\r\na=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n')
+          curl -s -X POST -H 'content-type: application/sdp' --data-binary "$offer" http://127.0.0.1:8889/cam/whip | grep -a candidate || true
+          docker logs m 2>&1 | tail -5
