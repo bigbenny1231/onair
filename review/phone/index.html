@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>phone</title>
+<style>body{margin:0;font:10px monospace}#o{white-space:pre-wrap;padding:4px;background:#ffd;height:24vh;overflow:auto}iframe{border:0;width:100%;height:76vh}</style>
+<div id="o"></div><iframe id="f" src="/onair/#/studio"></iframe>
+<script>
+const o=document.getElementById("o");const L=(...a)=>{o.textContent+=new Date().toISOString().slice(11,19)+" "+a.map(x=>typeof x==="string"?x:JSON.stringify(x)).join(" ")+"\n";o.scrollTop=1e9};
+const f=document.getElementById("f");
+function fake(w){const c=w.document.createElement("canvas");c.width=640;c.height=360;const g=c.getContext("2d");let i=0;setInterval(()=>{g.fillStyle=`hsl(${(i++*7)%360},70%,50%)`;g.fillRect(0,0,640,360);g.fillStyle="#fff";g.font="48px sans-serif";g.fillText("probe "+i,40,180)},66);
+ const s=c.captureStream(15);try{const ac=new w.AudioContext();const osc=ac.createOscillator();const d=ac.createMediaStreamDestination();osc.connect(d);osc.start();s.addTrack(d.stream.getAudioTracks()[0])}catch(e){L("audio fail",String(e))}return s}
+function patch(){const w=f.contentWindow;if(!w||!w.navigator||w.__p)return;w.__p=1;
+ if(w.navigator.mediaDevices)w.navigator.mediaDevices.getUserMedia=async(c)=>{L("gUM",c);return fake(w)};
+ const of=w.fetch.bind(w);w.fetch=async(u,init)=>{const url=String(u.url||u);const r=await of(u,init);if(/whip|studio|hls/.test(url)){let t="";try{t=(await r.clone().text()).slice(0,140)}catch{}L("fetch",(init&&init.method)||"GET",url.replace(/^https:\/\/[^/]+/,""),r.status,url.includes("/whip")?t.split("\n").filter(l=>/candidate|m=|a=rtpmap:(96|97|98|99|100|102|103|104|105|106|107|108|109|111|127)/.test(l)).join(" | "):t)}return r};
+ const P=w.RTCPeerConnection;w.RTCPeerConnection=function(...a){const pc=new P(...a);L("pc new");["connectionstatechange","iceconnectionstatechange","icegatheringstatechange"].forEach(e=>pc.addEventListener(e,()=>L(e,pc.connectionState,pc.iceConnectionState,pc.iceGatheringState)));pc.addEventListener("icecandidate",ev=>ev.candidate&&L("local cand",ev.candidate.candidate.slice(0,90)));
+  setInterval(async()=>{if(pc.connectionState==="closed")return;try{const st=await pc.getStats();st.forEach(r=>{if(r.type==="outbound-rtp")L("out",r.kind,r.bytesSent,r.packetsSent,r.encoderImplementation||"");if(r.type==="candidate-pair"&&r.nominated)L("pair",r.state,r.bytesSent)})}catch{}},5000);return pc};w.RTCPeerConnection.prototype=P.prototype;
+ L("patched")}
+setInterval(patch,300);f.addEventListener("load",()=>{f.contentWindow.__p=0;patch()});
+</script>
