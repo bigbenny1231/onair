@@ -37,6 +37,9 @@ export function publishedPerks(v: unknown): PerkTier[] {
 export const HOLD_LEVELS = [1000, 10000, 100000];
 const CATEGORIES: readonly Category[] = ["IRL", "Gaming", "Game Shows", "Live TV", "Sports", "Music"];
 const GRADES: readonly ProofGrade[] = ["F", "C", "R", "M"];
+/** A creator stream with no grade on file is proven the way its category is (the Studio's own rule, creatorProfile.ts): a camera stream by Proof
+ *  of Moment, a game show by committed answers, a game by its signed feed. */
+export const gradeForCategory = (category: string | undefined): ProofGrade => (category === "Game Shows" ? "C" : category === "Gaming" ? "F" : "M");
 const short = (a: string) => (a.length > 9 ? `${a.slice(0, 4)}…${a.slice(-4)}` : a);
 const clip = (s: unknown, n: number) => (typeof s === "string" ? s.trim().slice(0, n) : "");
 /** A hue the indexer serves as "0".."359" (or a css colour) as a css colour. */
@@ -118,7 +121,7 @@ export function mergeIndexed(into: Fixtures, catalog: DynCatalog, rows: DynStrea
       id: e.id, title: clip(row.title, 60) || `${handle} live`, creatorId, category: (CATEGORIES as readonly string[]).includes(row.category ?? "") ? (row.category as Category) : "IRL",
       // the creator's live video: MediaMTX's HLS playlist for this stream address (empty without VITE_HLS_BASE: the poster)
       kind: "creator", renderer: "livekit", video: hlsUrlFor(row.id), poster: `${import.meta.env?.BASE_URL ?? "/"}media/night-market.jpg`, viewers: have?.viewers ?? 0,
-      ...(coin ? { coin } : {}), tagline: clip(row.tagline, 140), markets: Number(row.markets) || 0, segment: clip(row.segment, 40) || "Live", grade: (GRADES as readonly string[]).includes(row.grade ?? "") ? (row.grade as ProofGrade) : "F",
+      ...(coin ? { coin } : {}), tagline: clip(row.tagline, 140), markets: Number(row.markets) || 0, segment: clip(row.segment, 40) || "Live", grade: (GRADES as readonly string[]).includes(row.grade ?? "") ? (row.grade as ProofGrade) : gradeForCategory(row.category),
     };
     if (have) {
       const before = JSON.stringify([have.title, have.category, have.coin, have.tagline, have.grade, have.video]);

@@ -18,6 +18,8 @@ const MARKET_STATUS_NAMES = ["open", "resolved", "void", "collected"] as const;
 /** onair_markets VOID_REFUND_SECS: a void market refunds YES / NO for 7 days from max(end_ts, void_at). */
 const VOID_REFUND_SECS = 7 * 24 * 3600;
 const GRADES = ["F", "C", "R", "M"] as const;
+/** The grade a creator stream with none on file is shown with, from its category (the app's Studio rule): game shows C, gaming F, the rest M. */
+const creatorGrade = (category: string): string => (category === "Game Shows" ? "C" : category === "Gaming" ? "F" : "M");
 const VAULT_NAMES = ["Sentinel", "Oracle", "Tempo", "Herald"] as const;
 const VAULT_TAGLINES = ["Seeds both sides of new calls", "Liquidity for segment markets", "Counterparty for turbo perps", "Holder funds and fee sweeps"];
 const ACTIONS = ["transfer", "unpause", "mark_nav", "set_allowance"];
@@ -294,7 +296,8 @@ export class Views {
       tagline: (m?.tagline as string) ?? "",
       markets,
       segment: (m?.segment as string) ?? `Call ${n(d.next_call)}`,
-      grade: (m?.grade as string) ?? (house ? "R" : "F"),
+      // no grade on file: a house channel replays its checkpoints; a creator stream is proven the way its category is (camera streams by Proof of Moment)
+      grade: (m?.grade as string) ?? (house ? "R" : creatorGrade((m?.category as string) ?? "IRL")),
       ...(m?.bust ? { bust: m.bust } : {}),
       mode: n(d.mode) === 0 ? "play" : "real",
       voidGateUntil: voidGateUntil(d),

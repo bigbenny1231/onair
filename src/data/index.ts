@@ -202,12 +202,43 @@ function readRecentCall(id: string): Promise<void> {
   }
   return p;
 }
+/** How long a creator's HLS playlist that answered keeps the stream on air (the playlist is read again every 15 s while it is on screen). */
+export const VIDEO_SEEN_MS = 30_000;
+const videoSeen = new Map<string, { live: boolean; read: number }>();
+const videoReads = new Map<string, Promise<void>>();
+/**
+ * Read a creator stream's HLS playlist (MediaMTX lists it only while video is coming in): a creator who streams with no call open is on air too.
+ * Shared by every tile that shows the stream, at most every 10 s.
+ */
+function readVideo(id: string, url: string | undefined): Promise<void> {
+  if (!url || !/\.m3u8(?:[?#]|$)/i.test(url) || typeof fetch !== "function") return Promise.resolve();
+  const seen = videoSeen.get(id);
+  if (seen && Date.now() - seen.read < 10_000) return Promise.resolve();
+  let p = videoReads.get(id);
+  if (!p) {
+    // a playlist that hangs (MediaMTX still cutting its first segment) counts as not yet live after 5 s
+    const ctl = typeof AbortController === "function" ? new AbortController() : undefined;
+    const timer = ctl ? setTimeout(() => ctl.abort(), 5_000) : undefined;
+    p = fetch(url, { cache: "no-store", ...(ctl ? { signal: ctl.signal } : {}) })
+      .then(async (r) => { const live = r.ok && (await r.text()).trimStart().startsWith("#EXTM3U"); videoSeen.set(id, { live, read: Date.now() }); },
+        () => { videoSeen.set(id, { live: false, read: Date.now() }); })
+      .finally(() => { if (timer) clearTimeout(timer); videoReads.delete(id); });
+    videoReads.set(id, p);
+  }
+  return p;
+}
+/** Read what tells whether a stream is on air: its newest call, and for a creator stream its live video. */
+export function readLive(s: Pick<Stream, "id" | "kind"> & { video?: string }): Promise<void> {
+  return Promise.all([readRecentCall(s.id), s.kind === "creator" ? readVideo(s.id, s.video) : undefined]).then(() => undefined);
+}
 /** Whether a stream is on air right now, from what actually runs (pure: used by useOnAir and tests). */
-export function onAirNow(s: Pick<Stream, "id" | "kind">, at = Date.now()): boolean {
+export function onAirNow(s: Pick<Stream, "id" | "kind"> & { video?: string }, at = Date.now()): boolean {
   if (DATA_SOURCE !== "solana") return true; // the mock engine runs every stream
   if (s.kind === "house" && api.house.online?.(s.id)) return true; // the house feed is flowing
   const st = api.studio.state();
   if (st.live && (st.streamId === s.id || api.studio.own()?.stream.id === s.id)) return true; // your own stream: the proof worker sees frames
+  const v = s.kind === "creator" ? videoSeen.get(s.id) : undefined;
+  if (v?.live && at - v.read < VIDEO_SEEN_MS) return true; // a creator's video is coming in (MediaMTX lists its playlist)
   const c = callSeen.get(s.id);
   return !!c && (c.open || (c.at > 0 && at - c.at < RECENT_CALL_MS)); // an open call, or one in the last 10 minutes
 }
@@ -215,20 +246,23 @@ export function onAirNow(s: Pick<Stream, "id" | "kind">, at = Date.now()): boole
  * Live status of a stream: in solana mode a house channel is on air while its house feed flows, a creator stream while the indexer shows an
  * open or recent call (or, for your own stream, while the proof worker has your session). Everything else is off air. Mock: always on air.
  */
-export function useOnAir(s: Pick<Stream, "id" | "kind"> | undefined): boolean {
-  const id = s?.id, kind = s?.kind;
-  const read = () => (id && kind ? onAirNow({ id, kind }) : false);
+export function useOnAir(s: (Pick<Stream, "id" | "kind"> & { video?: string }) | undefined): boolean {
+  const id = s?.id, kind = s?.kind, video = s?.video;
+  const read = () => (id && kind ? onAirNow({ id, kind, video }) : false);
   const [on, set] = useState(read);
   useEffect(() => {
     set(read());
     if (!id || DATA_SOURCE !== "solana") return;
     let live = true;
-    const poll = () => { if (typeof document !== "undefined" && document.hidden) return; void readRecentCall(id).then(() => live && set(read())); };
+    const poll = () => { if (typeof document !== "undefined" && document.hidden) return; void readLive({ id, kind: kind!, video }).then(() => live && set(read())); };
     poll();
     const tick = setInterval(() => set(read()), 1000);
     const fetchT = setInterval(poll, 15_000);
-    return () => { live = false; clearInterval(tick); clearInterval(fetchT); };
-  }, [id, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+    // back from a hidden tab: read again at once rather than up to 15 s later (the last reading may have gone stale meanwhile)
+    const onShow = () => poll();
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onShow);
+    return () => { live = false; clearInterval(tick); clearInterval(fetchT); if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onShow); };
+  }, [id, kind, video]); // eslint-disable-line react-hooks/exhaustive-deps
   return on;
 }
 
@@ -239,11 +273,12 @@ export function useOnAirCount(list: Stream[]): number {
   useEffect(() => {
     set(count());
     if (DATA_SOURCE !== "solana") return;
-    const fetchAll = () => { if (!(typeof document !== "undefined" && document.hidden)) for (const s of list) void readRecentCall(s.id); };
+    const fetchAll = () => { if (!(typeof document !== "undefined" && document.hidden)) for (const s of list) void readLive(s); };
     fetchAll();
     const tick = setInterval(() => set(count()), 2000);
     const fetchT = setInterval(fetchAll, 15_000);
-    return () => { clearInterval(tick); clearInterval(fetchT); };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", fetchAll);
+    return () => { clearInterval(tick); clearInterval(fetchT); if (typeof document !== "undefined") document.removeEventListener("visibilitychange", fetchAll); };
   }, [list, list.length]); // eslint-disable-line react-hooks/exhaustive-deps
   return n;
 }

@@ -631,7 +631,9 @@ services:
     cpus: 1.0
     # HLS muxers keep 7 segments of every live path in memory (2 s each) plus WebRTC buffers per viewer, plus ~45 MB per live phone's FFmpeg:
     # the proof worker admits at most PROOF_MAX_LIVE_WHIP phones (default 10: ~450 MB of FFmpeg + MediaMTX's own ~150-300 MB). Raise both together.
-    mem_limit: 768m
+    # hlsAlwaysRemux (deploy/mediamtx.yml) gives every live path a muxer from the start, the phone's hidden src/ path too: ~4-8 MB each, so
+    # up to ~80 MB more with 10 phones.
+    mem_limit: 896m
     # threads and processes: MediaMTX's own few dozen, plus about 8 per live phone (two shells, FFmpeg's threads, sed)
     pids_limit: 256
     logging: *logging

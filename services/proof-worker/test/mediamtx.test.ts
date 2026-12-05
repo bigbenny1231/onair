@@ -59,7 +59,7 @@ describe("MediaMTX ingest: the session response", () => {
       kind: "mediamtx",
       streamId: r.streamId,
     });
-    expect(started[0]!.source).toEqual({ kind: "url", url: `rtsp://mediamtx:8554/${stream}`, retryMaxMs: 5000 });
+    expect(started[0]!.source).toEqual({ kind: "url", url: `rtsp://mediamtx:8554/${stream}`, retryMaxMs: 2000 });
     // the HLS URL is public and derivable from the stream address alone: it carries no secret
     expect(String(r.hlsUrl)).not.toContain(key);
     expect(String(r.whipUrl)).not.toContain(key);
@@ -433,7 +433,7 @@ describe("studio sessions survive a restart (studio-sessions.json)", () => {
     const b = fakeWorker();
     const after = new StudioSessions({ worker: b.worker, ingress: mediamtxIngress(MTX), feedKeys: [], coreProgram: CORE, sessionFile });
     expect(await after.restore()).toBe(1);
-    expect(b.started).toEqual([{ streamId: r.streamId, creator: a.started[0]!.creator, source: { kind: "url", url: `rtsp://mediamtx:8554/${stream}`, retryMaxMs: 5000 } }]);
+    expect(b.started).toEqual([{ streamId: r.streamId, creator: a.started[0]!.creator, source: { kind: "url", url: `rtsp://mediamtx:8554/${stream}`, retryMaxMs: 2000 } }]);
     expect(after.info(r.streamKey)).toMatchObject({ streamId: r.streamId, stream });
     expect(after.authorizeMedia({ action: "publish", protocol: "rtmp", path: stream, password: r.streamKey })).toBe(true);
     // stop works on the restored session
