@@ -216,10 +216,13 @@ function readVideo(id: string, url: string | undefined): Promise<void> {
   if (seen && Date.now() - seen.read < 10_000) return Promise.resolve();
   let p = videoReads.get(id);
   if (!p) {
-    p = fetch(url, { cache: "no-store" })
+    // a playlist that hangs (MediaMTX still cutting its first segment) counts as not yet live after 5 s
+    const ctl = typeof AbortController === "function" ? new AbortController() : undefined;
+    const timer = ctl ? setTimeout(() => ctl.abort(), 5_000) : undefined;
+    p = fetch(url, { cache: "no-store", ...(ctl ? { signal: ctl.signal } : {}) })
       .then(async (r) => { const live = r.ok && (await r.text()).trimStart().startsWith("#EXTM3U"); videoSeen.set(id, { live, read: Date.now() }); },
         () => { videoSeen.set(id, { live: false, read: Date.now() }); })
-      .finally(() => videoReads.delete(id));
+      .finally(() => { if (timer) clearTimeout(timer); videoReads.delete(id); });
     videoReads.set(id, p);
   }
   return p;
@@ -255,7 +258,10 @@ export function useOnAir(s: (Pick<Stream, "id" | "kind"> & { video?: string }) |
     poll();
     const tick = setInterval(() => set(read()), 1000);
     const fetchT = setInterval(poll, 15_000);
-    return () => { live = false; clearInterval(tick); clearInterval(fetchT); };
+    // back from a hidden tab: read again at once rather than up to 15 s later (the last reading may have gone stale meanwhile)
+    const onShow = () => poll();
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onShow);
+    return () => { live = false; clearInterval(tick); clearInterval(fetchT); if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onShow); };
   }, [id, kind, video]); // eslint-disable-line react-hooks/exhaustive-deps
   return on;
 }
@@ -271,7 +277,8 @@ export function useOnAirCount(list: Stream[]): number {
     fetchAll();
     const tick = setInterval(() => set(count()), 2000);
     const fetchT = setInterval(fetchAll, 15_000);
-    return () => { clearInterval(tick); clearInterval(fetchT); };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", fetchAll);
+    return () => { clearInterval(tick); clearInterval(fetchT); if (typeof document !== "undefined") document.removeEventListener("visibilitychange", fetchAll); };
   }, [list, list.length]); // eslint-disable-line react-hooks/exhaustive-deps
   return n;
 }

@@ -437,7 +437,7 @@ test("MediaMTX: pinned image, bounded memory, config mounted, publish auth asked
   const m = svc(compose, "mediamtx");
   // the -ffmpeg variant (Alpine + FFmpeg) of an exact version: a phone's Opus audio is re-encoded to AAC inside the container
   assert.match(m, /image: bluenviron\/mediamtx:\d+\.\d+\.\d+-ffmpeg\n/, "pinned to an exact version, FFmpeg variant");
-  assert.match(m, /mem_limit: 768m/);
+  assert.match(m, /mem_limit: 896m/);
   assert.match(m, /cpus: 1\.0/);
   // an init as PID 1 reaps the transcode scripts' children; threads and processes are bounded
   assert.match(m, /\n    init: true\n/);
