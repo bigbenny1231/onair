@@ -65,7 +65,9 @@ hlsAddress: :8888
 hlsEncryption: no
 hlsAllowOrigin: '*'
 hlsTrustedProxies: []
-hlsAlwaysRemux: no
+# Each live stream's HLS muxer runs from the moment video arrives, not from the first viewer's request: the first viewer (and the app's
+# on-air check, which reads the playlist) gets the stream at once instead of a 404 while the muxer cuts its first segments.
+hlsAlwaysRemux: yes
 hlsVariant: fmp4
 hlsSegmentCount: 7
 hlsSegmentDuration: 2s

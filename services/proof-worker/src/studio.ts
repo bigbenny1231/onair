@@ -293,8 +293,9 @@ export function mediamtxIngress(o: { rtspBase: string; publicRtmp: string; publi
       obs: { server, streamKey: "" },
       ...(o.publicWhip ? { whipUrl: `${o.publicWhip}/${MEDIAMTX_SRC_PREFIX}${path}/whip`, whipToken: `${MEDIAMTX_USER}:${key}` } : {}),
       ...(o.publicHls ? { hlsUrl: `${o.publicHls}/${path}/index.m3u8` } : {}),
-      // the path may have no publisher yet (OBS not started): retried every few seconds rather than backing off to a minute
-      source: { kind: "url", url: `${o.rtspBase}/${path}`, retryMaxMs: 5000 },
+      // the path may have no publisher yet (OBS not started, or the phone's AAC republish still starting): retried every 2 s at most, so a
+      // creator's first frames are read soon after the video reaches MediaMTX
+      source: { kind: "url", url: `${o.rtspBase}/${path}`, retryMaxMs: 2000 },
       persist: {},
       close: async () => undefined,
       // the publisher was let in while the session lived: once it ends, it is kicked (it cannot come back: its key no longer matches a session).
