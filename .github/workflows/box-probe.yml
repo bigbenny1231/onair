@@ -13,5 +13,6 @@ jobs:
             -p 8889:8889 -p 8189:8189/udp -p 8189:8189/tcp bluenviron/mediamtx:1.12.3-ffmpeg
           sleep 3; docker ps --format '{{.Ports}}'
           offer=$(printf 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=sendonly\r\na=ice-ufrag:abcd\r\na=ice-pwd:abcdefghijklmnopqrstuvwx\r\na=fingerprint:sha-256 AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99\r\na=setup:actpass\r\na=rtcp-mux\r\na=rtpmap:102 H264/90000\r\na=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n')
+          mkdir -p /tmp/w && cp scripts/ci/media/offer-cands.mjs /tmp/w/ && cd /tmp/w && echo '{"type":"module"}' > package.json && npm i --silent werift@0.27.0 && WHIP_URL=http://127.0.0.1:8889/cam/whip node offer-cands.mjs; cd -
           curl -s -X POST -H 'content-type: application/sdp' --data-binary "$offer" http://127.0.0.1:8889/cam/whip | grep -a candidate || true
           docker logs mtx1 2>&1 | tail -5

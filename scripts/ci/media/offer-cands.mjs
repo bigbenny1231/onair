@@ -1,0 +1,10 @@
+import { MediaStreamTrack, RTCPeerConnection, RTCRtpCodecParameters } from "werift";
+const pc = new RTCPeerConnection({ codecs: { video: [new RTCRtpCodecParameters({ mimeType: "video/H264", clockRate: 90000, parameters: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f" })], audio: [new RTCRtpCodecParameters({ mimeType: "audio/opus", clockRate: 48000, channels: 2 })] } });
+pc.addTransceiver(new MediaStreamTrack({ kind: "video" }), { direction: "sendonly" });
+pc.addTransceiver(new MediaStreamTrack({ kind: "audio" }), { direction: "sendonly" });
+await pc.setLocalDescription(await pc.createOffer());
+await new Promise((s) => setTimeout(s, 1500));
+const r = await fetch(process.env.WHIP_URL, { method: "POST", headers: { "content-type": "application/sdp" }, body: pc.localDescription.sdp });
+const b = await r.text();
+console.log("status", r.status); console.log(b.split(/\r?\n/).filter((l) => /candidate/.test(l)).join("\n") || b.slice(0, 300));
+process.exit(0);
