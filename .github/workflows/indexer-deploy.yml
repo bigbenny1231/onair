@@ -173,6 +173,12 @@ jobs:
             if body=$(curl -fsS --max-time 10 "$INDEXER_URL/healthz"); then echo "$body"; echo "indexer: $INDEXER_URL"; exit 0; fi
             sleep 10
           done
+          echo "== indexer health answer: $(curl -sS --max-time 10 "$INDEXER_URL/healthz" 2>&1 | head -c 600)"
+          # The indexer's last log lines, so a failed deploy says why without a login to the box. Every URL is blanked: a provider key
+          # can sit in one (the indexer redacts its own, but an error from a library may quote a request URL).
+          echo "== indexer log (last 60 lines)"
+          ssh $SSH_OPTS "root@$HOST" 'docker logs --tail 60 onair-indexer-1 2>&1' \
+            | sed -E 's#(https?|wss?)://[^" ]+#<url>#g; s#api-key=[^&" ]+#api-key=<redacted>#g' | cut -c1-400 || true
           echo "::error::$INDEXER_URL/healthz did not answer over HTTPS"; exit 1
       - name: Check the house streams, relay and house runner from the internet
         run: |

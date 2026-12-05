@@ -349,7 +349,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     // The ingester's own health: a process that is up but ingests nothing (RPC refusing, websockets down for two minutes) answers 503.
     const h = o.ingestor?.health?.();
     if (h && !h.ok) throw new HttpError(503, `ingest stalled ${Math.round(h.stalledMs / 1000)}s${h.watchersDown.length ? ` (down: ${h.watchersDown.join(", ")})` : ""}${h.lastError ? `: ${h.lastError}` : ""}`);
-    return { ok: true, stored: o.ingestor?.stored ?? null, ...(h ? { ready: h.ready, stalledMs: h.stalledMs, retryQueue: h.retryQueue } : {}) };
+    return { ok: true, stored: o.ingestor?.stored ?? null, ...(h ? { ready: h.ready, stalledMs: h.stalledMs, retryQueue: h.retryQueue, ws: h.ws } : {}) };
   });
   route("GET", "/v1/catalog", async (_p, _q, req) => scan(req, "scan", "catalog", () => views.catalog()));
   route("GET", "/v1/questions/:hash", async (p) => {

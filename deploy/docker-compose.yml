@@ -359,6 +359,9 @@ services:
       # The coin holder count lists a coin's Token-2022 accounts (getProgramAccounts), which the public devnet RPC refuses for the token
       # programs. The box's private RPC (HOUSE_SOLANA_RPC_URL, written by remote-setup.sh) is used for that read when set.
       INDEXER_COIN_STATS_RPC_URL: ${HOUSE_SOLANA_RPC_URL:-}
+      # The account snapshots (getProgramAccounts, MB on a busy program) go to the public RPC first; when it refuses one (it limits a busy
+      # address, and the box also runs the keeper and the house rooms on it), the private RPC answers that snapshot.
+      INDEXER_SNAPSHOT_RPC_URL: ${HOUSE_SOLANA_RPC_URL:-}
       INDEXER_COIN_SAMPLE_SECS: ${INDEXER_COIN_SAMPLE_SECS:-300}
       # Per-address, per-minute budgets of the public read routes (cache misses only for the compute ones) and of POST /v1/creator-meta; empty = the service defaults.
       INDEXER_RL_SCAN: ${INDEXER_RL_SCAN:-1200}

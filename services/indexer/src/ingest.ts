@@ -32,6 +32,20 @@ export interface IngestOptions {
   backfillLimit?: number;
   /** First wait after a failed initial sync, doubling up to 30 s (default 1000 ms). */
   initialBackoffMs?: number;
+  /**
+   * A second RPC for the account snapshots (one getProgramAccounts per program, several MB on a busy program), used when the main RPC
+   * refuses one: the public devnet RPC limits a busy address (HTTP 413/429) while a private RPC answers. Undefined: the main RPC only.
+   */
+  snapshotRpc?: Pick<OnairClient["rpc"], "getProgramAccounts">;
+  /**
+   * A second websocket for the subscriptions, used once the main one has failed `wsFallbackAfter` times in a row with no subscription up
+   * in between (the public devnet RPC refuses a busy address). Undefined: the main websocket only.
+   */
+  fallbackWsUrl?: string;
+  /** Consecutive subscription failures on the main websocket before switching to `fallbackWsUrl` (default 6). */
+  wsFallbackAfter?: number;
+  /** Shortest gap between two account resyncs after subscriptions drop (default 15 s); it doubles while they keep dropping, up to 5 min. */
+  resyncGapMs?: number;
 }
 
 export interface IngestEvents {
@@ -51,8 +65,14 @@ export class Ingestor extends EventEmitter<IngestEvents> {
   private stopped = false;
   /** One websocket pool for all 14 subscriptions (kit multiplexes up to 100 subscriptions per socket); a client per watcher opened 14 sockets, over a free RPC plan's connection cap. */
   private subs?: ReturnType<typeof createSolanaRpcSubscriptions>;
+  private wsFailures = 0;
+  private onFallbackWs = false;
   private resync: Promise<void> | null = null;
   private lastResync = 0;
+  private resyncGap = 0;
+  private syncing: Promise<void> | null = null;
+  private syncAgain = false;
+  private lastWsFailAt = 0;
   /** Health: when start() was called, when an RPC call last succeeded, whether the first sync finished, and the state of each websocket watcher. */
   private lastRpcOkAt = Date.now();
   private lastBeatAt = 0;
@@ -144,10 +164,10 @@ export class Ingestor extends EventEmitter<IngestEvents> {
   }
 
   /** Ingest health for /healthz: not ok once nothing has worked for STALL_MS (no RPC answer, or a websocket down that long). */
-  health(now = Date.now()): { ok: boolean; ready: boolean; stalledMs: number; stored: number; retryQueue: number; watchersDown: string[]; lastError: string } {
+  health(now = Date.now()): { ok: boolean; ready: boolean; stalledMs: number; stored: number; retryQueue: number; watchersDown: string[]; lastError: string; ws: "main" | "fallback" } {
     const stalledMs = Math.max(0, now - this.lastRpcOkAt);
     const watchersDown = [...this.watchers].filter(([, w]) => !w.up && now - w.since > Ingestor.STALL_MS).map(([k]) => k);
-    return { ok: stalledMs <= Ingestor.STALL_MS && watchersDown.length === 0, ready: this.ready, stalledMs, stored: this.stored, retryQueue: this.retryQ.size, watchersDown, lastError: this.lastError };
+    return { ok: stalledMs <= Ingestor.STALL_MS && watchersDown.length === 0, ready: this.ready, stalledMs, stored: this.stored, retryQueue: this.retryQ.size, watchersDown, lastError: this.lastError, ws: this.onFallbackWs ? "fallback" : "main" };
   }
 
   /** Every program's backfill, one run at a time (a missed websocket message is caught here within a minute). */
@@ -226,11 +246,38 @@ export class Ingestor extends EventEmitter<IngestEvents> {
     this.emit("account", row);
   }
 
-  async syncAccounts(): Promise<void> {
+  /** One program's account snapshot: the main RPC first, then the snapshot RPC (if any) when the main one refuses or fails. */
+  private async programAccounts(id: string) {
+    const ask = (rpc: Pick<OnairClient["rpc"], "getProgramAccounts">) =>
+      rpc.getProgramAccounts(address(id), { encoding: "base64", commitment: "confirmed", withContext: true }).send();
+    try {
+      return await ask(this.o.client.rpc);
+    } catch (e) {
+      if (!this.o.snapshotRpc) throw e;
+      this.log("account snapshot refused by the main rpc; using the snapshot rpc", { program: id, error: String(e).slice(0, 200) });
+      return await ask(this.o.snapshotRpc);
+    }
+  }
+
+  /** The account snapshot of every program; one at a time (the initial sync and a resync after dropped subscriptions share a running one). */
+  syncAccounts(fresh = false): Promise<void> {
+    if (this.syncing) {
+      // a resync after a drop needs a snapshot taken after the drop: one more full pass once the running one ends
+      if (fresh) this.syncAgain = true;
+      return this.syncing;
+    }
+    this.syncing = (async () => {
+      do {
+        this.syncAgain = false;
+        await this.snapshotAll();
+      } while (this.syncAgain);
+    })().finally(() => { this.syncing = null; });
+    return this.syncing;
+  }
+
+  private async snapshotAll(): Promise<void> {
     for (const [name, id] of this.programs) {
-      const res = await this.o.client.rpc
-        .getProgramAccounts(address(id), { encoding: "base64", commitment: "confirmed", withContext: true })
-        .send();
+      const res = await this.programAccounts(id);
       const slot = Number(res.context.slot);
       for (const a of res.value) {
         await this.putRawAccount(name, a.pubkey, Uint8Array.from(Buffer.from(a.account.data[0], "base64")), BigInt(a.account.lamports), slot);
@@ -252,27 +299,64 @@ export class Ingestor extends EventEmitter<IngestEvents> {
   }
 
   private subscriptions() {
-    return (this.subs ??= createSolanaRpcSubscriptions(this.o.wsUrl));
+    return (this.subs ??= createSolanaRpcSubscriptions(this.onFallbackWs && this.o.fallbackWsUrl ? this.o.fallbackWsUrl : this.o.wsUrl));
   }
 
-  /** One account resync at a time, at most every 15 s: seven watchers that drop together (or a websocket the RPC refuses) used to run 7 x 7 getProgramAccounts a second. */
+  /** Whether the subscriptions now use the fallback websocket (for health and logs). */
+  get usingFallbackWs(): boolean {
+    return this.onFallbackWs;
+  }
+
+  /** A subscription came up: the websocket works. */
+  private subscribed(): void {
+    this.wsFailures = 0;
+  }
+
+  /**
+   * A subscription failed: after `wsFallbackAfter` failed rounds in a row on the main websocket, every subscription moves to the fallback
+   * one (once, until a restart). The 14 watchers share one socket, so the failures within a second count as one round: a single drop (an
+   * idle timeout, a provider restart) is one failure, and six rounds take about a minute with the watchers' backoff.
+   */
+  private subscriptionFailed(now = Date.now()): void {
+    if (now - this.lastWsFailAt < 1000) return;
+    this.lastWsFailAt = now;
+    this.wsFailures++;
+    if (this.onFallbackWs || !this.o.fallbackWsUrl || this.wsFailures < (this.o.wsFallbackAfter ?? 6)) return;
+    this.onFallbackWs = true;
+    this.subs = undefined;
+    this.log("main websocket keeps failing; subscriptions move to the fallback websocket", { failures: this.wsFailures });
+  }
+
+  /**
+   * One account resync at a time, at least `resyncGapMs` (15 s) apart: seven watchers that drop together (or a websocket the RPC refuses)
+   * used to run 7 x 7 getProgramAccounts a second. While subscriptions keep dropping the gap doubles, up to 5 min, so an RPC that limits
+   * this address is not asked for every account again every 15 s (which keeps it limited, and costs credits on a private RPC); a
+   * subscription that comes back up resets it.
+   */
   private resyncAccounts(): Promise<void> {
     if (this.resync) return this.resync;
-    const wait = Math.max(0, this.lastResync + 15_000 - Date.now());
+    const base = this.o.resyncGapMs ?? 15_000;
+    const gap = this.resyncGap || base;
+    const wait = Math.max(0, this.lastResync + gap - Date.now());
     this.resync = sleep(wait)
-      .then(() => this.syncAccounts())
+      .then(() => this.syncAccounts(true))
       .catch(() => undefined)
-      .finally(() => { this.lastResync = Date.now(); this.resync = null; });
+      .finally(() => {
+        this.lastResync = Date.now();
+        this.resyncGap = Math.min(gap * 2, Math.max(base, 300_000));
+        this.resync = null;
+      });
     return this.resync;
   }
 
   private async watchAccounts(program: OnairProgram, id: string): Promise<void> {
-    const subs = this.subscriptions();
     let backoff = 1000;
     while (!this.stopped) {
       try {
-        const it = await subs.programNotifications(address(id), { encoding: "base64", commitment: "confirmed" }).subscribe({ abortSignal: this.ac.signal });
+        const it = await this.subscriptions().programNotifications(address(id), { encoding: "base64", commitment: "confirmed" }).subscribe({ abortSignal: this.ac.signal });
         backoff = 1000;
+        this.resyncGap = 0;
+        this.subscribed();
         this.watchers.set(`accounts:${program}`, { up: true, since: Date.now() });
         for await (const n of it) {
           const acc = n.value.account;
@@ -281,10 +365,12 @@ export class Ingestor extends EventEmitter<IngestEvents> {
       } catch (e) {
         if (this.stopped) return;
         this.markDown(`accounts:${program}`);
+        this.subscriptionFailed();
         this.log("account subscription dropped; resyncing", { program, error: String(e) });
         await sleep(backoff);
         backoff = Math.min(backoff * 2, 30_000);
-        await this.resyncAccounts();
+        // not awaited: the resync may wait minutes (its gap grows while drops repeat), and the watcher must subscribe again meanwhile
+        void this.resyncAccounts();
       }
     }
   }
@@ -292,12 +378,12 @@ export class Ingestor extends EventEmitter<IngestEvents> {
   /* ---------------- transactions ---------------- */
 
   private async watchLogs(program: OnairProgram, id: string): Promise<void> {
-    const subs = this.subscriptions();
     let backoff = 1000;
     while (!this.stopped) {
       try {
-        const it = await subs.logsNotifications({ mentions: [address(id)] }, { commitment: "confirmed" }).subscribe({ abortSignal: this.ac.signal });
+        const it = await this.subscriptions().logsNotifications({ mentions: [address(id)] }, { commitment: "confirmed" }).subscribe({ abortSignal: this.ac.signal });
         backoff = 1000;
+        this.subscribed();
         this.watchers.set(`logs:${program}`, { up: true, since: Date.now() });
         for await (const n of it) {
           if (n.value.err) continue;
@@ -308,6 +394,7 @@ export class Ingestor extends EventEmitter<IngestEvents> {
       } catch (e) {
         if (this.stopped) return;
         this.markDown(`logs:${program}`);
+        this.subscriptionFailed();
         this.log("log subscription dropped; backfilling", { program, error: String(e) });
         await sleep(backoff);
         backoff = Math.min(backoff * 2, 30_000);
