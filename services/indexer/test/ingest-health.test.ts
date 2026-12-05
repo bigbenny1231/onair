@@ -102,3 +102,54 @@ describe("GET /healthz", () => {
     }
   });
 });
+
+describe("ingest on an RPC that limits this address", () => {
+  it("takes an account snapshot the main RPC refuses (HTTP 413) from the snapshot RPC, and only that call", async () => {
+    const logs: string[] = [];
+    let mainAsked = 0, snapAsked = 0;
+    const rpc = {
+      getProgramAccounts: () => ({ send: async () => { mainAsked++; throw new Error("SolanaError: HTTP error (413): Request Entity Too Large"); } }),
+      getSignaturesForAddress: () => ({ send: async () => [] }),
+      getSlot: () => ({ send: async () => 100n }),
+    };
+    const snapshotRpc = { getProgramAccounts: () => ({ send: async () => { snapAsked++; return { context: { slot: 7n }, value: [] }; } }) };
+    const db = { deleteMissingAccounts: async () => 0 };
+    const client = { ids: { onair_calls: ID }, rpc, codec: () => ({}), codecs: {} };
+    const ing = new Ingestor({ db: db as never, client: client as never, wsUrl: "ws://127.0.0.1:1", log: (m) => logs.push(m), snapshotRpc: snapshotRpc as never });
+    await ing.syncAccounts();
+    expect([mainAsked, snapAsked]).toEqual([1, 1]);
+    expect(logs).toContain("account snapshot refused by the main rpc; using the snapshot rpc");
+    expect(logs).toContain("accounts synced");
+  });
+
+  it("without a snapshot RPC the refusal is thrown as before", async () => {
+    const rpc = { getProgramAccounts: () => ({ send: async () => { throw new Error("413"); } }) };
+    const client = { ids: { onair_calls: ID }, rpc, codec: () => ({}), codecs: {} };
+    const ing = new Ingestor({ db: {} as never, client: client as never, wsUrl: "ws://127.0.0.1:1" });
+    await expect(ing.syncAccounts()).rejects.toThrow("413");
+  });
+
+  it("moves the subscriptions to the fallback websocket after repeated failures, once, and a subscription that comes up resets the count", () => {
+    const logs: string[] = [];
+    const client = { ids: { onair_calls: ID }, rpc: {}, codec: () => ({}), codecs: {} };
+    const ing = new Ingestor({ db: {} as never, client: client as never, wsUrl: "ws://127.0.0.1:1", log: (m) => logs.push(m), fallbackWsUrl: "ws://127.0.0.1:2", wsFallbackAfter: 3 });
+    const p = ing as unknown as { subscriptionFailed(): void; subscribed(): void };
+    p.subscriptionFailed(); p.subscriptionFailed(); p.subscribed();
+    p.subscriptionFailed(); p.subscriptionFailed();
+    expect(ing.usingFallbackWs).toBe(false);
+    p.subscriptionFailed();
+    expect(ing.usingFallbackWs).toBe(true);
+    expect(ing.health().ws).toBe("fallback");
+    for (let i = 0; i < 10; i++) p.subscriptionFailed();
+    expect(logs.filter((l) => l.startsWith("main websocket keeps failing")).length).toBe(1);
+  });
+
+  it("never switches without a fallback websocket", () => {
+    const client = { ids: { onair_calls: ID }, rpc: {}, codec: () => ({}), codecs: {} };
+    const ing = new Ingestor({ db: {} as never, client: client as never, wsUrl: "ws://127.0.0.1:1", wsFallbackAfter: 1 });
+    const p = ing as unknown as { subscriptionFailed(): void };
+    for (let i = 0; i < 5; i++) p.subscriptionFailed();
+    expect(ing.usingFallbackWs).toBe(false);
+    expect(ing.health().ws).toBe("main");
+  });
+});

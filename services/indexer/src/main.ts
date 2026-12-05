@@ -2,7 +2,7 @@
 import { createApi } from "./api.ts";
 import { address, createSolanaRpc } from "@solana/kit";
 import { OnairClient, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./chain/onair-client.ts";
-import { loadConfig, redactUrl } from "./config.ts";
+import { defaultWsUrl, loadConfig, redactUrl } from "./config.ts";
 import { Db } from "./db.ts";
 import { Ingestor } from "./ingest.ts";
 import { readPoolFees } from "./pool-fees.ts";
@@ -19,7 +19,12 @@ const db = new Db(cfg.databaseUrl);
 const applied = await db.migrate();
 if (applied.length) log("migrations applied", { applied });
 const client = new OnairClient({ rpcUrl: cfg.rpcUrl, commitment: "confirmed", programIds: cfg.programIds, rpcRetry: true });
-const ingestor = new Ingestor({ db, client, wsUrl: cfg.wsUrl, log, backfillLimit: cfg.backfillLimit, finalityMs: cfg.finalityMs });
+// The public devnet RPC refuses big snapshots from a busy address: a private RPC (when set) answers those, and only those.
+const snapshotRpc = cfg.snapshotRpcUrl ? createSolanaRpc(cfg.snapshotRpcUrl) : undefined;
+if (cfg.snapshotRpcUrl) log("account snapshot fallback rpc", { rpc: redactUrl(cfg.snapshotRpcUrl) });
+// The same private RPC's websocket takes over the subscriptions only if the main websocket keeps failing (it bills by data volume).
+const fallbackWsUrl = cfg.snapshotRpcUrl ? defaultWsUrl(cfg.snapshotRpcUrl) : undefined;
+const ingestor = new Ingestor({ db, client, wsUrl: cfg.wsUrl, log, backfillLimit: cfg.backfillLimit, finalityMs: cfg.finalityMs, snapshotRpc, fallbackWsUrl });
 /** Non-zero token mints of a wallet across both token programs (chat holder badges). */
 async function heldMints(wallet: string): Promise<string[]> {
   const out: string[] = [];
