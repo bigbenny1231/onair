@@ -70,6 +70,7 @@ export class Ingestor extends EventEmitter<IngestEvents> {
   private resync: Promise<void> | null = null;
   private lastResync = 0;
   private resyncGap = 0;
+  private syncing: Promise<void> | null = null;
   /** Health: when start() was called, when an RPC call last succeeded, whether the first sync finished, and the state of each websocket watcher. */
   private lastRpcOkAt = Date.now();
   private lastBeatAt = 0;
@@ -256,7 +257,14 @@ export class Ingestor extends EventEmitter<IngestEvents> {
     }
   }
 
-  async syncAccounts(): Promise<void> {
+  /** The account snapshot of every program; one at a time (the initial sync and a resync after dropped subscriptions share a running one). */
+  syncAccounts(): Promise<void> {
+    if (this.syncing) return this.syncing;
+    this.syncing = this.snapshotAll().finally(() => { this.syncing = null; });
+    return this.syncing;
+  }
+
+  private async snapshotAll(): Promise<void> {
     for (const [name, id] of this.programs) {
       const res = await this.programAccounts(id);
       const slot = Number(res.context.slot);
