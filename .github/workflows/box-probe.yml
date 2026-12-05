@@ -2,29 +2,30 @@ name: box-probe
 on: { push: { branches: [box-probe] } }
 permissions: { contents: read }
 jobs:
-  local:
-    strategy: { fail-fast: false, matrix: { script: [mediamtx-aac.sh, mediamtx-aac-b.sh], net: [lossy] } }
+  chrome:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
     env:
+      BOX: https://5-161-243-156.sslip.io
       ADDR: HoMbi5QDC5sqT4PVsqyz7YjVBhyCxyzghXgL22MDNwR2
+      KEY: TWHqBv5Q3KNydAOXfWWGzxRh
     steps:
       - uses: actions/checkout@v4
       - run: mkdir -p "$RUNNER_TEMP/p" && cp scripts/ci/media/chrome-whip.mjs "$RUNNER_TEMP/p/" && cd "$RUNNER_TEMP/p" && echo '{"type":"module","private":true}' > package.json && npm install --no-audit --no-fund --silent playwright-core@1.49.1
-      - name: MediaMTX as on the box, a real Chrome publisher over a mobile-like link (delay, jitter, loss, 1.5 Mbit/s)
+      - name: live box, real Chrome over UDP, 4 trials; time to first proof frame and to HLS
         run: |
-          docker run -d --name mtx --init -e MTX_AUTHMETHOD=internal -e MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 -e ONAIR_TRANSCODER_PASS=abcdefghijklmnop1234 \
-            -v "$PWD/deploy/mediamtx.yml:/mediamtx.yml:ro" -v "$PWD/deploy/${{ matrix.script }}:/onair/mediamtx-aac.sh:ro" \
-            -p 8888:8888 -p 8889:8889 -p 8189:8189/udp -p 8189:8189/tcp bluenviron/mediamtx:1.12.3-ffmpeg
-          sleep 3
-          # the WebRTC media goes host -> container over docker0: shape that direction like a phone uplink
-          sudo tc qdisc add dev docker0 root netem delay 60ms 25ms loss 3% rate 1500kbit
-          tc qdisc show dev docker0
+          st() { curl -s -m 5 "$BOX/proof/studio/streams/$KEY" | grep -oE '"(running|frames|lastFrameAt)":[^,]*' | tr '\n' ' ' || true; }
           for n in 1 2 3 4; do
-            echo "===== trial $n $(date +%T)"; t0=$(date +%s)
-            (cd "$RUNNER_TEMP/p" && LABEL="t$n" WHIP_URL="http://127.0.0.1:8889/src/$ADDR/whip" WHIP_TOKEN="x:y" HOLD_S=40 timeout 100 node chrome-whip.mjs) &
-            ok=; for i in $(seq 1 30); do sleep 1; c=$(curl -s -m 4 -o /dev/null -w %{http_code} http://127.0.0.1:8888/$ADDR/index.m3u8 || true); [ "$c" = 200 ] && [ -z "$ok" ] && ok=$(( $(date +%s) - t0 )) && echo "  FIRST_HLS_200 trial $n at ${ok}s"; true; done
-            [ -n "$ok" ] || echo "  NO_HLS trial $n"
-            wait; sleep 8
+            f0=$(curl -s -m 5 "$BOX/proof/studio/streams/$KEY" | grep -oE '"frames":[0-9]+' | cut -d: -f2 || true)
+            echo "===== trial $n $(date +%T) frames before: $f0 $(st)"; t0=$(date +%s); fr=; hl=
+            (cd "$RUNNER_TEMP/p" && LABEL="t$n" WHIP_URL="$BOX/whip/src/$ADDR/whip" WHIP_TOKEN="publisher:$KEY" HOLD_S=45 timeout 100 node chrome-whip.mjs) &
+            for i in $(seq 1 25); do sleep 2
+              f=$(curl -s -m 5 "$BOX/proof/studio/streams/$KEY" | grep -oE '"frames":[0-9]+' | cut -d: -f2 || true)
+              c=$(curl -s -m 5 -o /dev/null -w %{http_code} "$BOX/hls/$ADDR/index.m3u8" || true)
+              [ -n "$f" ] && [ -n "$f0" ] && [ "$f" -gt "$f0" ] && [ -z "$fr" ] && fr=$(( $(date +%s) - t0 )) && echo "  FIRST_FRAME trial $n at ${fr}s"
+              [ "$c" = 200 ] && [ -z "$hl" ] && hl=$(( $(date +%s) - t0 )) && echo "  FIRST_HLS trial $n at ${hl}s"
+              true
+            done
+            [ -n "$fr" ] || echo "  NO_FRAME trial $n"; [ -n "$hl" ] || echo "  NO_HLS trial $n"
+            wait; echo "  after: $(st)"; sleep 12
           done
-          echo "===== mediamtx log"; docker logs -t mtx 2>&1 | grep -v -E 'HLS\] \[muxer' | tail -200
