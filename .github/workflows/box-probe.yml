@@ -23,8 +23,8 @@ jobs:
           for n in 1 2 3 4; do
             echo "===== trial $n $(date +%T)"; t0=$(date +%s)
             (cd "$RUNNER_TEMP/p" && LABEL="t$n" WHIP_URL="http://127.0.0.1:8889/src/$ADDR/whip" WHIP_TOKEN="x:y" HOLD_S=40 timeout 100 node chrome-whip.mjs) &
-            ok=; for i in $(seq 1 30); do sleep 1; c=$(curl -s -m 4 -o /dev/null -w %{http_code} http://127.0.0.1:8888/$ADDR/index.m3u8 || true); [ "$c" = 200 ] && [ -z "$ok" ] && ok=$(( $(date +%s) - t0 )) && echo "  FIRST_HLS_200 trial $n at ${ok}s"; done
-            [ -z "$ok" ] && echo "  NO_HLS trial $n"
+            ok=; for i in $(seq 1 30); do sleep 1; c=$(curl -s -m 4 -o /dev/null -w %{http_code} http://127.0.0.1:8888/$ADDR/index.m3u8 || true); [ "$c" = 200 ] && [ -z "$ok" ] && ok=$(( $(date +%s) - t0 )) && echo "  FIRST_HLS_200 trial $n at ${ok}s"; true; done
+            [ -n "$ok" ] || echo "  NO_HLS trial $n"
             wait; sleep 8
           done
           echo "===== mediamtx log"; docker logs -t mtx 2>&1 | grep -v -E 'HLS\] \[muxer' | tail -200
