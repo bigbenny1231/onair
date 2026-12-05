@@ -2,17 +2,19 @@ name: box-probe
 on: { push: { branches: [box-probe] } }
 permissions: { contents: read }
 jobs:
-  v6cand:
+  gpa:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
-      - name: does MediaMTX announce an IPv6 additional host, with ports published on all addresses?
+        with: { ref: main, path: m }
+      - name: getProgramAccounts per program on public devnet (what the indexer runs at start)
         run: |
-          docker run -d --name mtx1 -e MTX_WEBRTCADDITIONALHOSTS=203.0.113.7,2001:db8::7 -e MTX_WEBRTCLOCALUDPADDRESS=:8189 -e MTX_WEBRTCLOCALTCPADDRESS=:8189 -e MTX_WEBRTCIPSFROMINTERFACES=no \
-            -p 8889:8889 -p 8189:8189/udp -p 8189:8189/tcp bluenviron/mediamtx:1.12.3-ffmpeg
-          sleep 3; docker ps --format '{{.Ports}}'
-          offer=$(printf 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=sendonly\r\na=ice-ufrag:abcd\r\na=ice-pwd:abcdefghijklmnopqrstuvwx\r\na=fingerprint:sha-256 AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99\r\na=setup:actpass\r\na=rtcp-mux\r\na=rtpmap:102 H264/90000\r\na=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n')
-          mkdir -p /tmp/w && cp scripts/ci/media/offer-cands.mjs /tmp/w/ && cd /tmp/w && echo '{"type":"module"}' > package.json && npm i --silent werift@0.27.0 && WHIP_URL=http://127.0.0.1:8889/cam/whip node offer-cands.mjs; cd -
-          curl -s -X POST -H 'content-type: application/sdp' --data-binary "$offer" http://127.0.0.1:8889/cam/whip | grep -a candidate || true
-          docker logs mtx1 2>&1 | tail -5
+          for prog in $(jq -r 'del(.deployer) | to_entries[] | "\(.key)=\(.value)"' m/devnet/pubkeys.json); do
+            n=${prog%%=*}; id=${prog#*=}
+            full=$(curl -s -m 60 -o /tmp/full.json -w "%{http_code} %{size_download}" https://api.devnet.solana.com -H 'content-type: application/json' \
+              -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getProgramAccounts\",\"params\":[\"$id\",{\"encoding\":\"base64\",\"commitment\":\"confirmed\",\"withContext\":true}]}")
+            cnt=$(jq '.result.value | length' /tmp/full.json 2>/dev/null || echo "?")
+            echo "GPA $n: http/bytes=$full count=$cnt $(head -c 200 /tmp/full.json | tr -d '\n' | grep -o '"error".*' | head -c 200)"
+            sleep 2
+          done
