@@ -13,11 +13,16 @@ jobs:
         options: --health-cmd "pg_isready -U onair" --health-interval 2s --health-retries 30
     steps:
       - uses: actions/checkout@v4
-        with: { ref: main }
-      - run: docker build -q -t idx services/indexer
-      - name: run the indexer against public devnet for 4 minutes, like the box at start
+        with: { path: probe }
+      - uses: actions/checkout@v4
+        with: { ref: indexer-restart, path: m }
+      - run: docker build -q -t idx m/services/indexer
+      - name: indexer behind a limiting main RPC, with public devnet as the snapshot and websocket fallback
         run: |
+          node probe/scripts/ci/probe/limiting-rpc.mjs > /tmp/lim.log 2>&1 &
+          sleep 1
           docker run -d --name idx1 --network host -e PORT=8099 -e DATABASE_URL=postgres://onair:onair@127.0.0.1:5432/onair \
-            -e SOLANA_RPC_URL=https://api.devnet.solana.com -e ONAIR_PROGRAM_IDS='{"onair_core":"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79","onair_calls":"7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk","onair_markets":"HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho","onair_perps":"D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC","onair_coins":"2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW","onair_proof":"TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q","quorum_vaults":"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"}' -e INDEXER_COIN_STATS_MS=0 idx
-          for i in $(seq 1 16); do sleep 15; echo "--- t=$((i*15))s $(curl -s -m 5 http://127.0.0.1:8099/healthz | head -c 400)"; done
-          echo "=== logs (filtered)"; docker logs idx1 2>&1 | grep -aiE "413|error|fail|drop|synced|backfilled|subscription" | cut -c1-400 | head -80
+            -e SOLANA_RPC_URL=http://127.0.0.1:8899 -e SOLANA_WS_URL=ws://127.0.0.1:8899 -e INDEXER_SNAPSHOT_RPC_URL=https://api.devnet.solana.com \
+            -e ONAIR_PROGRAM_IDS='{"onair_core":"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79","onair_calls":"7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk","onair_markets":"HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho","onair_perps":"D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC","onair_coins":"2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW","onair_proof":"TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q","quorum_vaults":"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"}' -e INDEXER_COIN_STATS_MS=0 idx
+          for i in $(seq 1 14); do sleep 15; echo "--- t=$((i*15))s $(curl -s -m 5 http://127.0.0.1:8099/healthz | head -c 300)"; done
+          echo "=== logs"; docker logs idx1 2>&1 | grep -aiE "snapshot|websocket|synced|ingest synced|backfilled|subscription dropped" | cut -c1-260 | awk '!seen[$0]++' | head -40
