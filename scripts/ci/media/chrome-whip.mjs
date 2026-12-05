@@ -20,7 +20,7 @@ await page.goto(`http://127.0.0.1:${srv.address().port}/`);
 const result = await page.evaluate(async (holdS) => {
   const t0 = performance.now(); const ts = () => ((performance.now() - t0) / 1000).toFixed(1) + "s";
   const s = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: true });
-  const pc = new RTCPeerConnection();
+  const pc = new RTCPeerConnection(); log(`${ts()} start`);
   pc.addEventListener("connectionstatechange", () => log(`${ts()} connection ${pc.connectionState}`));
   pc.addEventListener("iceconnectionstatechange", () => log(`${ts()} ice ${pc.iceConnectionState}`));
   for (const t of s.getTracks()) pc.addTransceiver(t, { direction: "sendonly", streams: [s] });
