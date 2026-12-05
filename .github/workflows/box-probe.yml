@@ -4,7 +4,7 @@ permissions: { contents: read }
 jobs:
   chrome:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     env:
       BOX: https://5-161-243-156.sslip.io
       ADDR: HoMbi5QDC5sqT4PVsqyz7YjVBhyCxyzghXgL22MDNwR2
@@ -12,8 +12,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: mkdir -p "$RUNNER_TEMP/p" && cp scripts/ci/media/chrome-whip.mjs "$RUNNER_TEMP/p/" && cd "$RUNNER_TEMP/p" && echo '{"type":"module","private":true}' > package.json && npm install --no-audit --no-fund --silent playwright-core@1.49.1
-      - name: live box, real Chrome publishes 3 minutes (a viewer watches)
+      - run: curl -s -m 10 "$BOX/api/healthz" | head -c 600; echo; curl -s -m 10 "$BOX/proof/studio/streams/$KEY" | head -c 300; echo
+      - name: live box, real Chrome over UDP, 4 trials; time to first proof frame and to HLS
         run: |
-          echo "START $(date +%T)"
-          (cd "$RUNNER_TEMP/p" && LABEL="view" WHIP_URL="$BOX/whip/src/$ADDR/whip" WHIP_TOKEN="publisher:$KEY" HOLD_S=180 timeout 260 node chrome-whip.mjs) || true
-          echo "END $(date +%T)"
+          st() { curl -s -m 5 "$BOX/proof/studio/streams/$KEY" | grep -oE '"(running|frames|lastFrameAt)":[^,]*' | tr '\n' ' ' || true; }
+          for n in 1 2 3 4; do
+            f0=$(curl -s -m 5 "$BOX/proof/studio/streams/$KEY" | grep -oE '"frames":[0-9]+' | cut -d: -f2 || true)
+            echo "===== trial $n $(date +%T) frames before: $f0 $(st)"; t0=$(date +%s); fr=; hl=
+            (cd "$RUNNER_TEMP/p" && LABEL="t$n" WHIP_URL="$BOX/whip/src/$ADDR/whip" WHIP_TOKEN="publisher:$KEY" HOLD_S=45 timeout 100 node chrome-whip.mjs) &
+            for i in $(seq 1 25); do sleep 2
+              f=$(curl -s -m 5 "$BOX/proof/studio/streams/$KEY" | grep -oE '"frames":[0-9]+' | cut -d: -f2 || true)
+              c=$(curl -s -m 5 -o /dev/null -w %{http_code} "$BOX/hls/$ADDR/index.m3u8" || true)
+              [ -n "$f" ] && [ -n "$f0" ] && [ "$f" -gt "$f0" ] && [ -z "$fr" ] && fr=$(( $(date +%s) - t0 )) && echo "  FIRST_FRAME trial $n at ${fr}s"
+              [ "$c" = 200 ] && [ -z "$hl" ] && hl=$(( $(date +%s) - t0 )) && echo "  FIRST_HLS trial $n at ${hl}s"
+              true
+            done
+            [ -n "$fr" ] || echo "  NO_FRAME trial $n"; [ -n "$hl" ] || echo "  NO_HLS trial $n"
+            wait; echo "  after: $(st)"; sleep 12
+          done
