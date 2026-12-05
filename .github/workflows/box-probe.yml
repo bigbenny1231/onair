@@ -24,5 +24,5 @@ jobs:
           docker run -d --name idx1 --network host -e PORT=8099 -e DATABASE_URL=postgres://onair:onair@127.0.0.1:5432/onair \
             -e SOLANA_RPC_URL=http://127.0.0.1:8899 -e SOLANA_WS_URL=ws://127.0.0.1:8899 -e INDEXER_SNAPSHOT_RPC_URL=https://api.devnet.solana.com \
             -e ONAIR_PROGRAM_IDS='{"onair_core":"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79","onair_calls":"7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk","onair_markets":"HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho","onair_perps":"D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC","onair_coins":"2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW","onair_proof":"TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q","quorum_vaults":"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"}' -e INDEXER_COIN_STATS_MS=0 -e INDEXER_BACKFILL_LIMIT=300 idx
-          for i in $(seq 1 14); do sleep 15; echo "--- t=$((i*15))s $(curl -s -m 5 http://127.0.0.1:8099/healthz | head -c 300)"; done
+          for i in $(seq 1 12); do sleep 15; echo "--- t=$((i*15))s $(curl -s -m 5 http://127.0.0.1:8099/healthz | head -c 300)"; done
           echo "=== logs"; docker logs idx1 2>&1 | grep -aiE "websocket|ingest synced|accounts synced|subscription dropped" | cut -c1-260 | awk '!seen[$0]++' | head -40
