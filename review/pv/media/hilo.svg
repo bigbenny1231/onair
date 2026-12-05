@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <radialGradient id="g" cx="50%" cy="40%" r="75%"><stop offset="0" stop-color="#1a1610"/><stop offset="1" stop-color="#07070a"/></radialGradient>
+  </defs>
+  <rect width="1280" height="720" fill="url(#g)"/>
+  <g fill="none" stroke="#f2c14e" stroke-opacity=".12" stroke-width="2"><circle cx="640" cy="360" r="300"/><circle cx="640" cy="360" r="230"/></g>
+  <rect x="300" y="210" width="240" height="300" rx="28" fill="#12121a" stroke="#ffffff" stroke-opacity=".1" stroke-width="2"/>
+  <rect x="740" y="210" width="240" height="300" rx="28" fill="#12121a" stroke="#f2c14e" stroke-opacity=".55" stroke-width="3"/>
+  <g font-family="Geist, Inter, system-ui, sans-serif" font-weight="600" text-anchor="middle">
+    <text x="420" y="270" fill="#8a8a94" font-size="18" letter-spacing="2">CARD 41</text>
+    <text x="420" y="395" fill="#f4f4f6" font-size="96">8.4M</text>
+    <text x="860" y="270" fill="#8a8a94" font-size="18" letter-spacing="2">CARD 42</text>
+    <text x="860" y="400" fill="#f2c14e" font-size="120">?</text>
+    <text x="640" y="610" fill="#8a8a94" font-size="20" letter-spacing="3">HIGHER OR LOWER · CHAIN 6</text>
+  </g>
+  <path d="M615 318 640 293 665 318" fill="none" stroke="#23e5a1" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M615 402 640 427 665 402" fill="none" stroke="#ff3f6b" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
