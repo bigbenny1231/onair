@@ -71,6 +71,8 @@ export class Ingestor extends EventEmitter<IngestEvents> {
   private lastResync = 0;
   private resyncGap = 0;
   private syncing: Promise<void> | null = null;
+  private syncAgain = false;
+  private lastWsFailAt = 0;
   /** Health: when start() was called, when an RPC call last succeeded, whether the first sync finished, and the state of each websocket watcher. */
   private lastRpcOkAt = Date.now();
   private lastBeatAt = 0;
@@ -258,9 +260,18 @@ export class Ingestor extends EventEmitter<IngestEvents> {
   }
 
   /** The account snapshot of every program; one at a time (the initial sync and a resync after dropped subscriptions share a running one). */
-  syncAccounts(): Promise<void> {
-    if (this.syncing) return this.syncing;
-    this.syncing = this.snapshotAll().finally(() => { this.syncing = null; });
+  syncAccounts(fresh = false): Promise<void> {
+    if (this.syncing) {
+      // a resync after a drop needs a snapshot taken after the drop: one more full pass once the running one ends
+      if (fresh) this.syncAgain = true;
+      return this.syncing;
+    }
+    this.syncing = (async () => {
+      do {
+        this.syncAgain = false;
+        await this.snapshotAll();
+      } while (this.syncAgain);
+    })().finally(() => { this.syncing = null; });
     return this.syncing;
   }
 
@@ -301,8 +312,14 @@ export class Ingestor extends EventEmitter<IngestEvents> {
     this.wsFailures = 0;
   }
 
-  /** A subscription failed: after `wsFallbackAfter` in a row on the main websocket, every subscription moves to the fallback one (once). */
-  private subscriptionFailed(): void {
+  /**
+   * A subscription failed: after `wsFallbackAfter` failed rounds in a row on the main websocket, every subscription moves to the fallback
+   * one (once, until a restart). The 14 watchers share one socket, so the failures within a second count as one round: a single drop (an
+   * idle timeout, a provider restart) is one failure, and six rounds take about a minute with the watchers' backoff.
+   */
+  private subscriptionFailed(now = Date.now()): void {
+    if (now - this.lastWsFailAt < 1000) return;
+    this.lastWsFailAt = now;
     this.wsFailures++;
     if (this.onFallbackWs || !this.o.fallbackWsUrl || this.wsFailures < (this.o.wsFallbackAfter ?? 6)) return;
     this.onFallbackWs = true;
@@ -322,7 +339,7 @@ export class Ingestor extends EventEmitter<IngestEvents> {
     const gap = this.resyncGap || base;
     const wait = Math.max(0, this.lastResync + gap - Date.now());
     this.resync = sleep(wait)
-      .then(() => this.syncAccounts())
+      .then(() => this.syncAccounts(true))
       .catch(() => undefined)
       .finally(() => {
         this.lastResync = Date.now();
@@ -352,7 +369,8 @@ export class Ingestor extends EventEmitter<IngestEvents> {
         this.log("account subscription dropped; resyncing", { program, error: String(e) });
         await sleep(backoff);
         backoff = Math.min(backoff * 2, 30_000);
-        await this.resyncAccounts();
+        // not awaited: the resync may wait minutes (its gap grows while drops repeat), and the watcher must subscribe again meanwhile
+        void this.resyncAccounts();
       }
     }
   }
