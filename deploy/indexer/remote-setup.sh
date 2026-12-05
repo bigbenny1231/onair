@@ -179,6 +179,10 @@ IP=$(curl -4 -fsS --max-time 10 https://api.ipify.org || hostname -I | awk '{pri
 # The address is handed to OBS (the RTMP server) and announced to phones for WebRTC (MEDIAMTX_PUBLIC_HOST): an empty answer, an IPv6
 # address or anything else that is not an IPv4 address would break both without a sound, so stop here instead.
 [[ $IP =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "no public IPv4 address (got '${IP:-}')" >&2; exit 1; }
+# The box's global IPv6 address (Hetzner gives every server one), if any: announced to phones for WebRTC next to the IPv4 address. A
+# unique-local (fc00::/7) or link-local address is not reachable from the internet and is skipped.
+IP6=$(ip -6 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -Eiv '^f[cd]' | head -1 || true)
+[[ ${IP6:-} =~ ^[0-9a-fA-F:]+$ ]] || IP6=
 DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
 {
   cat "$SECRETS"
@@ -285,7 +289,10 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   echo "MEDIAMTX_RTMP_BIND=0.0.0.0"
   echo "MEDIAMTX_RTMP_PORT=1955"
   echo "MEDIAMTX_ICE_BIND=0.0.0.0"
-  echo "MEDIAMTX_PUBLIC_HOST=$IP"
+  # ICE published on every address (IPv6 too), and the box's global IPv6 announced next to its IPv4: phones on IPv6-only mobile networks
+  # (T-Mobile, Mint and others in the US) cannot always reach an IPv4-only WebRTC address.
+  echo "MEDIAMTX_ICE_PUBLISH="
+  echo "MEDIAMTX_PUBLIC_HOST=$IP${IP6:+,$IP6}"
   # Caddy's CORS answer on /whip and /hls: the web app's origin (one origin, not a list).
   echo "MEDIA_CORS_ORIGIN=${INDEXER_CORS_ORIGIN:-https://bigbenny1231.github.io}"
 } > "$APP/deploy/.env"

@@ -449,6 +449,11 @@ test("MediaMTX: pinned image, bounded memory, config mounted, publish auth asked
   assert.doesNotMatch(m, /^\s+MTX_[A-Z_]*PASS\w*:/m);
   assert.match(m, /"\$\{MEDIAMTX_RTMP_BIND:-127\.0\.0\.1\}:\$\{MEDIAMTX_RTMP_PORT:-1963\}:1935"/);
   assert.match(m, /8189:8189\/udp/);
+  // unset MEDIAMTX_ICE_PUBLISH keeps the loopback default; the box sets it empty to publish ICE on IPv4 and IPv6 and announces both addresses
+  assert.match(m, /"\$\{MEDIAMTX_ICE_PUBLISH-\$\{MEDIAMTX_ICE_BIND:-127\.0\.0\.1\}:\}8189:8189\/udp"/);
+  const setup = read("deploy/indexer/remote-setup.sh");
+  assert.match(setup, /echo "MEDIAMTX_ICE_PUBLISH="/);
+  assert.match(setup, /echo "MEDIAMTX_PUBLIC_HOST=\$IP\$\{IP6:\+,\$IP6\}"/);
   assert.match(m, /8189:8189\/tcp/);
   assert.match(m, /MTX_WEBRTCADDITIONALHOSTS: \$\{MEDIAMTX_PUBLIC_HOST:-127\.0\.0\.1\}/);
   const cfg = read("deploy/mediamtx.yml");

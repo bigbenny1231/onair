@@ -596,7 +596,7 @@ services:
   # audio is re-encoded to AAC (video copied) so iPhones before iOS 17 can play it (deploy/mediamtx-aac.sh, one FFmpeg per live phone).
   # Host ports, closed to the internet by default (127.0.0.1); the devnet box opens them (deploy/indexer/remote-setup.sh):
   #   MEDIAMTX_RTMP_PORT (default 1963, 1955 on the box) -> 1935 RTMP for OBS
-  #   8189 UDP + TCP -> WebRTC ICE for the phone; MEDIAMTX_PUBLIC_HOST is the address announced to browsers (the box's public IP)
+  #   8189 UDP + TCP -> WebRTC ICE for the phone; MEDIAMTX_PUBLIC_HOST is the address list announced to browsers (the box's public IPv4, and its IPv6 when it has one)
   # 8554 (RTSP), 8888 (HLS), 8889 (WHIP) and 9997 (control API) stay inside the compose networks.
   mediamtx:
     profiles: [wave2]
@@ -618,8 +618,10 @@ services:
       - ./mediamtx-aac.sh:/onair/mediamtx-aac.sh:ro
     ports:
       - "${MEDIAMTX_RTMP_BIND:-127.0.0.1}:${MEDIAMTX_RTMP_PORT:-1963}:1935"
-      - "${MEDIAMTX_ICE_BIND:-127.0.0.1}:8189:8189/udp"
-      - "${MEDIAMTX_ICE_BIND:-127.0.0.1}:8189:8189/tcp"
+      # MEDIAMTX_ICE_PUBLISH set and empty (the devnet box): published on every address, IPv4 and IPv6 alike, so a phone on an IPv6-only
+      # mobile network reaches the IPv6 address MediaMTX announces; unset: MEDIAMTX_ICE_BIND (default loopback) as before.
+      - "${MEDIAMTX_ICE_PUBLISH-${MEDIAMTX_ICE_BIND:-127.0.0.1}:}8189:8189/udp"
+      - "${MEDIAMTX_ICE_PUBLISH-${MEDIAMTX_ICE_BIND:-127.0.0.1}:}8189:8189/tcp"
     # internal: Caddy, the proof worker (auth, RTSP); edge: a network with a route out, which Docker needs to publish the ports above.
     networks: [internal, edge]
     # Remuxing is cheap; each live phone adds one FFmpeg that copies video and encodes one AAC track (a few percent of a core, ~30 MB).

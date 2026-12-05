@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cameraSupported, keepScreenOn, letScreenSleep, phoneHold, preferH264, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopPhoneSession, stopStream, swapPhoneStream, whipConfigured, whipRefusal, WhipRefused } from "./phoneCamera";
+import { cameraSupported, keepScreenOn, letScreenSleep, phoneHold, preferH264, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopPhoneSession, stopStream, swapPhoneStream, whipConfigured, whipRefusal, WhipRefused, WhipNoConnection, describeCandidates } from "./phoneCamera";
 
 const fakeStream = (tracks: { stop: () => void; kind: string }[] = []) => ({ getTracks: () => tracks }) as unknown as MediaStream;
 
@@ -64,11 +64,14 @@ class FakePC {
   setConn(c: string) { this.connectionState = c; for (const fn of [...(this.listeners.get("connectionstatechange") ?? [])]) fn(); }
   async createOffer() { return { type: "offer", sdp: "v=0 offer" }; }
   async setLocalDescription() {}
-  async setRemoteDescription(d: unknown) { this.remote = d; }
+  /** The state the peer reaches once the answer is set ("connected" unless a test says otherwise). */
+  static afterAnswer: string | null = "connected";
+  async setRemoteDescription(d: unknown) { this.remote = d; if (FakePC.afterAnswer) queueMicrotask(() => this.setConn(FakePC.afterAnswer!)); }
   close() { this.closed = true; }
 }
 
 describe("publishWhip", () => {
+  beforeEach(() => { FakePC.afterAnswer = "connected"; });
   it("posts the SDP offer with the bearer token and stop() DELETEs the Location", async () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
@@ -134,6 +137,32 @@ describe("publishWhip", () => {
     await expect(publishWhip("https://x/whip", fakeStream(), undefined, { RTCPeerConnection: BadRemote as never, fetch: fetch as never, iceTimeoutMs: 10 })).rejects.toThrow("bad answer");
     expect(FakePC.last.closed).toBe(true);
     expect(calls).toEqual(["POST https://x/whip", "DELETE https://x/whip/r/1"]);
+  });
+  it("resolves only once the media connection is up; a connection that fails or never comes up throws, closes the peer and DELETEs the session", async () => {
+    const calls: string[] = [];
+    const fetch = async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method} ${url}`);
+      return { status: 201, headers: { get: (n: string) => (n === "Location" ? "/whip/r/9" : null) }, text: async (): Promise<string> => "v=0 answer" };
+    };
+    class V6 extends FakePC { localDescription = { sdp: "v=0\r\na=candidate:1 1 udp 2122 2001:db8::5 40000 typ host\r\na=candidate:2 1 tcp 1518 2001:db8::5 9 typ host tcptype active\r\n" }; }
+    FakePC.afterAnswer = "failed";
+    const err = await publishWhip("https://x/whip", fakeStream(), "publisher:k", { RTCPeerConnection: V6 as never, fetch: fetch as never, iceTimeoutMs: 10 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(WhipNoConnection);
+    expect((err as WhipNoConnection).network).toBe("TCP and UDP, IPv6 only");
+    expect((err as Error).message).toMatch(/try Wi-Fi/);
+    expect(FakePC.last.closed).toBe(true);
+    expect(calls).toEqual(["POST https://x/whip", "DELETE https://x/whip/r/9"]);
+
+    FakePC.afterAnswer = "connecting";
+    const slow = await publishWhip("https://x/whip", fakeStream(), "publisher:k", { RTCPeerConnection: FakePC as never, fetch: fetch as never, iceTimeoutMs: 10, connectTimeoutMs: 30 }).catch((e: unknown) => e);
+    expect(slow).toBeInstanceOf(WhipNoConnection);
+    expect((slow as WhipNoConnection).state).toBe("still connecting after 0 s");
+    expect(FakePC.last.closed).toBe(true);
+  });
+  it("describes the phone's candidates in plain words", () => {
+    expect(describeCandidates("a=candidate:1 1 udp 1 192.168.1.4 5000 typ host\na=candidate:2 1 udp 1 abc-123.local 5001 typ host\n")).toBe("UDP, IPv4 and hidden address");
+    expect(describeCandidates("a=candidate:1 1 UDP 1 10.0.0.2 5000 typ host\r\n")).toBe("UDP, IPv4 only");
+    expect(describeCandidates("v=0")).toBe("no network candidates");
   });
   it("reports a drop once: 'failed' at once, 'disconnected' only after the grace, and never after stop()", async () => {
     vi.useFakeTimers();
