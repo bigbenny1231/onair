@@ -132,7 +132,8 @@ export function GoLive() {
       return;
     }
     // Read after the go-live: the WHIP address only exists once the worker has opened the session (before, the screen could not know it).
-    const withCamera = !!phoneHold().stream;
+    // a phone publish was tried: a camera is on and the session has a WHIP address (the sample build and OBS-only setups have none)
+    const withCamera = !!phoneHold().stream && whipConfigured(api.studio.state());
     const sent = await publishPhone();
     const cur = api.studio.state();
     // "Preview only" is the sample build's note; on chain the honest state is "waiting for your encoder" (see the On air section).

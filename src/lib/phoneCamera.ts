@@ -156,6 +156,7 @@ function waitForConnected(pc: PeerLike, ms: number, network: () => string): Prom
     };
     const timer = setTimeout(() => end(new WhipNoConnection(network(), `still ${seen} after ${Math.round(ms / 1000)} s`)), ms);
     pc.addEventListener?.("connectionstatechange", check);
+    check(); // a state reached before the listener was added (e.g. "failed" queued during setRemoteDescription) fires no new event
   });
 }
 

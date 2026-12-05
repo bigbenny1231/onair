@@ -146,17 +146,18 @@ describe("publishWhip", () => {
     };
     class V6 extends FakePC { localDescription = { sdp: "v=0\r\na=candidate:1 1 udp 2122 2001:db8::5 40000 typ host\r\na=candidate:2 1 tcp 1518 2001:db8::5 9 typ host tcptype active\r\n" }; }
     FakePC.afterAnswer = "failed";
-    const err = await publishWhip("https://x/whip", fakeStream(), "publisher:k", { RTCPeerConnection: V6 as never, fetch: fetch as never, iceTimeoutMs: 10 }).catch((e: unknown) => e);
+    const err = await publishWhip("https://x/whip", fakeStream(), "publisher:k", { RTCPeerConnection: V6 as never, fetch: fetch as never, iceTimeoutMs: 10, connectTimeoutMs: 60_000 }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(WhipNoConnection);
+    expect((err as WhipNoConnection).state).toBe("connection failed");
     expect((err as WhipNoConnection).network).toBe("TCP and UDP, IPv6 only");
     expect((err as Error).message).toMatch(/try Wi-Fi/);
     expect(FakePC.last.closed).toBe(true);
     expect(calls).toEqual(["POST https://x/whip", "DELETE https://x/whip/r/9"]);
 
     FakePC.afterAnswer = "connecting";
-    const slow = await publishWhip("https://x/whip", fakeStream(), "publisher:k", { RTCPeerConnection: FakePC as never, fetch: fetch as never, iceTimeoutMs: 10, connectTimeoutMs: 30 }).catch((e: unknown) => e);
+    const slow = await publishWhip("https://x/whip", fakeStream(), "publisher:k", { RTCPeerConnection: FakePC as never, fetch: fetch as never, iceTimeoutMs: 10, connectTimeoutMs: 1500 }).catch((e: unknown) => e);
     expect(slow).toBeInstanceOf(WhipNoConnection);
-    expect((slow as WhipNoConnection).state).toBe("still connecting after 0 s");
+    expect((slow as WhipNoConnection).state).toBe("still connecting after 2 s");
     expect(FakePC.last.closed).toBe(true);
   });
   it("describes the phone's candidates in plain words", () => {
