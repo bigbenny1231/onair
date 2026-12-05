@@ -1,27 +1,26 @@
-# Throwaway reachability probe of the devnet box's media ports from a GitHub runner (no secrets). Not for main.
 name: box-probe
-on:
-  push:
-    branches: [box-probe]
+on: { push: { branches: [box-probe] } }
+permissions: { contents: read }
 jobs:
-  probe:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+  whip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      BOX: https://5-161-243-156.sslip.io
+      ADDR: HoMbi5QDC5sqT4PVsqyz7YjVBhyCxyzghXgL22MDNwR2
+      KEY: 2Dky8yfwMz6IKrge4DoWgpbL
     steps:
-      - name: TCP ports
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null && ffmpeg -hide_banner -version | head -1
+      - run: mkdir -p "$RUNNER_TEMP/whip" && cp scripts/ci/media/whip-publish.mjs "$RUNNER_TEMP/whip/" && cd "$RUNNER_TEMP/whip" && echo '{"type":"module","private":true}' > package.json && npm install --no-audit --no-fund --silent werift@0.27.0
+      - name: publish real H.264 + Opus to the live box over the internet
         run: |
-          for p in 443 1955 8189; do
-            if timeout 6 bash -c "</dev/tcp/5.161.243.156/$p"; then echo "tcp $p OPEN"; else echo "tcp $p CLOSED/FILTERED"; fi
+          (cd "$RUNNER_TEMP/whip" && WHIP_URL="$BOX/whip/src/$ADDR/whip" WHIP_TOKEN="publisher:$KEY" DURATION_S=45 node whip-publish.mjs > "$RUNNER_TEMP/pub.log" 2>&1; echo "exit $?" >> "$RUNNER_TEMP/pub.log") &
+          for i in $(seq 1 14); do
+            sleep 4
+            echo "--- t=$((i*4))s"
+            curl -s -m 5 "$BOX/proof/studio/streams/$KEY" | cut -c1-300; echo
+            curl -s -m 5 -o /dev/null -w "hls %{http_code}\n" "$BOX/hls/$ADDR/index.m3u8"
           done
-      - name: UDP 8189 STUN binding (no credentials; ICE agents may ignore it)
-        run: |
-          python3 - <<'PY'
-          import os, socket, struct
-          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(4)
-          tid = os.urandom(12)
-          s.sendto(struct.pack("!HHI", 0x0001, 0, 0x2112A442) + tid, ("5.161.243.156", 8189))
-          try:
-              d, a = s.recvfrom(2048); print("udp 8189 answered", len(d), "bytes, type", hex(struct.unpack("!H", d[:2])[0]))
-          except socket.timeout:
-              print("udp 8189: no answer (expected for an ICE agent without credentials; not conclusive)")
-          PY
+          wait
+          echo "=== publisher log"; cat "$RUNNER_TEMP/pub.log"
