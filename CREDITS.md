@@ -41,6 +41,19 @@ Icons and marks (coins, creators, identicons, vaults) are original to this proje
 - **ws** 8.23.0 (MIT): https://github.com/websockets/ws
 - Higher or Lower fact sets: 2020 US census city populations (US Census Bureau), mountain heights and river lengths from public reference figures.
 
+## Market and coin designs
+- **pm-AMM** (Moallemi and Robinson, Paradigm, "pm-AMM: A Uniform AMM for Prediction Markets", 2024): the prediction-market AMM
+  curve that `onair_markets` implements and the perps mark is read from. https://www.paradigm.xyz/2024/11/pm-amm
+- **Meteora Dynamic Bonding Curve (DBC) and DAMM v2** by Meteora: show coins launch on a DBC pool and migrate to DAMM v2; `onair_coins`
+  and the keepers call those programs. https://docs.meteora.ag
+- **MagicBlock ephemeral rollups SDK** 0.18.0 (optional `er` feature of `onair_calls`, not in the devnet build): https://github.com/magicblock-labs/ephemeral-rollups-sdk
+
+## Server (deploy/)
+- **MediaMTX** 1.12.3 (MIT) by bluenviron: live video ingest (RTMP, WHIP) and HLS. https://github.com/bluenviron/mediamtx
+- **Caddy** (Apache-2.0): HTTPS and the reverse proxy. https://caddyserver.com
+- **PostgreSQL** 17 (PostgreSQL License): the indexer's database. https://www.postgresql.org
+- **werift** 0.27.0 (MIT), CI only: a WebRTC client for the media rehearsal. https://github.com/shinyoshiaki/werift-webrtc
+
 ## Proof worker (services/proof-worker)
 - **FFmpeg** 7.1.1 (GPL v2+ build with libx264): frame grabs and Verify clip segments. The Docker image copies the static `ffmpeg`/`ffprobe` binaries from `mwader/static-ffmpeg` (https://github.com/wader/static-ffmpeg); FFmpeg source: https://ffmpeg.org. It runs as a separate process.
 - **@solana/kit** 8.6 (MIT) by Anza: https://github.com/anza-xyz/kit

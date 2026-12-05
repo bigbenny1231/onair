@@ -2,7 +2,7 @@
 
 **Watch live. Call the moment.** Live streams and house channels become Solana prediction markets: 30-second calls, Ride, segment markets, odds perps, show coins and streamer bonds. Real mode runs on devnet test SOL, which has no value.
 
-This is the real app shell and design system, not a mockup. Every screen runs on a **mock data layer** behind typed service contracts. To go live, you swap one module for the Solana and indexer implementation, and no UI code changes.
+This is the real app. The live build reads Solana devnet through the Onair indexer and every call, bet, coin and perp trade is a real devnet transaction; it never falls back to sample data. Every screen sits behind typed service contracts with two implementations: `src/data/solana` (devnet or a local validator) and `src/data/mock` (a sample data layer, used only by builds with no chain set, for offline demos and screenshots).
 
 ## Run
 ```bash
@@ -19,7 +19,7 @@ Live build: https://bigbenny1231.github.io/onair/ (GitHub Pages, HashRouter, so 
 
 ### Demo controls
 Params work before or after the hash, e.g. `/#/live/botball?call=12`.
-- `?call=12`: how long a call stays open, in seconds (default 12). After it locks there is a 30-second watch window and a short verdict.
+- `?call=12`: in the sample build only, how long a call stays open, in seconds (default 12). On chain a call stays open 20 s (`OPEN_SECS`), then a 30-second watch window and a short verdict.
 - `?nosting`: skip the ONAIR intro sting (it plays once per browser session and never under reduced motion).
 - `/#/kit`: the design-system sheet (icons, coin marks by tier, creator marks, identicons, vault marks, ticker).
 - Shortcuts:
