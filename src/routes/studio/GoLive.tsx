@@ -7,7 +7,7 @@ import { HoldButton } from "@/components/ui/HoldButton";
 import { Lamp } from "@/components/brand/Logo";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
-import { cameraSupported, keepScreenOn, letScreenSleep, phoneHold, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopPhoneSession, swapPhoneStream, whipConfigured, WhipRefused, type Facing, type PhoneSession } from "@/lib/phoneCamera";
+import { cameraSupported, keepScreenOn, letScreenSleep, phoneHold, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopPhoneSession, swapPhoneStream, whipConfigured, WhipNoConnection, WhipRefused, type Facing, type PhoneSession } from "@/lib/phoneCamera";
 import { Field, StepRows } from "./shared";
 
 /** Go live: encoder details (OBS or Streamlabs), the game feed, the phone camera, and the on-air switch. */
@@ -107,7 +107,8 @@ export function GoLive() {
       return true;
     } catch (e) {
       // OBS already live, or too many phones: the server's own words say what to do
-      setCamError(e instanceof WhipRefused ? e.message : `The phone couldn't start sending video: ${(e as Error).message}`);
+      // refused (OBS live, too many phones) or no media connection (the network blocks the video port): the message says what to do
+      setCamError(e instanceof WhipRefused || e instanceof WhipNoConnection ? e.message : `The phone couldn't start sending video: ${(e as Error).message}`);
       return false;
     } finally {
       setSending(false);
@@ -131,12 +132,14 @@ export function GoLive() {
       return;
     }
     // Read after the go-live: the WHIP address only exists once the worker has opened the session (before, the screen could not know it).
+    // a phone publish was tried: a camera is on and the session has a WHIP address (the sample build and OBS-only setups have none)
+    const withCamera = !!phoneHold().stream && whipConfigured(api.studio.state());
     const sent = await publishPhone();
     const cur = api.studio.state();
     // "Preview only" is the sample build's note; on chain the honest state is "waiting for your encoder" (see the On air section).
     setPreviewOnly(sample && !whipConfigured(cur));
     setBusy("done");
-    toast({ title: "Stream key ready", body: sent ? "Your phone is sending video" : "Start your encoder to go on air", tone: "tally" });
+    toast({ title: "Stream key ready", tone: sent || !withCamera ? "tally" : "no", body: sent ? "Your phone is sending video" : withCamera ? "Your phone's video didn't connect: see the note under the camera" : "Start your encoder to go on air" });
     setTimeout(() => setBusy("idle"), 1200);
   };
 

@@ -42,6 +42,36 @@ export interface WhipDeps {
   onFail?: () => void;
   /** How long "disconnected" may last before it counts as dropped (default 5 s; WebRTC often recovers from a short one). */
   disconnectGraceMs?: number;
+  /** Max wait, after the server's answer, for the media connection itself to come up (default 15 s). */
+  connectTimeoutMs?: number;
+}
+
+/**
+ * The server took the offer but the media connection (ICE, then DTLS) never came up: nothing reached it. Usually the phone's network blocks
+ * the stream server's video port (some mobile networks and guest Wi-Fi do), or cannot reach its IPv4 address (an IPv6-only network).
+ * `network` says what the phone offered, for a screenshot: e.g. "UDP and TCP, IPv6 only".
+ */
+export class WhipNoConnection extends Error {
+  constructor(public readonly network: string, public readonly state: string) {
+    super(`The video connection to the stream server didn't open (your network: ${network}; ${state}). Your network may block it: try Wi-Fi, then tap Send phone video.`);
+    this.name = "WhipNoConnection";
+  }
+}
+
+/** What a local SDP's ICE candidates say about the phone's network, in a few words ("UDP and TCP, IPv4 and IPv6"). */
+export function describeCandidates(sdp: string): string {
+  const protos = new Set<string>();
+  const fams = new Set<string>();
+  for (const line of sdp.split(/\r?\n/)) {
+    const m = /^a=candidate:\S+ \d+ (\S+) \d+ (\S+) \d+ typ (\S+)/i.exec(line);
+    if (!m) continue;
+    protos.add(m[1]!.toUpperCase());
+    const addr = m[2]!;
+    fams.add(addr.endsWith(".local") ? "hidden address" : addr.includes(":") ? "IPv6" : "IPv4");
+  }
+  if (!protos.size) return "no network candidates";
+  const list = (xs: Set<string>) => [...xs].sort().join(" and ");
+  return `${list(protos)}, ${fams.size === 1 ? `${[...fams][0]} only` : list(fams)}`;
 }
 
 /**
@@ -109,6 +139,27 @@ function waitForIce(pc: PeerLike, ms: number): Promise<void> {
   });
 }
 
+function waitForConnected(pc: PeerLike, ms: number, network: () => string): Promise<void> {
+  if (pc.connectionState === "connected") return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let seen = pc.connectionState ?? "new";
+    const end = (err?: Error) => {
+      clearTimeout(timer);
+      pc.removeEventListener?.("connectionstatechange", check);
+      if (err) reject(err); else resolve();
+    };
+    const check = () => {
+      const c = pc.connectionState ?? "new";
+      if (c !== "new") seen = c;
+      if (c === "connected") end();
+      else if (c === "failed" || c === "closed") end(new WhipNoConnection(network(), `connection ${c}`));
+    };
+    const timer = setTimeout(() => end(new WhipNoConnection(network(), `still ${seen} after ${Math.round(ms / 1000)} s`)), ms);
+    pc.addEventListener?.("connectionstatechange", check);
+    check(); // a state reached before the listener was added (e.g. "failed" queued during setRemoteDescription) fires no new event
+  });
+}
+
 function resolveLocation(base: string, loc: string): string {
   try { return new URL(loc, base).href; } catch { return loc; }
 }
@@ -139,6 +190,9 @@ export async function publishWhip(url: string, stream: MediaStream, token?: stri
     const loc = res.headers?.get("Location") ?? null;
     resource = loc ? resolveLocation(url, loc) : undefined;
     await pc.setRemoteDescription({ type: "answer", sdp: answer });
+    // The server's 201 only means it took the offer: video flows once ICE and DTLS are up, so wait for "connected" before reporting success
+    // (a phone whose network blocks the server's video port otherwise looks live while nothing arrives).
+    await waitForConnected(pc, deps.connectTimeoutMs ?? 15_000, () => describeCandidates(pc.localDescription?.sdp ?? sdp));
   } catch (e) {
     // any failure in setup: the peer (and the camera's senders on it) is closed, never left half open
     try { pc.close(); } catch { /* already closed */ }

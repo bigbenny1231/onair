@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { AreaSeries, ColorType, CrosshairMode, LineStyle, createChart, type IChartApi, type ISeriesApi, type MouseEventParams, type UTCTimestamp } from "lightweight-charts";
+import { AreaSeries, type AutoscaleInfo, ColorType, CrosshairMode, LineStyle, createChart, type IChartApi, type ISeriesApi, type MouseEventParams, type UTCTimestamp } from "lightweight-charts";
 import { tokens } from "@/design/tokens";
 import { useIsMobile } from "@/hooks";
+
+/** An autoscale range widened to at least `span` around its middle (null stays null). */
+export function widenTo(info: AutoscaleInfo | null, span: number): AutoscaleInfo | null {
+  if (!info?.priceRange) return info;
+  const { minValue, maxValue } = info.priceRange;
+  if (maxValue - minValue >= span) return info;
+  const mid = (minValue + maxValue) / 2;
+  return { ...info, priceRange: { minValue: mid - span / 2, maxValue: mid + span / 2 } };
+}
 
 /**
  * TradingView lightweight-charts with Onair styling.
@@ -10,8 +19,10 @@ import { useIsMobile } from "@/hooks";
  * - `subscribe` streams live points (the mock emits 1/s).
  * Attribution to TradingView is rendered visibly under every chart (Apache-2.0 NOTICE).
  */
-export function LiveChart({ data, subscribe, color = tokens.color.yes.DEFAULT, height = 360, mobileHeight, suffix = "¢", priceLine, decimals = 1, axis = "time" }: {
+export function LiveChart({ data, subscribe, color = tokens.color.yes.DEFAULT, height = 360, mobileHeight, suffix = "¢", priceLine, decimals = 1, axis = "time", minSpan }: {
   data: { time: number; value: number }[]; subscribe?: (cb: (p: { time: number; value: number }) => void) => () => void; color?: string; height?: number; mobileHeight?: number; axis?: "time" | "date"; suffix?: string; priceLine?: { price: number; title: string; color: string }; decimals?: number;
+  /** The price axis spans at least this much around the data (a flat 50¢ with a 0.0001¢ wiggle must not fill the chart as a cliff). */
+  minSpan?: number;
 }) {
   const el = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi>();
@@ -34,7 +45,8 @@ export function LiveChart({ data, subscribe, color = tokens.color.yes.DEFAULT, h
       kineticScroll: { touch: true, mouse: false },
       localization: { priceFormatter: (p: number) => `${p.toFixed(decimals)}${suffix}` },
     });
-    const s = c.addSeries(AreaSeries, { lineColor: color, lineWidth: 2, topColor: `${color}55`, bottomColor: `${color}00`, priceLineVisible: true, priceLineColor: color, priceLineStyle: LineStyle.Dotted, lastValueVisible: true, crosshairMarkerRadius: 5, crosshairMarkerBorderColor: "#fff", crosshairMarkerBackgroundColor: color, lastPriceAnimation: 1 });
+    const s = c.addSeries(AreaSeries, { lineColor: color, lineWidth: 2, topColor: `${color}55`, bottomColor: `${color}00`, priceLineVisible: true, priceLineColor: color, priceLineStyle: LineStyle.Dotted, lastValueVisible: true, crosshairMarkerRadius: 5, crosshairMarkerBorderColor: "#fff", crosshairMarkerBackgroundColor: color, lastPriceAnimation: 1,
+      ...(minSpan ? { autoscaleInfoProvider: (base: () => AutoscaleInfo | null) => widenTo(base(), minSpan) } : {}) });
     s.setData(data.map((d) => ({ time: d.time as UTCTimestamp, value: d.value })));
     if (priceLine) s.createPriceLine({ price: priceLine.price, color: priceLine.color, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: priceLine.title });
     c.timeScale().fitContent();
