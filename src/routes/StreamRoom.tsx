@@ -74,7 +74,8 @@ function Room({ s }: { s: Stream }) {
   const [following, setFollowing] = useState(false);
   useEffect(() => { let live = true; void api.streams.follows?.().then((f) => live && setFollowing(f.includes(s.id)), () => undefined); return () => { live = false; }; }, [s.id]);
   const [tab, setTab] = useState<"call" | "markets" | "chat" | "coin">("call");
-  const ticker = perpL.map((p) => ({ label: p.sym, v: p.mark, d: p.change24h }));
+  // This room's own perps only (each perp is listed on its market's stream); a room with none shows no strip.
+  const ticker = perpL.filter((p) => p.streamId === s.id).map((p) => ({ label: p.sym, v: p.mark, d: p.change24h }));
   const root = useRef<HTMLDivElement>(null);
   useBroadcastBuild(root, s.id);
   return (
@@ -314,6 +315,7 @@ function PinnedVote({ sym, unlocked, streamId, onOpen }: { sym: string; unlocked
 /** The creator's fair-play bond, exposure and cap as the chain holds them (GET /v1/creators in solana mode); a creator with none says so. */
 function BondCard({ creatorId }: { creatorId: string }) {
   useCatalogVersion(); // the bond arrives with the next indexer read
+  const mode = useUI((s) => s.mode);
   const c = api.streams.creator(creatorId);
   if (!c) return null;
   const bonded = c.bond > 0 && c.exposureCap > 0;
@@ -323,10 +325,11 @@ function BondCard({ creatorId }: { creatorId: string }) {
     <div className="surface rounded-[22px] p-5">
       <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="bond" size={16} className={bonded ? "text-yes" : "text-fg-3"} />Fair-play bond</span><Chip tone={!bonded ? "neutral" : full ? "warn" : "yes"}>{!bonded ? "No bond posted" : full ? "At cap" : "Healthy"}</Chip></div>
       {bonded ? <>
-        <div className="mt-3 text-[26px] font-semibold tracking-[-0.03em]"><Ticker value={c.bond} format={(v) => fmt(v, v < 10 ? 2 : 1)} /> <span className="num text-[13px] text-fg-3">SOL</span></div>
+        {/* The indexer gives the bond in SOL-equivalent (100 pts = 1 SOL), like every amount here: shown in the mode's unit (Play: points). */}
+        <div className="mt-3 text-[26px] font-semibold tracking-[-0.03em]"><Ticker value={toUnit(c.bond, mode)} format={(v) => (mode === "play" ? fmt(Math.round(v)) : fmt(v, v < 10 ? 2 : 1))} /> <span className="num text-[13px] text-fg-3">{mode === "play" ? "pts" : "SOL"}</span></div>
         <p className="mt-1.5 text-[12.5px] leading-relaxed text-fg-3">{c.name} can only influence markets up to {capPct}% of this bond. Rigging a moment costs more than it pays.</p>
         <Bar value={Math.min(100, (c.exposure / c.exposureCap) * 100)} className="mt-4" />
-        <div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>exposure {fmt(c.exposure, 2)}</span><span>cap {fmt(c.exposureCap, 2)}</span></div>
+        <div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>exposure {money(toUnit(c.exposure, mode), mode)}</span><span>cap {money(toUnit(c.exposureCap, mode), mode)}</span></div>
       </> : <p className="mt-3 text-[12.5px] leading-relaxed text-fg-3">{c.name} has no fair-play bond on chain, so nothing is staked against a rigged call on this stream.</p>}
     </div>
   );
