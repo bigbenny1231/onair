@@ -13,8 +13,17 @@ import { DEFAULT_MARKET_VERDICT_SECS, MARKET_LINK_CREATOR_OFFSET, SolanaHouseCha
 import { ED25519_PROGRAM, settleMessage } from "../src/chain/onair-client.ts";
 import { base58Decode, base58Encode } from "../src/chain/idl-codec.ts";
 import { IDLS } from "../src/chain/idls.ts";
+import { UciClient } from "@onair/house-sim";
+import { nodeStockfishTransport } from "@onair/house-sim/node";
+import { afterAll } from "vitest";
 import {
   BLUE_LEADS_AT_END,
+  LAST_QUESTION_YES_AT_END,
+  WHITE_BETTER_AT_END,
+  lastQuestion,
+  whiteBetter,
+  type EngineObservation,
+  type HiloObservation,
   blueLeads,
   HouseMarketResolver,
   MARKET_RULES,
@@ -462,7 +471,7 @@ describe("runner: house market verdict from the live Botball match", () => {
     expect(rec.observedAt).toBeGreaterThanOrEqual(endTs * 1000);
     expect(rec.observedAt).toBeLessThan(endTs * 1000 + 3_000); // within one checkpoint period of the close
     expect(rec.observation).toMatchObject(atClose!);
-    expect(rec.outcome).toBe(blueLeads(rec.observation.score));
+    expect(rec.outcome).toBe(blueLeads((rec.observation as BotballObservation).score));
     await resolver.tick();
     expect(chain.sends).toEqual([{ link: LINK, mode: 0, outcome: rec.outcome, evidenceRoot: rec.evidenceRoot }]);
     expect((env.runner.hello().markets as { markets: { state: string }[] }).markets[0]!.state).toBe("landed");
@@ -505,5 +514,97 @@ describe("devnet/bootstrap.json", () => {
     expect(m.question).toMatch(/^Blue leads the Botball match when this market closes/);
     expect(parseMarketRules(`${m.link}:${m.rule.id}`)).toEqual({ [m.link]: BLUE_LEADS_AT_END });
     expect(base58Decode(m.link)).toHaveLength(32);
+    // every seeded market (seeded.markets, once the bootstrap writes it) carries a rule the runner knows, word for word
+    for (const x of b.seeded.markets ?? [m]) expect(x.rule.text).toBe(MARKET_RULES[x.rule.id]!.text);
   });
+
+  it("the bootstrap's room rules (services/indexer/src/dev/seed.ts HOUSE_RULES) are the runner's, word for word and on the same channel", () => {
+    const src = readFileSync(new URL("../../indexer/src/dev/seed.ts", import.meta.url), "utf8");
+    for (const [room, id] of [["engine-room", WHITE_BETTER_AT_END], ["hilo", LAST_QUESTION_YES_AT_END]] as const) {
+      expect(MARKET_RULES[id]!.channel).toBe(room);
+      expect(src).toContain(`id: "${id}"`);
+      expect(src).toContain(`text: ${JSON.stringify(MARKET_RULES[id]!.text)}`);
+    }
+  });
+});
+
+/* ---------------- Engine Room and Higher or Lower markets ---------------- */
+
+describe("house market rules for the Engine Room and Higher or Lower", () => {
+  it("White better: the result when the game is over, else the judge's evaluation; a draw or a level board voids", () => {
+    expect(whiteBetter({ result: "1-0", evalCp: -300 })).toBe("YES");
+    expect(whiteBetter({ result: "0-1", evalCp: 300 })).toBe("NO");
+    expect(whiteBetter({ result: "1/2-1/2", evalCp: 50 })).toBe("VOID");
+    expect(whiteBetter({ result: "", evalCp: 12 })).toBe("YES");
+    expect(whiteBetter({ result: "", evalCp: -1 })).toBe("NO");
+    expect(whiteBetter({ result: "", evalCp: 0 })).toBe("VOID");
+    expect(() => whiteBetter({ result: "", evalCp: Number.NaN })).toThrow();
+  });
+
+  it("last question: the outcome of the last question played to a verdict, VOID with none", () => {
+    expect(lastQuestion({ lastPlayed: { outcome: "YES" } })).toBe("YES");
+    expect(lastQuestion({ lastPlayed: { outcome: "NO" } })).toBe("NO");
+    expect(lastQuestion({ lastPlayed: null })).toBe("VOID");
+  });
+
+  it("each rule reads its own channel, parses in HOUSE_MARKET_RULES and signs evidence that names that channel", () => {
+    expect(MARKET_RULES[WHITE_BETTER_AT_END]!.channel).toBe("engine-room");
+    expect(MARKET_RULES[LAST_QUESTION_YES_AT_END]!.channel).toBe("hilo");
+    expect(parseMarketRules(`${LINK}:${WHITE_BETTER_AT_END}`)).toEqual({ [LINK]: WHITE_BETTER_AT_END });
+    const checkpoint = { windowId: 3, tick: 900, stateHash: "ab".repeat(32), prevDigest: "cd".repeat(32), sig: "ef".repeat(64) };
+    const eng: EngineObservation = { gameNo: 4, plies: 37, result: "", evalCp: 41, simTick: 900, checkpoint };
+    const e = JSON.parse(marketEvidence({ link: LINK, endTs: 1000, rule: WHITE_BETTER_AT_END, outcome: "YES", obs: eng }).evidence);
+    expect(e).toMatchObject({ channel: "engine-room", gameNo: 4, plies: 37, result: "", evalCp: 41, tick: 900, outcome: "YES", checkpoint: { windowId: 3, tick: 900 } });
+    const hi: HiloObservation = { packNo: 2, cursor: 9, lastPlayed: { windowId: 17, question: 8, outcome: "NO" }, simTick: 900, checkpoint };
+    const h = JSON.parse(marketEvidence({ link: LINK, endTs: 1000, rule: LAST_QUESTION_YES_AT_END, outcome: "NO", obs: hi }).evidence);
+    expect(h).toMatchObject({ channel: "hilo", packNo: 2, cursor: 9, lastPlayed: { windowId: 17, question: 8, outcome: "NO" }, outcome: "NO" });
+  });
+});
+
+describe("runner: house market verdicts from the Higher or Lower and Engine Room channels", () => {
+  const engine = new UciClient(nodeStockfishTransport());
+  afterAll(() => engine.terminate());
+
+  it("Higher or Lower: the verdict is the outcome of the last question played before the close; it survives a restart", async () => {
+    const endTs = Math.floor(T0 / 1000) + 150;
+    const chain = new FakeMarkets();
+    chain.list = [{ link: LINK, stream: STREAM, endTs, mode: 0, status: 0, isHouse: true }];
+    chain.nowSec = endTs + 1;
+    const env = await makeEnv({ channels: ["hilo"], cfg: { marketRules: { [LINK]: LAST_QUESTION_YES_AT_END } }, overrides: { markets: { chain, houseStreams: { hilo: STREAM } } } });
+    const resolver = env.runner.markets!;
+    await resolver.tick();
+    await env.runUntil(T0 + 160_000, 200);
+    const rec = resolver.record(LINK)!;
+    expect(rec).toBeTruthy();
+    const played = env.of("verdict", "hilo").filter((v) => v.outcome !== "VOID" && Number(v.at) <= rec.observedAt);
+    expect(played.length).toBeGreaterThan(0);
+    const last = played.at(-1)!;
+    expect((rec.observation as HiloObservation).lastPlayed).toMatchObject({ windowId: Number(last.windowId), outcome: last.outcome });
+    expect(rec.outcome).toBe(last.outcome);
+    await resolver.tick();
+    expect(chain.sends).toEqual([{ link: LINK, mode: 0, outcome: rec.outcome, evidenceRoot: rec.evidenceRoot }]);
+    // the last question played is kept with the channel's saved state
+    expect(env.runner.hilo!.saveSim().lastPlayed).toEqual(env.runner.hilo!.lastPlayed);
+  });
+
+  it("Engine Room: the verdict follows the game at the first checkpoint after the close", async () => {
+    const endTs = Math.floor(T0 / 1000) + 30;
+    const chain = new FakeMarkets();
+    chain.list = [{ link: LINK, stream: STREAM, endTs, mode: 0, status: 0, isHouse: true }];
+    chain.nowSec = endTs + 1;
+    const env = await makeEnv({ channels: ["engine-room"], cfg: { marketRules: { [LINK]: WHITE_BETTER_AT_END } }, overrides: { engine, markets: { chain, houseStreams: { "engine-room": STREAM } } } });
+    const resolver = env.runner.markets!;
+    await resolver.tick();
+    let atClose: ReturnType<NonNullable<typeof env.runner.engineRoom>["marketObservation"]> | null = null;
+    env.runner.onEvent((e) => {
+      if (e.type === "checkpoint" && e.channel === "engine-room" && !atClose && env.clock.now() >= endTs * 1000) atClose = env.runner.engineRoom!.marketObservation();
+    });
+    await env.runUntil(T0 + 45_000, 500);
+    const rec = resolver.record(LINK)!;
+    expect(rec).toBeTruthy();
+    expect(rec.observation).toMatchObject(atClose!);
+    expect(rec.outcome).toBe(whiteBetter(rec.observation as EngineObservation));
+    await resolver.tick();
+    expect(chain.sends).toEqual([{ link: LINK, mode: 0, outcome: rec.outcome, evidenceRoot: rec.evidenceRoot }]);
+  }, 60_000);
 });

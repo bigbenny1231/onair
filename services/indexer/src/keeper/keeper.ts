@@ -103,7 +103,9 @@ const within = <T,>(p: Promise<T>, ms: number, what: string): Promise<T> => new 
   p.then((v) => { clearTimeout(t); ok(v); }, (e: unknown) => { clearTimeout(t); no(e); });
 });
 /** Poke loop: compute limit of a poke_mark (plus a counter under 1000, see firePoke), and how often the RPC node itself may re-send it. */
-const POKE_COMPUTE_UNITS = 60_000; // a poke_mark uses about 14k (devnet, full ring)
+const POKE_COMPUTE_UNITS = 60_000; // per poke_mark: one uses about 14k (devnet, full ring)
+/** Perps poked in one transaction at most (the house seeds four; each poke_mark adds 4 accounts and about 14k compute units). */
+const POKE_BATCH = 6;
 const POKE_MAX_RETRIES = 2n;
 const u32le = (n: number) => [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff];
 /** What the poke loop needs of a perp's pm-AMM market: poke_mark refuses (MarkUnavailable) once it is resolved or at its end_ts. */
@@ -1128,7 +1130,7 @@ export class Keeper {
    * every POKE_SKEW_MS (also in the background once known), and not at all while there is nothing to poke.
    */
   async pokeMarks(now?: number): Promise<KeeperAction[]> {
-    const todo: Promise<KeeperAction>[] = [];
+    const toPoke: { market: string; pm: string }[] = [];
     const wall = Date.now();
     const due = !this.perpList || (wall - this.perpList.at >= PERP_LIST_MS && wall - this.perpListTriedAt >= PERP_LIST_RETRY_MS);
     if (due && !this.perpListRead) {
@@ -1154,9 +1156,12 @@ export class Keeper {
       if (m.cut_ts > 0n && t >= Number(m.cut_ts)) continue;
       if (p && t >= p.endTs) continue;
       this.pokeSentAt.set(market, wall);
-      todo.push(this.firePoke(market, m.pm_market));
+      toPoke.push({ market, pm: m.pm_market });
     }
-    return Promise.all(todo);
+    // Perps due together share one transaction (POKE_BATCH at most): one fee for all of them, so each extra perp costs the keeper nothing more.
+    const todo: Promise<KeeperAction[]>[] = [];
+    for (let i = 0; i < toPoke.length; i += POKE_BATCH) todo.push(this.firePokes(toPoke.slice(i, i + POKE_BATCH)));
+    return (await Promise.all(todo)).flat();
   }
   private perpList: { at: number; rows: { address: string; data: PerpMarketAccount }[]; pm: Map<string, PmMarketState | null> } | undefined;
   private perpListRead: Promise<void> | null = null;
@@ -1230,20 +1235,21 @@ export class Keeper {
    * perp, and at the keeper's fee that alone would cost SOL by the day. The compute limit carries a counter so two pokes of one perp on the
    * same blockhash are different transactions (an identical one would be dropped as a duplicate).
    */
-  private async firePoke(market: string, pmMarket: string): Promise<KeeperAction> {
+  private async firePokes(batch: { market: string; pm: string }[]): Promise<KeeperAction[]> {
     const action = "poke_mark";
+    const market = batch.map((b) => b.market).join(",");
     let usedHash: string | undefined;
     try {
-      const ix = await this.ixs.pokeMark(market, pmMarket);
+      const ixs = await Promise.all(batch.map((b) => this.ixs.pokeMark(b.market, b.pm)));
       const bh = await this.pokeBlockhash();
       usedHash = bh.blockhash;
       this.pokeSeq = (this.pokeSeq + 1) % 1000;
-      const cu: Instruction = { programAddress: COMPUTE_BUDGET_PROGRAM, accounts: [], data: Uint8Array.from([2, ...u32le(POKE_COMPUTE_UNITS + this.pokeSeq)]) } as Instruction;
+      const cu: Instruction = { programAddress: COMPUTE_BUDGET_PROGRAM, accounts: [], data: Uint8Array.from([2, ...u32le(POKE_COMPUTE_UNITS * batch.length + this.pokeSeq)]) } as Instruction;
       const msg = pipe(
         createTransactionMessage({ version: 0 }),
         (x) => setTransactionMessageFeePayerSigner(this.signer, x),
         (x) => setTransactionMessageLifetimeUsingBlockhash(bh, x),
-        (x) => appendTransactionMessageInstructions([cu, ix], x),
+        (x) => appendTransactionMessageInstructions([cu, ...ixs], x),
       );
       const tx = await signTransactionMessageWithSigners(msg);
       const signature = getSignatureFromTransaction(tx);
@@ -1267,13 +1273,13 @@ export class Keeper {
         if (!(await Promise.all(extra)).some(Boolean)) throw e;
       }
       this.log("keeper action", { action, target: market, signature });
-      return { action, target: market, ok: true, signature };
+      return batch.map((b) => ({ action, target: b.market, ok: true, signature }));
     } catch (e) {
       // An expired or unknown blockhash: the next poke reads a fresh one. Anything else (a 429 storm) keeps the cached one, so a
       // rate-limited RPC is not also asked for a blockhash per poke.
       if (blockhashError(e) && this.pokeHash?.value.blockhash === usedHash) this.pokeHash = null; // not a newer one read meanwhile
       this.log("keeper action refused", { action, target: market, error: (e as Error).message });
-      return { action, target: market, ok: false, error: (e as Error).message };
+      return batch.map((b) => ({ action, target: b.market, ok: false, error: (e as Error).message }));
     }
   }
   private pokeSeq = 0;

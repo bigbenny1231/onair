@@ -527,6 +527,14 @@ describe("perp mark pokes on a slow chain", () => {
     expect(acts.map((a) => a.target)).toEqual([PerpLive]);
     expect(st.sends).toHaveLength(1);
   });
+  it("perps due together go in one transaction (one fee), each reported with the same signature", async () => {
+    const { c, keeper, st } = await pokeWorld();
+    c.lists.PerpMarket = [perp(PerpA), perp(PerpLive), perp(PerpEnded)];
+    const acts = await keeper.pokeMarks(NOW);
+    expect(acts.map((a) => a.target)).toEqual([PerpA, PerpLive, PerpEnded]);
+    expect(acts.every((a) => a.ok && a.signature === acts[0]!.signature)).toBe(true);
+    expect(st.sends).toHaveLength(1);
+  });
   it("a 429 on a poke keeps the cached blockhash; a blockhash refusal drops it", async () => {
     const { c, keeper, st } = await pokeWorld();
     c.lists.PerpMarket = [perp(PerpA), perp(PerpLive)];
