@@ -316,10 +316,10 @@ export class HouseRunner {
       this.log("HOUSE_MARKET_RULES is set but the chain adapter is not solana: no house market verdicts are written");
       return;
     }
-    const botball = this.botball;
+    const { botball, engineRoom, hilo } = this;
     const resolver = new HouseMarketResolver({
       chain: side.chain, store: this.store, clock: this.clock, rules, houseStreams: side.houseStreams, log: this.log,
-      observe: (ch) => (ch === "botball" && botball ? botball.marketObservation() : null),
+      observe: (ch) => (ch === "botball" ? botball?.marketObservation() : ch === "engine-room" ? engineRoom?.marketObservation() : hilo?.marketObservation()) ?? null,
     });
     this.markets = resolver;
     this.onEvent((e) => {

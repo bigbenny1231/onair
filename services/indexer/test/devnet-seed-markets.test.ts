@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_ALLOWANCE_PTS, e2eMarketIdFor, fundersFor, HOUSE_BOND_PTS, marketIdFor, mergeSeeded, MIN_ORACLE_ALLOWANCE_PTS, SEED_HOUSE_MARKETS, SEED_MARKETS, seedMarketsCost, vaultDepositSettled, vaultTopUp } from "../src/devnet/bootstrap-devnet.ts";
 import { PTS } from "../src/dev/local.ts";
 import { readFileSync } from "node:fs";
-import { SEED, seedQuestion } from "../src/dev/seed.ts";
+import { HOUSE_RULES, SEED, seedQuestion } from "../src/dev/seed.ts";
 
 describe("seed markets plan", () => {
   it("one throwaway daily claim per started 1,000 points", () => {
@@ -15,28 +15,32 @@ describe("seed markets plan", () => {
     expect(fundersFor(9_000n * PTS)).toBe(9);
   });
 
-  it("costs about 2.5 SOL on a first run with the defaults: 9,000 vault points, 3 resolvers at 10,000, two markets and perps", () => {
+  it("costs about 3.8 SOL on a first run with the defaults: 16,500 vault points, 3 resolvers at 10,000, four markets and perps", () => {
     const all = seedMarketsCost({ markets: true });
-    expect(all.pts).toBe(9_000 + 3 * 10_000);
-    expect(all.funders).toBe(9 + 3 * 9); // each resolver claims its own first 1,000
-    expect(all.sol).toBeCloseTo(36 * SEED_MARKETS.funderSol + 3 * SEED_MARKETS.resolverSol + 2 * SEED_MARKETS.marketAndPerpSol, 6);
-    expect(all.sol).toBeLessThan(3);
+    expect(all.pts).toBe(16_500 + 3 * 10_000);
+    expect(all.funders).toBe(17 + 3 * 9); // each resolver claims its own first 1,000
+    expect(all.sol).toBeCloseTo(44 * SEED_MARKETS.funderSol + 3 * SEED_MARKETS.resolverSol + 4 * SEED_MARKETS.marketAndPerpSol, 6);
+    expect(all.sol).toBeLessThan(4);
     const resolversOnly = seedMarketsCost({ markets: false });
     expect(resolversOnly).toEqual({ sol: Math.round((27 * SEED_MARKETS.funderSol + 3 * SEED_MARKETS.resolverSol) * 1000) / 1000, pts: 30_000, funders: 27 });
   });
 
-  it("opens the original 5-day market (unsalted id, so devnet's s8 is found and skipped) and a 14-day one with its own id, room in the caps and the bond", () => {
+  it("opens the original 5-day market (unsalted id, so devnet's s8 is found and skipped) and a 21-day one in each house room, each with its own id, its room's rule, room in the caps and the bond", () => {
     const h = "AjQFFgm2ThUTJwcraEjeWe99fDVy2FFNPVSot2EgQAE1";
-    expect(SEED_HOUSE_MARKETS.map((m) => [m.slug, m.days, Number(m.liquidity / PTS), m.perpSym])).toEqual([["s8", 5, 1_000, "BOTS-SWEEP"], ["s9", 14, 5_000, "BOTS-LONG"]]);
+    expect(SEED_HOUSE_MARKETS.map((m) => [m.room, m.slug, m.days, Number(m.liquidity / PTS), m.perpSym])).toEqual([
+      ["botball", "s8", 5, 1_000, "BOTS-SWEEP"], ["botball", "s9", 21, 4_000, "BOTS-3WK"], ["engine-room", "e1", 21, 4_000, "CHESS-3WK"], ["hilo", "h1", 21, 4_000, "HILO-3WK"],
+    ]);
     expect(marketIdFor(h, SEED_HOUSE_MARKETS[0].salt)).toBe(marketIdFor(h));
-    const long = marketIdFor(h, SEED_HOUSE_MARKETS[1].salt);
-    expect(long).not.toBe(marketIdFor(h));
-    expect(long >= 8_000_000n && long < 9_000_000n).toBe(true);
+    const ids = SEED_HOUSE_MARKETS.map((m) => marketIdFor(h, m.salt));
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const id of ids) expect(id >= 8_000_000n && id < 9_000_000n).toBe(true);
+    for (const m of SEED_HOUSE_MARKETS) expect(Object.keys(HOUSE_RULES)).toContain(m.room);
+    expect(new Set(SEED_HOUSE_MARKETS.map((m) => m.slug)).size).toBe(SEED_HOUSE_MARKETS.length);
     for (const m of SEED_HOUSE_MARKETS) {
       expect(new TextEncoder().encode(m.perpSym).length).toBeLessThanOrEqual(16);
       expect(m.name.length).toBeLessThanOrEqual("Blue wins the set".length);
     }
-    expect(new Set(SEED_HOUSE_MARKETS.map((m) => m.segment)).size).toBe(SEED_HOUSE_MARKETS.length);
+    expect(new Set(SEED_HOUSE_MARKETS.map((m) => `${m.room}:${m.segment}`)).size).toBe(SEED_HOUSE_MARKETS.length);
     const total = SEED_HOUSE_MARKETS.reduce((n, m) => n + m.liquidity / PTS, 0n);
     // one draw per market: the Oracle cap covers each draw and all of them outstanding, plus room for the e2e run's short market (up to 100 PTS by default)
     expect(DEFAULT_ALLOWANCE_PTS.oracle).toBeGreaterThanOrEqual(MIN_ORACLE_ALLOWANCE_PTS);

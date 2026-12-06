@@ -60,11 +60,27 @@ export const SEED = {
   coin: { name: "Onair Studio 02", symbol: "BOTS", uri: "" },
 } as const;
 
-/** The seeded market's question with the day it closes (UTC), e.g. "Blue leads the Botball match when this market closes (Dec 9)". */
-export function seedQuestion(endTs: number): string {
+/** A seeded market's question with the day it closes (UTC), e.g. "Blue leads the Botball match when this market closes (Dec 9)". */
+export function seedQuestion(endTs: number, question: string = SEED.question): string {
   const day = new Date(endTs * 1000).toLocaleString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
-  return `${SEED.question} (${day})`;
+  return `${question} (${day})`;
 }
+
+/**
+ * The house markets' rules for the Engine Room and Higher or Lower (Botball's is SEED.rule). Id and text stay identical to the house runner's
+ * MARKET_RULES entries (services/house-runner/src/market-resolver.ts), which decide the verdicts.
+ */
+export const HOUSE_RULES = {
+  botball: SEED.rule,
+  "engine-room": {
+    id: "engine-room.white-better-at-end.v1",
+    text: "YES if, at the house runner's first signed Engine Room checkpoint at or after the market's end time, the chess game in progress (or the one that just ended) was won by White or the judge engine's evaluation favours White; NO if it favours Black or Black won; VOID on a draw or a level evaluation.",
+  },
+  hilo: {
+    id: "hilo.last-question-yes-at-end.v1",
+    text: "YES if the last Higher or Lower question the house played to a verdict before its first signed checkpoint at or after the market's end time resolved YES; NO if it resolved NO; VOID if it played none since it last started fresh.",
+  },
+} as const;
 
 export interface SeededViews {
   vaults: Record<string, string>;

@@ -1,6 +1,7 @@
 /** The three house channels on top of HouseChannel. */
 import {
   BOTBALL_QUESTIONS,
+  hiloOutcome,
   BotballSim,
   BotballWindow,
   botballLine,
@@ -246,6 +247,12 @@ export class EngineChannel extends HouseChannel<EngineSave> {
   private readonly local: { model: string; manifest: string; modelId: string } | null;
   /** The model ids a cloud attestation may name (committed in the config root). */
   private readonly cloudIds: string[];
+
+  /** The game as it stands now (the house market resolver reads it inside a checkpoint event, so it is the state that checkpoint signs). */
+  marketObservation(): { gameNo: number; plies: number; result: "" | "1-0" | "0-1" | "1/2-1/2"; evalCp: number; simTick: number } {
+    const s = this.sim.state;
+    return { gameNo: s.gameNo, plies: s.moves.length, result: s.result, evalCp: s.evalCp, simTick: s.tick };
+  }
 
   constructor(deps: ChannelDeps, opts: { engine: UciClient; gateway: AiGateway | null; headlineModels: [string, string]; headlineUtc: string; headlineWindows?: boolean; schedule?: HeadlineSchedule | null; attestKey?: string | null; realStreams?: "off" | "rederivable" | "independent-key"; local?: { model: string; manifest: string; modelId: string } | null; cloudIds?: string[] }) {
     super("engine-room", deps);
@@ -513,6 +520,8 @@ export interface HiloSave {
   packId: string;
   packNo: number;
   packSeed?: PackSeed | null;
+  /** The last question played to a verdict (a house market's rule reads it). */
+  lastPlayed?: { windowId: number; question: number; outcome: "YES" | "NO" } | null;
 }
 
 /**
@@ -529,6 +538,8 @@ export class HiloChannel extends HouseChannel<HiloSave> {
   packSeed: PackSeed | null = null;
   packNo = 0;
   packSize: number;
+  /** The last question played to a verdict, kept across restarts (HiloSave). */
+  lastPlayed: { windowId: number; question: number; outcome: "YES" | "NO" } | null = null;
 
   constructor(deps: ChannelDeps, opts: { packSize?: number } = {}) {
     super("hilo", deps);
@@ -617,6 +628,7 @@ export class HiloChannel extends HouseChannel<HiloSave> {
     const reveal = this.secrets!.answers[q.id]!;
     run.reveal(reveal.answer);
     this.state = structuredClone(run.state);
+    this.lastPlayed = { windowId: cur.windowId, question: q.id, outcome: hiloOutcome(q.entry.question, reveal.answer) };
     return { reveal: { answer: reveal.answer, salt: reveal.salt } };
   }
 
@@ -636,12 +648,18 @@ export class HiloChannel extends HouseChannel<HiloSave> {
   }
 
   saveSim(): HiloSave {
-    return { state: structuredClone(this.state), packId: this.pack?.packId ?? "", packNo: this.packNo, packSeed: this.packSeed };
+    return { state: structuredClone(this.state), packId: this.pack?.packId ?? "", packNo: this.packNo, packSeed: this.packSeed, lastPlayed: this.lastPlayed };
+  }
+
+  /** What a house market's rule reads at the checkpoint after its end time. */
+  marketObservation(): { packNo: number; cursor: number; lastPlayed: { windowId: number; question: number; outcome: "YES" | "NO" } | null; simTick: number } {
+    return { packNo: this.packNo, cursor: this.state.cursor, lastPlayed: this.lastPlayed ? { ...this.lastPlayed } : null, simTick: this.state.tick };
   }
 
   loadSim(s: HiloSave): void {
     this.state = structuredClone(s.state);
     this.packNo = s.packNo;
+    this.lastPlayed = s.lastPlayed ?? null;
     if (s.packId) this.loadPack(s.packId);
   }
 
