@@ -179,3 +179,15 @@ describe("OFFWEB-19 unknown route params", () => {
     expect(src("src/routes/StreamRoom.tsx")).not.toMatch(/\?\? streams\[0\]/);
   });
 });
+
+describe("Room page display units and odds strip", () => {
+  it("the bond card shows the mode's unit (pts in Play), not a hardcoded SOL label", () => {
+    const s = src("src/routes/StreamRoom.tsx");
+    expect(s).not.toMatch(/<Ticker value=\{c\.bond\}/);
+    expect(s).toMatch(/toUnit\(c\.bond, mode\)/);
+    expect(s).toMatch(/money\(toUnit\(c\.exposureCap, mode\), mode\)/);
+  });
+  it("each room's odds strip lists only that room's perps", () => {
+    expect(src("src/routes/StreamRoom.tsx")).toMatch(/perpL\.filter\(\(p\) => p\.streamId === s\.id\)/);
+  });
+});
