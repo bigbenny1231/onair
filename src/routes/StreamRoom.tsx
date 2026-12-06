@@ -315,8 +315,9 @@ function PinnedVote({ sym, unlocked, streamId, onOpen }: { sym: string; unlocked
 /** The creator's fair-play bond, exposure and cap as the chain holds them (GET /v1/creators in solana mode); a creator with none says so. */
 function BondCard({ creatorId }: { creatorId: string }) {
   useCatalogVersion(); // the bond arrives with the next indexer read
-  const mode = useUI((s) => s.mode);
+  const uiMode = useUI((s) => s.mode);
   const c = api.streams.creator(creatorId);
+  const mode = c?.house ? "play" : uiMode; // the house bond is posted in Play points only, so it reads in points in either mode
   if (!c) return null;
   const bonded = c.bond > 0 && c.exposureCap > 0;
   const full = bonded && c.exposure >= c.exposureCap;
