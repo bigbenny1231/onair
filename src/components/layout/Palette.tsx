@@ -3,7 +3,7 @@ import { Command } from "cmdk";
 import { AnimatePresence, motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import { Icon } from "@/components/icons";
-import { api, useApiList, useCatalogVersion, coins, onChain, perps, segmentMarkets, listedStreams as streams } from "@/data";
+import { api, useApiList, useCatalogVersion, coins, onAirNow, onChain, perps, segmentMarkets, listedStreams as streams } from "@/data";
 import { useUI } from "@/state/ui";
 import { spring } from "@/design/tokens";
 import { IconTile } from "@/components/marks";
@@ -45,9 +45,9 @@ function Lists({ go }: { go: (to: string) => void }) {
   const perpList = useApiList(`perps:${mode}`, () => api.perps.list(), perps).items;
   const marketList = useApiList(`markets:${mode}`, () => api.markets.list(), segmentMarkets).items;
   const coinList = useApiList(`coins:${mode}`, () => api.coins.list(), coins).items;
-  // The live ring only where something says the stream is on air: a house channel's feed (api.house.online). A creator stream has no cheap
-  // signal here (an open call needs a subscription per stream), so it gets no ring on chain.
-  const isLive = (s: (typeof streams)[number]) => !onChain || (s.kind === "house" && (!api.house.online || api.house.online(s.id)));
+  // The live ring where the rest of the app shows the stream on air (onAirNow: a house channel's feed, a creator's open or recent call or
+  // live video, from the readings the tiles already made).
+  const isLive = (s: (typeof streams)[number]) => onAirNow(s);
   const titleOf = (sid: string) => streams.find((s) => s.id === sid)?.title;
   return (
     <>
