@@ -221,8 +221,8 @@ export function GoLive() {
           {st.streamKey || phoneLive || st.live ? (
             <>
               <Micro>3 · On air</Micro>
-              {previewOnly && <div className="mt-3"><Chip tone="warn"><Icon name="info" size={12} />Preview only (sample data): no video is sent</Chip></div>}
-              {!sample && !st.live && <div className="mt-3"><Chip tone="warn"><Icon name="info" size={12} />{phoneLive && !phoneDropped ? "Phone connected: your video shows here in about 30 seconds" : "Waiting for your encoder: no video yet"}</Chip></div>}
+              {previewOnly && <div className="mt-3"><Chip tone="warn" wrap><Icon name="info" size={12} className="shrink-0" />Preview only (sample data): no video is sent</Chip></div>}
+              {!sample && !st.live && <div className="mt-3"><Chip tone="warn" wrap><Icon name="info" size={12} className="shrink-0" />{phoneLive && !phoneDropped ? "Phone connected: your video shows here in about 30 seconds" : "Waiting for your encoder: no video yet"}</Chip></div>}
               {!sample && st.live && <div className="mt-3"><Chip tone="yes"><Icon name="check" size={12} />Video is arriving</Chip></div>}
               <div className="mt-4">
                 <HoldButton tone="no" state={busy} onConfirm={endStream}><Icon name="close" size={18} />Hold to end the stream</HoldButton>

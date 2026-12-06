@@ -37,9 +37,10 @@ export const Button = forwardRef<HTMLButtonElement, BtnProps>(function Button({ 
   );
 });
 
-export function Chip({ className, tone = "neutral", children, ...r }: HTMLAttributes<HTMLSpanElement> & { tone?: "neutral" | "yes" | "no" | "tally" | "play" | "real" | "warn" | "outline" }) {
+export function Chip({ className, tone = "neutral", wrap = false, children, ...r }: HTMLAttributes<HTMLSpanElement> & { tone?: "neutral" | "yes" | "no" | "tally" | "play" | "real" | "warn" | "outline"; /** a sentence-long chip: wraps onto a second line on a narrow phone instead of running off the screen */ wrap?: boolean }) {
   const t = { neutral: "bg-white/[.07] text-fg-2", yes: "bg-yes-soft text-yes", no: "bg-no-soft text-no", tally: "bg-tally-soft text-tally", play: "bg-play-soft text-play", real: "bg-real-soft text-real", warn: "bg-warn/15 text-warn", outline: "border border-line-2 text-fg-2" }[tone];
-  return <span className={cn("inline-flex h-6 w-fit items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12px] font-semibold", t, className)} {...r}>{children}</span>;
+  const shape = wrap ? "min-h-6 max-w-full py-1 leading-snug rounded-[12px]" : "h-6 whitespace-nowrap rounded-full";
+  return <span className={cn("inline-flex w-fit items-center gap-1.5 px-2.5 text-[12px] font-semibold", shape, t, className)} {...r}>{children}</span>;
 }
 
 export function LiveBadge({ className, label = "LIVE", off = false }: { className?: string; label?: string; /** the stream is off air: a grey "Off air" tag instead */ off?: boolean }) {
