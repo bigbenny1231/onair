@@ -1,5 +1,5 @@
 // Labels that are not on chain, written into the indexer by deploy/indexer/remote-setup.sh: the app ids (slugs) and titles of the
-// three house streams, the house creator's name and, after devnet-bootstrap --seed-markets, the seeded house market's slug, question and rule. Without a slug a stream is left out of /v1/catalog and the app shows nothing.
+// three house streams, the house creator's name and, after devnet-bootstrap --seed-markets, the seeded house markets' slugs, questions and rules. Without a slug a stream is left out of /v1/catalog and the app shows nothing.
 // Runs INSIDE the indexer container (it has node and INDEXER_ADMIN_TOKEN): the script comes on stdin and devnet/bootstrap.json in
 // the ONAIR_BOOTSTRAP_JSON variable (see remote-setup.sh for the exact call). Idempotent: the admin write replaces each item.
 const BOOTSTRAP = process.env.ONAIR_BOOTSTRAP_JSON;
@@ -20,9 +20,10 @@ for (const [slug, id] of Object.entries(b.houseStreams ?? {})) {
 }
 if (items.length !== 3) { console.error(`expected 3 house streams in bootstrap.json, found ${items.length}`); process.exit(1); }
 if (typeof b.houseCreator === "string") items.push({ kind: "creator", id: b.houseCreator, data: { name: "Onair House", handle: "@onair" } });
-// The house market devnet-bootstrap --seed-markets opened (its app id and question are not on chain), when there is one.
-const m = b.seeded?.market;
-if (m && typeof m.link === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(m.link) && typeof m.slug === "string" && typeof m.question === "string") {
+// The house markets devnet-bootstrap --seed-markets opened (their app ids and questions are not on chain): seeded.markets, or the older single seeded.market.
+const seededMarkets = Array.isArray(b.seeded?.markets) ? b.seeded.markets : b.seeded?.market ? [b.seeded.market] : [];
+for (const m of seededMarkets) {
+  if (!(m && typeof m.link === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(m.link) && typeof m.slug === "string" && typeof m.question === "string")) continue;
   // The rule the house runner decides the market's verdict by goes with it, so /v1/markets shows what the question means.
   const rule = m.rule && typeof m.rule.id === "string" && typeof m.rule.text === "string" ? { rule: { id: m.rule.id, text: m.rule.text } } : {};
   items.push({ kind: "market", id: m.link, data: { slug: m.slug, question: m.question, ...rule } });

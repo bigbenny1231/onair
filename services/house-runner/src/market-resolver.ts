@@ -31,21 +31,51 @@ export type MarketOutcome = "YES" | "NO" | "VOID";
 /** onair_proof outcome codes. */
 export const MARKET_OUTCOME_CODE: Record<MarketOutcome, number> = { YES: 1, NO: 2, VOID: 3 };
 
+/** The signed checkpoint an observation was taken at. */
+export type MarketCheckpoint = { windowId: number; tick: number; stateHash: string; prevDigest: string; sig: string };
+
 /** What the runner saw of Botball when the market closed. Red is team 0, Blue team 1 (BotballSim score order). */
 export interface BotballObservation {
   matchNo: number;
   windowsInMatch: number;
   score: { red: number; blue: number };
   simTick: number;
-  checkpoint: { windowId: number; tick: number; stateHash: string; prevDigest: string; sig: string };
+  checkpoint: MarketCheckpoint;
 }
+
+/** What the runner saw of the Engine Room's chess game when the market closed (ChessSim state). */
+export interface EngineObservation {
+  gameNo: number;
+  /** Half-moves played in that game. */
+  plies: number;
+  /** The game's result once it is over ("" while it is being played). */
+  result: "" | "1-0" | "0-1" | "1/2-1/2";
+  /** The judge engine's evaluation, centipawns from White's side (mates clamped). */
+  evalCp: number;
+  simTick: number;
+  checkpoint: MarketCheckpoint;
+}
+
+/** What the runner saw of Higher or Lower when the market closed: the last question it played to a verdict (null: none since it started fresh). */
+export interface HiloObservation {
+  packNo: number;
+  cursor: number;
+  lastPlayed: { windowId: number; question: number; outcome: "YES" | "NO" } | null;
+  simTick: number;
+  checkpoint: MarketCheckpoint;
+}
+
+export type MarketObservation = BotballObservation | EngineObservation | HiloObservation;
+/** An observation without its checkpoint, as a channel reports it. */
+export type LiveObservation = Omit<BotballObservation, "checkpoint"> | Omit<EngineObservation, "checkpoint"> | Omit<HiloObservation, "checkpoint">;
 
 export interface MarketRule {
   id: string;
-  channel: "botball";
+  channel: ChannelName;
   /** The rule as a reader sees it (stored in every record, and with the market's meta). */
   text: string;
-  decide(o: BotballObservation): MarketOutcome;
+  /** Gets the observation of `channel` (BotballObservation, EngineObservation or HiloObservation). */
+  decide(o: MarketObservation): MarketOutcome;
 }
 
 /** YES when Blue's score is higher than Red's, NO when lower, VOID on a tie. */
@@ -57,6 +87,24 @@ export function blueLeads(score: { red: number; blue: number }): MarketOutcome {
 
 export const BLUE_LEADS_AT_END = "botball.blue-leads-at-end.v1";
 
+/** YES when White won or the judge's evaluation favours White, NO for Black, VOID for a draw or a level evaluation. */
+export function whiteBetter(o: { result: string; evalCp: number }): MarketOutcome {
+  if (o.result === "1-0") return "YES";
+  if (o.result === "0-1") return "NO";
+  if (o.result === "1/2-1/2") return "VOID";
+  if (o.result !== "" || !Number.isFinite(o.evalCp)) throw new Error(`bad chess observation ${JSON.stringify(o)}`);
+  return o.evalCp > 0 ? "YES" : o.evalCp < 0 ? "NO" : "VOID";
+}
+export const WHITE_BETTER_AT_END = "engine-room.white-better-at-end.v1";
+
+/** The outcome of the last Higher or Lower question played to a verdict, VOID when there is none. */
+export function lastQuestion(o: { lastPlayed: { outcome: string } | null }): MarketOutcome {
+  if (!o.lastPlayed) return "VOID";
+  if (o.lastPlayed.outcome !== "YES" && o.lastPlayed.outcome !== "NO") throw new Error(`bad Higher or Lower observation ${JSON.stringify(o.lastPlayed)}`);
+  return o.lastPlayed.outcome;
+}
+export const LAST_QUESTION_YES_AT_END = "hilo.last-question-yes-at-end.v1";
+
 /** Every rule a house market can be given. A rule never changes once used: a new wording is a new id. */
 export const MARKET_RULES: Readonly<Record<string, MarketRule>> = {
   [BLUE_LEADS_AT_END]: {
@@ -64,7 +112,21 @@ export const MARKET_RULES: Readonly<Record<string, MarketRule>> = {
     channel: "botball",
     text:
       "YES if Blue's score is higher than Red's in the Botball match state at the house runner's first signed Botball checkpoint at or after the market's end time; NO if lower; VOID on a tie.",
-    decide: (o) => blueLeads(o.score),
+    decide: (o) => blueLeads((o as BotballObservation).score),
+  },
+  [WHITE_BETTER_AT_END]: {
+    id: WHITE_BETTER_AT_END,
+    channel: "engine-room",
+    text:
+      "YES if, at the house runner's first signed Engine Room checkpoint at or after the market's end time, the chess game in progress (or the one that just ended) was won by White or the judge engine's evaluation favours White; NO if it favours Black or Black won; VOID on a draw or a level evaluation.",
+    decide: (o) => whiteBetter(o as EngineObservation),
+  },
+  [LAST_QUESTION_YES_AT_END]: {
+    id: LAST_QUESTION_YES_AT_END,
+    channel: "hilo",
+    text:
+      "YES if the last Higher or Lower question the house played to a verdict before its first signed checkpoint at or after the market's end time resolved YES; NO if it resolved NO; VOID if it played none since it last started fresh.",
+    decide: (o) => lastQuestion(o as HiloObservation),
   },
 };
 
@@ -89,8 +151,22 @@ export function parseMarketRules(v: string | undefined): Record<string, string> 
  * The evidence of one market verdict: a small JSON string (fixed key order) and its sha256, the evidence root signed into settle_feed.
  * Anyone can recompute the root from the string the record publishes, and check the checkpoint against the house's signed checkpoint stream.
  */
-export function marketEvidence(a: { link: string; endTs: number; rule: string; outcome: MarketOutcome; obs: BotballObservation; lateVoid?: LateVoid }): { evidence: string; root: Uint8Array } {
-  const o = a.obs;
+export function marketEvidence(a: { link: string; endTs: number; rule: string; outcome: MarketOutcome; obs: MarketObservation; lateVoid?: LateVoid }): { evidence: string; root: Uint8Array } {
+  const channel = MARKET_RULES[a.rule]?.channel ?? "botball";
+  const late = a.lateVoid ? { lateVoid: { observedOutcome: a.lateVoid.observedOutcome, verdictBound: a.lateVoid.verdictBound, chainNow: a.lateVoid.chainNow } } : {};
+  const ck = { windowId: a.obs.checkpoint.windowId, tick: a.obs.checkpoint.tick, stateHash: a.obs.checkpoint.stateHash };
+  if (channel === "engine-room") {
+    const o = a.obs as EngineObservation;
+    const evidence = JSON.stringify({ v: 1, kind: "onair.house-market-verdict", link: a.link, endTs: a.endTs, rule: a.rule, channel, gameNo: o.gameNo, plies: o.plies, result: o.result, evalCp: o.evalCp, tick: o.simTick, checkpoint: ck, outcome: a.outcome, ...late });
+    return { evidence, root: new Uint8Array(createHash("sha256").update(evidence, "utf8").digest()) };
+  }
+  if (channel === "hilo") {
+    const o = a.obs as HiloObservation;
+    const last = o.lastPlayed ? { windowId: o.lastPlayed.windowId, question: o.lastPlayed.question, outcome: o.lastPlayed.outcome } : null;
+    const evidence = JSON.stringify({ v: 1, kind: "onair.house-market-verdict", link: a.link, endTs: a.endTs, rule: a.rule, channel, packNo: o.packNo, cursor: o.cursor, lastPlayed: last, tick: o.simTick, checkpoint: ck, outcome: a.outcome, ...late });
+    return { evidence, root: new Uint8Array(createHash("sha256").update(evidence, "utf8").digest()) };
+  }
+  const o = a.obs as BotballObservation;
   const evidence = JSON.stringify({
     v: 1,
     kind: "onair.house-market-verdict",
@@ -167,7 +243,7 @@ export interface MarketRecord {
   endTs: number;
   rule: { id: string; text: string };
   observedAt: number;
-  observation: BotballObservation;
+  observation: MarketObservation;
   /** The outcome the verdict carries (VOID when `lateVoid` is set; the observed YES / NO is then in lateVoid.observedOutcome). */
   outcome: MarketOutcome;
   lateVoid?: LateVoid;
@@ -189,8 +265,8 @@ export interface MarketResolverOptions {
   rules: Record<string, string>;
   /** The house stream of each channel (HOUSE_STREAMS): a market on any other stream is never touched. */
   houseStreams: Partial<Record<ChannelName, string>>;
-  /** The channel's live state when its checkpoint was signed (Botball only for now); null when the channel does not run here. */
-  observe: (channel: "botball") => Omit<BotballObservation, "checkpoint"> | null;
+  /** The channel's live state when its checkpoint was signed; null when the channel does not run here. */
+  observe: (channel: ChannelName) => LiveObservation | null;
   log: (m: string) => void;
   /** How often the house's MarketLinks are listed again (default 5 minutes). */
   listEveryMs?: number;
@@ -273,22 +349,21 @@ export class HouseMarketResolver {
    * A signed checkpoint of `channel` (called from the runner's feed events, so the observation is taken at the very tick that checkpoint
    * signs): every listed OPEN market of that channel whose end_ts has passed and that has no record yet gets its observation fixed now.
    */
-  onCheckpoint(channel: ChannelName, ck: BotballObservation["checkpoint"]): void {
-    if (channel !== "botball") return;
+  onCheckpoint(channel: ChannelName, ck: MarketCheckpoint): void {
     const now = this.o.clock.now();
     for (const m of this.markets.values()) {
       if (m.channel !== channel || m.status !== LINK_OPEN || this.records.has(m.link) || now < m.endTs * 1000) continue;
-      const live = this.o.observe("botball");
+      const live = this.o.observe(channel);
       if (!live) return;
       const rule = MARKET_RULES[m.rule]!;
-      const obs: BotballObservation = { ...live, score: { ...live.score }, checkpoint: { ...ck } };
+      const obs = { ...structuredClone(live), checkpoint: { ...ck } } as MarketObservation;
       const outcome = rule.decide(obs);
       const { evidence, root } = marketEvidence({ link: m.link, endTs: m.endTs, rule: rule.id, outcome, obs });
       this.save({
         v: 1, link: m.link, stream: m.stream, channel, mode: m.mode, endTs: m.endTs, rule: { id: rule.id, text: rule.text },
         observedAt: now, observation: obs, outcome, evidence, evidenceRoot: bytesToHex(root), state: "observed", attempts: 0,
       });
-      this.o.log(`[markets] ${m.link} closed at ${m.endTs}: Botball match ${obs.matchNo} Red ${obs.score.red} Blue ${obs.score.blue} at tick ${obs.simTick} (checkpoint #${obs.checkpoint.windowId} tick ${obs.checkpoint.tick}) -> ${outcome} under ${rule.id}`);
+      this.o.log(`[markets] ${m.link} closed at ${m.endTs}: ${describe(channel, obs)} at tick ${obs.simTick} (checkpoint #${obs.checkpoint.windowId} tick ${obs.checkpoint.tick}) -> ${outcome} under ${rule.id}`);
     }
   }
 
@@ -366,6 +441,13 @@ export class HouseMarketResolver {
     for (const r of this.records.values()) out.set(r.link, { link: r.link, endTs: r.endTs, rule: r.rule.id, state: r.state, outcome: r.outcome, ...(r.signature ? { signature: r.signature } : {}) });
     return { rules: { ...this.o.rules }, listedAt: Number.isFinite(this.listedAt) ? this.listedAt : null, lastError: this.lastError, markets: [...out.values()] };
   }
+}
+
+function describe(channel: ChannelName, obs: MarketObservation): string {
+  if (channel === "engine-room") { const o = obs as EngineObservation; return `Engine Room game ${o.gameNo} after ${o.plies} plies, ${o.result || `eval ${o.evalCp} cp`}`; }
+  if (channel === "hilo") { const o = obs as HiloObservation; return `Higher or Lower last question ${o.lastPlayed ? `#${o.lastPlayed.question} (window ${o.lastPlayed.windowId}) ${o.lastPlayed.outcome}` : "none"}`; }
+  const o = obs as BotballObservation;
+  return `Botball match ${o.matchNo} Red ${o.score.red} Blue ${o.score.blue}`;
 }
 
 function hexBytes(h: string): Uint8Array {
