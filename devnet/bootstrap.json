@@ -87,13 +87,17 @@
       "passMint": "GS154b5XzwjZbrXnKUzFtwg4ZEsxrv8HM3omndz6GAt9"
     },
     "created": [
-      "vaults.deposit(oracle, 2000 PTS)",
-      "vaults.deposit(tempo, 1500 PTS)",
-      "markets.create_market(house s8, 1000 PTS)",
-      "perps.create_market(BOTS-SWEEP)",
-      "proof.stake_resolver[0]",
-      "proof.stake_resolver[1]",
-      "proof.stake_resolver[2]"
+      "core.post_bond(house)",
+      "vaults.set_allowance(oracle -> onair_markets, 13500 PTS)",
+      "vaults.set_allowance(tempo -> onair_perps, 3000 PTS)",
+      "vaults.deposit(oracle, up to 13500 PTS)",
+      "vaults.deposit(tempo, up to 3000 PTS)",
+      "markets.create_market(house botball s9, 21 days, 4000 PTS)",
+      "perps.create_market(BOTS-3WK)",
+      "markets.create_market(house engine-room e1, 21 days, 4000 PTS)",
+      "perps.create_market(CHESS-3WK)",
+      "markets.create_market(house hilo h1, 21 days, 4000 PTS)",
+      "perps.create_market(HILO-3WK)"
     ],
     "skipped": [
       "core.initialize",
@@ -113,28 +117,26 @@
       "calls.create_stream(house botball)",
       "calls.create_stream(house engine-room)",
       "calls.create_stream(house hilo)",
-      "core.post_bond(house)",
       "vaults.init_registry",
       "vaults.initialize_vault(sentinel)",
       "vaults.initialize_vault(oracle)",
       "vaults.initialize_vault(tempo)",
       "vaults.initialize_vault(herald)",
-      "vaults.set_allowance(oracle -> onair_markets)",
-      "vaults.set_allowance(tempo -> onair_perps)",
       "dbc.create_config(play)",
       "dbc.create_config(real)",
-      "coins.init_config"
+      "coins.init_config",
+      "markets.create_market(house botball s8, 5 days, 1000 PTS)",
+      "perps.create_market(BOTS-SWEEP)",
+      "proof.stake_resolver[0]",
+      "proof.stake_resolver[1]",
+      "proof.stake_resolver[2]"
     ]
   },
   "seeded": {
     "skipped": [],
     "vaultDeposits": {
-      "oracle": "2000 PTS",
-      "tempo": "1500 PTS"
-    },
-    "vaultDepositDone": {
-      "oracle": "CBgY2rabxwqNLXyxhDBGPEWqMPMrNPuLir18RS56A4gJ",
-      "tempo": "G8rCqdZWu5ScPjJNeiacB5oYEpSnV8Y8dqPFxfgS9fsH"
+      "oracle": "13500 PTS",
+      "tempo": "3000 PTS"
     },
     "market": {
       "id": "8827887",
@@ -151,12 +153,93 @@
     },
     "perp": {
       "sym": "BOTS-SWEEP",
-      "address": "AsDaC9fSRNEL59Bp3Bf4kPsr96hr68xX5Xzd5ZLkX2ge"
+      "address": "AsDaC9fSRNEL59Bp3Bf4kPsr96hr68xX5Xzd5ZLkX2ge",
+      "market": "6gWD9odJZY7nz3omVfE33R6uAbmigr8KERBDsZotZCu8"
     },
+    "markets": [
+      {
+        "id": "8827887",
+        "slug": "s8",
+        "question": "Blue leads the Botball match when this market closes (Dec 9)",
+        "rule": {
+          "id": "botball.blue-leads-at-end.v1",
+          "text": "YES if Blue's score is higher than Red's in the Botball match state at the house runner's first signed Botball checkpoint at or after the market's end time; NO if lower; VOID on a tie."
+        },
+        "link": "6gWD9odJZY7nz3omVfE33R6uAbmigr8KERBDsZotZCu8",
+        "pmMarket": "C6pfEGmN7pbjtAMVzcoobLueruCgG4vgjeVxAmBWCZEt",
+        "stream": "Fakjbqf1Y79WUwn7XiLxz16DwYfHyxJf8kzwKnmz2h6i",
+        "endTs": 1796836978
+      },
+      {
+        "id": "8416867",
+        "slug": "s9",
+        "question": "Blue leads the Botball match when this market closes (Dec 27)",
+        "rule": {
+          "id": "botball.blue-leads-at-end.v1",
+          "text": "YES if Blue's score is higher than Red's in the Botball match state at the house runner's first signed Botball checkpoint at or after the market's end time; NO if lower; VOID on a tie."
+        },
+        "link": "BxhAPfNxTZmC7rHFyCr4gnJwU5MuqNnPD8QPgfkfo2hr",
+        "pmMarket": "6X4SqVH6iLpG4wvUf6MURsWDkLVsKU1JiZJ7DkdQjm71",
+        "stream": "Fakjbqf1Y79WUwn7XiLxz16DwYfHyxJf8kzwKnmz2h6i",
+        "endTs": 1798386938
+      },
+      {
+        "id": "8735873",
+        "slug": "e1",
+        "question": "White is better in the Engine Room game when this market closes (Dec 27)",
+        "rule": {
+          "id": "engine-room.white-better-at-end.v1",
+          "text": "YES if, at the house runner's first signed Engine Room checkpoint at or after the market's end time, the chess game in progress (or the one that just ended) was won by White or the judge engine's evaluation favours White; NO if it favours Black or Black won; VOID on a draw or a level evaluation."
+        },
+        "link": "B8YWRR3hrMmWSYJ22x1MTpdp6ibGsBjqGVafR3CNxWY3",
+        "pmMarket": "4hEx4KdCvswAQniajdm6q3CZcwAzkWwgrwsF8fnW5xrr",
+        "stream": "Hs92TKzXWWbboHNCLPvK5tUaLVLFFKPZ2BzkcBqKVyXk",
+        "endTs": 1798386955
+      },
+      {
+        "id": "8405301",
+        "slug": "h1",
+        "question": "The last Higher or Lower question before this market closes resolves YES (Dec 27)",
+        "rule": {
+          "id": "hilo.last-question-yes-at-end.v1",
+          "text": "YES if the last Higher or Lower question the house played to a verdict before its first signed checkpoint at or after the market's end time resolved YES; NO if it resolved NO; VOID if it played none since it last started fresh."
+        },
+        "link": "A4UehKVyqKRva9ZGBhgZ46xnpPdsYoCRuwB546iKC98y",
+        "pmMarket": "D7B44yomUMbC45u4BnZv98DUoLJYGfSSGZu7xcyt8zrG",
+        "stream": "3g9pgWjxy88BQdzZ3hWy7cAsRkqGLXvRMRUuajpM8Zdg",
+        "endTs": 1798386972
+      }
+    ],
+    "perps": [
+      {
+        "sym": "BOTS-SWEEP",
+        "address": "AsDaC9fSRNEL59Bp3Bf4kPsr96hr68xX5Xzd5ZLkX2ge",
+        "market": "6gWD9odJZY7nz3omVfE33R6uAbmigr8KERBDsZotZCu8"
+      },
+      {
+        "sym": "BOTS-3WK",
+        "address": "4iqt8fLWNBU9wgNdAgw1ZaGfDV7kfzpbLLnrgmnWymrT",
+        "market": "BxhAPfNxTZmC7rHFyCr4gnJwU5MuqNnPD8QPgfkfo2hr"
+      },
+      {
+        "sym": "CHESS-3WK",
+        "address": "98cQYoUqom38JF9o3gczVgR6y17eZnyEpdQ8wUnu6hCE",
+        "market": "B8YWRR3hrMmWSYJ22x1MTpdp6ibGsBjqGVafR3CNxWY3"
+      },
+      {
+        "sym": "HILO-3WK",
+        "address": "CjD9NgQUA2mzdUAZhGuw7Cmp4PDCwHHv8feEjTCiq1zf",
+        "market": "A4UehKVyqKRva9ZGBhgZ46xnpPdsYoCRuwB546iKC98y"
+      }
+    ],
     "resolvers": {
       "resolver-play-0": "ARfwb2RbEGMVnmA48RfYJePqsvL5g7tsX6gE3NRwwDb8",
       "resolver-play-1": "7KGbHbcfFmWHa2jDimvVEWfRDDiYWGj1TSAwuqam2vDH",
       "resolver-play-2": "F6HvcCAn1grwBF6YXQKZDQp7ipKZv7fdCJoghbzMsEZn"
+    },
+    "vaultDepositDone": {
+      "oracle": "CBgY2rabxwqNLXyxhDBGPEWqMPMrNPuLir18RS56A4gJ",
+      "tempo": "G8rCqdZWu5ScPjJNeiacB5oYEpSnV8Y8dqPFxfgS9fsH"
     }
   }
 }
