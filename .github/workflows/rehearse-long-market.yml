@@ -17,7 +17,7 @@ env:
 jobs:
   rehearse:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
@@ -31,6 +31,8 @@ jobs:
           (cd services/indexer && npm ci --ignore-scripts) >/dev/null
           (cd "$RUNNER_TEMP/main/services/indexer" && npm ci --ignore-scripts) >/dev/null
           npm ci --ignore-scripts --no-audit --no-fund -w packages/onair-sdk >/dev/null
+      - name: "0. read only, against REAL public devnet: what the new bootstrap finds and would cost there"
+        run: node services/indexer/src/devnet/rehearse-preflight.ts
       - name: Dump devnet's programs and start a local validator with them
         run: |
           set -euo pipefail
@@ -74,11 +76,11 @@ jobs:
           PORT=18080 node rehearse/meta-stub.mjs > "$RUNNER_TEMP/meta.out" & sleep 1
           PORT=18080 INDEXER_ADMIN_TOKEN=x ONAIR_BOOTSTRAP_JSON="$(cat "$RUNNER_TEMP/bootstrap.json")" node deploy/indexer/seed-meta.mjs
           cat "$RUNNER_TEMP/meta.out"
-          [ "$(jq 'length' "$RUNNER_TEMP/meta.out")" -eq 2 ] || { echo "::error::expected two market labels"; exit 1; }
+          [ "$(jq 'length' "$RUNNER_TEMP/meta.out")" -eq 4 ] || { echo "::error::expected four market labels"; exit 1; }
           rules=$(jq -r '[(.seeded.markets // [.seeded.market // empty])[] | select(.rule.id != null) | "\(.link):\(.rule.id)"] | join(",")' "$RUNNER_TEMP/bootstrap.json")
           echo "HOUSE_MARKET_RULES=$rules"
-          [ "$(tr ',' '\n' <<<"$rules" | wc -l)" -eq 2 ] || exit 1
-          (cd packages/house-sim && npm ci --ignore-scripts >/dev/null) && cd services/house-runner && npm ci --ignore-scripts >/dev/null && node --input-type=module -e "const m = await import('./src/market-resolver.ts'); const r = m.parseMarketRules(process.argv[1]); console.log('house runner parses', Object.keys(r).length, 'rules'); if (Object.keys(r).length !== 2) process.exit(1)" "$rules"
+          [ "$(tr ',' '\n' <<<"$rules" | wc -l)" -eq 4 ] || exit 1
+          (cd packages/house-sim && npm ci --ignore-scripts >/dev/null) && cd services/house-runner && npm ci --ignore-scripts >/dev/null && node --input-type=module -e "const m = await import('./src/market-resolver.ts'); const r = m.parseMarketRules(process.argv[1]); console.log('house runner parses', Object.keys(r).length, 'rules'); if (Object.keys(r).length !== 4) process.exit(1)" "$rules"
       - name: "5. a third run adds nothing"
         working-directory: services/indexer
         run: |
