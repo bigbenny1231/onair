@@ -78,7 +78,7 @@ jobs:
           rules=$(jq -r '[(.seeded.markets // [.seeded.market // empty])[] | select(.rule.id != null) | "\(.link):\(.rule.id)"] | join(",")' "$RUNNER_TEMP/bootstrap.json")
           echo "HOUSE_MARKET_RULES=$rules"
           [ "$(tr ',' '\n' <<<"$rules" | wc -l)" -eq 2 ] || exit 1
-          cd services/house-runner && npm ci --ignore-scripts >/dev/null && node --input-type=module -e "const m = await import('./src/market-resolver.ts'); const r = m.parseMarketRules(process.argv[1]); console.log('house runner parses', Object.keys(r).length, 'rules'); if (Object.keys(r).length !== 2) process.exit(1)" "$rules"
+          (cd packages/house-sim && npm ci --ignore-scripts >/dev/null) && cd services/house-runner && npm ci --ignore-scripts >/dev/null && node --input-type=module -e "const m = await import('./src/market-resolver.ts'); const r = m.parseMarketRules(process.argv[1]); console.log('house runner parses', Object.keys(r).length, 'rules'); if (Object.keys(r).length !== 2) process.exit(1)" "$rules"
       - name: "5. a third run adds nothing"
         working-directory: services/indexer
         run: |
