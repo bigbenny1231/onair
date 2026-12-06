@@ -225,7 +225,7 @@ jobs:
             ONAIR_PROGRAM_IDS="$ids" \
             HOUSE_STREAMS="$(jq -r '.houseStreams | "botball:\(.botball),engine-room:\(.["engine-room"]),hilo:\(.hilo)"' "$B")" \
             HOUSE_AUTHORITY="$(jq -r .house "$B")" \
-            HOUSE_MARKET_RULES="$(jq -r '[.seeded.market // empty | select(.rule.id != null) | "\(.link):\(.rule.id)"] | join(",")' "$B")" \
+            HOUSE_MARKET_RULES="$(jq -r '[(.seeded.markets // [.seeded.market // empty])[] | select(.rule.id != null) | "\(.link):\(.rule.id)"] | join(",")' "$B")" \
             FAUCET_WATCH="$(jq -r '"keeper:\(.keeper),settler:\(.settler),house:\(.house),screening:\(.screening // "")"' "$B")" \
             ONAIR_CORE_PROGRAM_ID="$(jq -r .onair_core devnet/pubkeys.json)" ONAIR_CALLS_PROGRAM_ID="$(jq -r .onair_calls devnet/pubkeys.json)" ONAIR_PROOF_PROGRAM_ID="$(jq -r .onair_proof devnet/pubkeys.json)" \
             ONAIR_DOMAIN=localhost INDEXER_CORS_ORIGIN="$APP_ORIGIN" \

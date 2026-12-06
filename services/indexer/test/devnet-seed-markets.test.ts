@@ -1,6 +1,6 @@
 /** --seed-markets planning (src/devnet/bootstrap-devnet.ts): what it costs, how many daily claims it takes, and the house market's pm-AMM id. */
 import { describe, expect, it } from "vitest";
-import { e2eMarketIdFor, fundersFor, marketIdFor, mergeSeeded, SEED_MARKETS, seedMarketsCost, vaultDepositSettled } from "../src/devnet/bootstrap-devnet.ts";
+import { DEFAULT_ALLOWANCE_PTS, e2eMarketIdFor, fundersFor, HOUSE_BOND_PTS, marketIdFor, mergeSeeded, MIN_ORACLE_ALLOWANCE_PTS, SEED_HOUSE_MARKETS, SEED_MARKETS, seedMarketsCost, vaultDepositSettled, vaultTopUp } from "../src/devnet/bootstrap-devnet.ts";
 import { PTS } from "../src/dev/local.ts";
 import { readFileSync } from "node:fs";
 import { SEED, seedQuestion } from "../src/dev/seed.ts";
@@ -15,14 +15,34 @@ describe("seed markets plan", () => {
     expect(fundersFor(9_000n * PTS)).toBe(9);
   });
 
-  it("costs about 1.5 SOL with the defaults: 3,500 vault points, 3 resolvers at 10,000, the market and perp", () => {
+  it("costs about 2.5 SOL on a first run with the defaults: 9,000 vault points, 3 resolvers at 10,000, two markets and perps", () => {
     const all = seedMarketsCost({ markets: true });
-    expect(all.pts).toBe(3_500 + 3 * 10_000);
-    expect(all.funders).toBe(4 + 3 * 9); // each resolver claims its own first 1,000
-    expect(all.sol).toBeCloseTo(31 * SEED_MARKETS.funderSol + 3 * SEED_MARKETS.resolverSol + SEED_MARKETS.marketAndPerpSol, 6);
-    expect(all.sol).toBeLessThan(2);
+    expect(all.pts).toBe(9_000 + 3 * 10_000);
+    expect(all.funders).toBe(9 + 3 * 9); // each resolver claims its own first 1,000
+    expect(all.sol).toBeCloseTo(36 * SEED_MARKETS.funderSol + 3 * SEED_MARKETS.resolverSol + 2 * SEED_MARKETS.marketAndPerpSol, 6);
+    expect(all.sol).toBeLessThan(3);
     const resolversOnly = seedMarketsCost({ markets: false });
     expect(resolversOnly).toEqual({ sol: Math.round((27 * SEED_MARKETS.funderSol + 3 * SEED_MARKETS.resolverSol) * 1000) / 1000, pts: 30_000, funders: 27 });
+  });
+
+  it("opens the original 5-day market (unsalted id, so devnet's s8 is found and skipped) and a 14-day one with its own id, room in the caps and the bond", () => {
+    const h = "AjQFFgm2ThUTJwcraEjeWe99fDVy2FFNPVSot2EgQAE1";
+    expect(SEED_HOUSE_MARKETS.map((m) => [m.slug, m.days, Number(m.liquidity / PTS), m.perpSym])).toEqual([["s8", 5, 1_000, "BOTS-SWEEP"], ["s9", 14, 5_000, "BOTS-LONG"]]);
+    expect(marketIdFor(h, SEED_HOUSE_MARKETS[0].salt)).toBe(marketIdFor(h));
+    const long = marketIdFor(h, SEED_HOUSE_MARKETS[1].salt);
+    expect(long).not.toBe(marketIdFor(h));
+    expect(long >= 8_000_000n && long < 9_000_000n).toBe(true);
+    for (const m of SEED_HOUSE_MARKETS) {
+      expect(new TextEncoder().encode(m.perpSym).length).toBeLessThanOrEqual(16);
+      expect(m.name.length).toBeLessThanOrEqual("Blue wins the set".length);
+    }
+    expect(new Set(SEED_HOUSE_MARKETS.map((m) => m.segment)).size).toBe(SEED_HOUSE_MARKETS.length);
+    const total = SEED_HOUSE_MARKETS.reduce((n, m) => n + m.liquidity / PTS, 0n);
+    // one draw per market: the Oracle cap covers each draw and all of them outstanding, plus room for the e2e run's short market (up to 100 PTS by default)
+    expect(DEFAULT_ALLOWANCE_PTS.oracle).toBeGreaterThanOrEqual(MIN_ORACLE_ALLOWANCE_PTS);
+    expect(MIN_ORACLE_ALLOWANCE_PTS).toBe(total + 500n);
+    // the liquidity sits on the house's bond (exposure cap 80%): three calls of 4,000 still fit beside it
+    expect(HOUSE_BOND_PTS * 8n / 10n - total).toBeGreaterThanOrEqual(12_000n);
   });
 
   it("derives a stable pm-AMM market id per house authority (pm-AMM's market PDA is global on a cluster)", () => {
@@ -65,6 +85,31 @@ describe("seeded record across runs (devnet/bootstrap.json)", () => {
     expect(m.skipped).toEqual([why]);
     // skip notes of the markets part survive a resolvers-only run
     expect(mergeSeeded(again, { resolvers: marketsRun.resolvers, skipped: [] })!.skipped).toEqual([why]);
+  });
+
+  it("a raised cap tops a filled vault up by the raise only, never refilling a loss", () => {
+    const P = 1_000_000n;
+    // devnet today: Oracle filled to 2,000, 1,000 of it out in s8's pool (nav still 2,000); the cap goes to 6,500
+    expect(vaultTopUp(marketsRun, "oracle", ORACLE, 2_000n * P, 6_500n * P)).toBe(4_500n * P);
+    // after a loss of 300: still only the raise
+    expect(vaultTopUp(marketsRun, "oracle", ORACLE, 1_700n * P, 6_500n * P)).toBe(4_500n * P);
+    // after a gain: no more than tops it up to the cap
+    expect(vaultTopUp(marketsRun, "oracle", ORACLE, 2_400n * P, 6_500n * P)).toBe(4_100n * P);
+    // the run after the top-up recorded the new cap: nothing, even below it
+    const after = { ...marketsRun, vaultDeposits: { oracle: "6500 PTS", tempo: "2500 PTS" } };
+    expect(vaultTopUp(after, "oracle", ORACLE, 6_000n * P, 6_500n * P)).toBe(0n);
+    expect(vaultDepositSettled(after, "oracle", ORACLE, 6_000n * P, 6_500n * P)).toBe(true);
+    // a record without a readable cap: nothing (as before)
+    expect(vaultTopUp({ ...marketsRun, vaultDeposits: undefined }, "oracle", ORACLE, 1_000n * P, 6_500n * P)).toBe(0n);
+    // a fresh vault: up to the cap
+    expect(vaultTopUp(marketsRun, "oracle", "NewVau1t11111111111111111111111111111111111", 0n, 6_500n * P)).toBe(6_500n * P);
+  });
+
+  it("keeps every seeded market and perp across a resolvers-only run", () => {
+    const two = { ...marketsRun, markets: [market, { ...market, slug: "s9", link: "Link211111111111111111111111111111111111111" }], perps: [marketsRun.perp, { sym: "BOTS-LONG", address: "Perp211111111111111111111111111111111111111" }] };
+    const m = mergeSeeded(two, { resolvers: marketsRun.resolvers, skipped: [] })!;
+    expect(m.markets).toEqual(two.markets);
+    expect(m.perps).toEqual(two.perps);
   });
 
   it("the vault deposit is done once recorded for that vault, even when the vault's value fell below its cap since (a loss is not refilled)", () => {

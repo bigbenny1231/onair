@@ -26,8 +26,8 @@ HOUSE_AUTHORITY=$(jq -r '.house' devnet/bootstrap.json)
 [[ "$HOUSE_STREAMS" =~ ^botball:[1-9A-HJ-NP-Za-km-z]{32,44},engine-room:[1-9A-HJ-NP-Za-km-z]{32,44},hilo:[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] \
   || { echo "devnet/bootstrap.json does not list the three house streams" >&2; exit 1; }
 [[ "$HOUSE_AUTHORITY" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "devnet/bootstrap.json has no house authority" >&2; exit 1; }
-# The house market the bootstrap seeded and the rule its verdict is decided by (the house runner writes it): "<link>:<ruleId>", empty without one.
-HOUSE_MARKET_RULES=$(jq -r '[.seeded.market // empty | select(.rule.id != null) | "\(.link):\(.rule.id)"] | join(",")' devnet/bootstrap.json)
+# The house markets the bootstrap seeded (seeded.markets, or the older single seeded.market) and the rule its verdict is decided by (the house runner writes it): "<link>:<ruleId>", empty without one.
+HOUSE_MARKET_RULES=$(jq -r '[(.seeded.markets // [.seeded.market // empty])[] | select(.rule.id != null) | "\(.link):\(.rule.id)"] | join(",")' devnet/bootstrap.json)
 [[ -z "$HOUSE_MARKET_RULES" || "$HOUSE_MARKET_RULES" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}:[a-z0-9.-]{1,64}(,[1-9A-HJ-NP-Za-km-z]{32,44}:[a-z0-9.-]{1,64})*$ ]] \
   || { echo "devnet/bootstrap.json has a malformed seeded market rule" >&2; exit 1; }
 
