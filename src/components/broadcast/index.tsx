@@ -108,7 +108,7 @@ export function LiveCallGraphic({ call, compactMode, ride }: { call?: LiveCall; 
           {call.status === "resolving" && <motion.div className="absolute inset-y-0 w-24 bg-gradient-to-r from-transparent via-white/15 to-transparent" animate={{ x: ["-30%", "520%"] }} transition={{ duration: 1.1, repeat: Infinity, ease: "linear" }} />}
           {(call.status === "open" || call.status === "watch") && <TimeRail call={call} />}
         </div>
-        {ride && <CrashMeter ride={ride} />}
+        {ride && <RideMeter ride={ride} />}
       </motion.div>
     </AnimatePresence>
   );
@@ -126,8 +126,8 @@ function TimeRail({ call }: { call: LiveCall }) {
   return <span className={cn("absolute bottom-0 left-0 h-[2px]", call.status === "watch" ? "bg-fg-1" : "bg-tally")} style={{ width: `${Math.min(1, ms / total) * 100}%`, transition: "width .25s linear" }} />;
 }
 
-/** Ride crash meter: one step per rung survived; a bust drops it to zero. */
-function CrashMeter({ ride }: { ride: Ride }) {
+/** Ride meter: one step per rung survived; a bust drops it to zero. */
+function RideMeter({ ride }: { ride: Ride }) {
   const bust = ride.phase === "bust";
   const steps = Math.min(8, ride.history.filter((h) => h.survived).length);
   return (

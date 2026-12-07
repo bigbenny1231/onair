@@ -9,7 +9,7 @@ invariants, banned words, red/amber/green).
 | 0 | Toolchain (Docker Anchor image, LiteSVM), workspace, frozen interfaces | this commit |
 | 1 | Programs in parallel: core + proof; calls + Ride; perps + markets (pm-AMM); coins (DBC) + vaults | 7 programs, LiteSVM tests, math proptests |
 | 2 | Off chain: TS SDK + `src/data/solana`; house runner (Botball, Engine Room, Higher or Lower, drand); indexer (Postgres); agent runner + AI gateway (Ollama/Claude); proof worker; Bridge | services with local fallbacks |
-| 3 | Front end delta, same look: Ride rows and crash meter, Studio screens, resolver registry and disputes, Verify replay, coin sell, copy fixes, tilt and `?win=1` removed | UI on real services |
+| 3 | Front end delta, same look: Ride rows and Ride meter, Studio screens, resolver registry and disputes, Verify replay, coin sell, copy fixes, tilt and `?win=1` removed | UI on real services |
 | 4 | Local end to end (validator + services + Playwright), then devnet deploy and soak | live devnet URL |
 
 ## Environment notes

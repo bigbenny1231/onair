@@ -1,5 +1,5 @@
 //! onair_calls: live 30-second calls on streams, per-user mode wallets, Sentinel seeds on house
-//! streams, creator exposure, Ride (crash on calls), and native session keys.
+//! streams, creator exposure, Ride (a ladder of calls), and native session keys.
 //!
 //! Money: every mode has one escrow token account (owned by the GRANTEE_AUTH PDA). Deposits
 //! credit a Wallet balance; calls, rides and claims move balance internally, so the hot path has
