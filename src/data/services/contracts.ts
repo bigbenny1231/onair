@@ -15,7 +15,7 @@
  *  - HouseService    → house runner WebSocket (tick feed), coach cards, replay bundles for Verify replay
  *  - WalletService   → wallet adapter (Phantom/Backpack/Solflare) + eligibility pass
  */
-import type { ClipCheck, CoachCard, Coin, Creator, CreatorProfile, Dispute, HouseTick, LiveCall, Mode, OwnCreator, PerkTier, Perp, PerpQuote, Position, Proof, ProfileInput, Receipt, ReplayBundle, Resolver, Ride, SegmentMarket, ShowPack, ShowQuestion, Side, Stream, Vault, VaultLogEntry } from "../types";
+import type { ClipCheck, CoachCard, Coin, Creator, CreatorProfile, Dispute, HouseTick, LiveCall, Mode, OwnCreator, PerkTier, Perp, PerpQuote, Position, Proof, ProfileInput, Receipt, ReplayBundle, Resolver, Ride, SegmentMarket, ShowPack, ShowQuestion, Side, Stream, Vault, VaultLogEntry, VoidReason } from "../types";
 
 export type Unsub = () => void;
 
@@ -160,7 +160,7 @@ export interface ProofService {
    */
   verifyClip(callId: string): Promise<ClipCheck | undefined>;
   /** Solana mode: the latest settled calls across the catalog's streams (indexer), newest first, for the Home proof band. */
-  recent?(limit: number): Promise<{ id: string; question: string; outcome?: Side; voided?: boolean }[]>;
+  recent?(limit: number): Promise<{ id: string; question: string; outcome?: Side; voided?: boolean; result?: Side; voidReason?: VoidReason }[]>;
 }
 
 export interface ResolverService {

@@ -93,6 +93,8 @@ export class HouseFeed {
   readonly questions = new Map<string, string>();
   readonly verdicts = new Emitter<VerdictSeen>();
   readonly byCall = new Map<string, VerdictSeen>();
+  /** A house window opened (live phase "open" events, not the snapshot): the room loads the new call from the chain right away. */
+  readonly opens = new Emitter<{ channel: Channel; call?: string }>();
   /** The live window's trust label per channel, from the feed's phase events (P4-07). */
   private readonly trusts = new Map<string, string>();
   trust(channel: string): string | undefined { return this.trusts.get(channel); }
@@ -186,6 +188,7 @@ export class HouseFeed {
         if (e.phase === "open") {
           this.learn((e.question as { text?: string } | undefined)?.text);
           if (e.channel === "botball" && !snapshot) { this.cards.set("botball", []); this.em(this.coachEm, "botball").emit([]); }
+          if (!snapshot && e.channel) this.opens.emit({ channel: e.channel, call: typeof e.call === "string" ? e.call : undefined });
         }
         return;
       case "game":

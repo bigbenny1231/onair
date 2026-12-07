@@ -133,12 +133,37 @@ export function callStatus(c: Json, nowMs: number): CallStatus {
   return "resolving";
 }
 
+export type VoidReasonShown = "no_callers" | "no_winners";
+
 export interface LiveCall {
   id: string; streamId: string; question: string; opensAt: number; closesAt: number; lockAt: number; watchAt: number; watchEndsAt: number;
   yesPool: number; noPool: number; status: CallStatus; outcome?: Side; voided?: boolean; history: Side[]; drandRound?: number;
+  /** A call voided because nobody called (or nobody called the winning side) still had a signed verdict: its side. Stakes were refunded. */
+  result?: Side; voidReason?: VoidReasonShown;
 }
 
-export function liveCall(row: AccountRow, mode: number, question: string, history: Side[], nowMs: number): LiveCall {
+/** onair_calls void_reason NO_CALLERS (2) and NO_WINNERS (3): the verdict was real, the pools just could not pay it out. */
+const VOID_NO_CALLERS = 2;
+const VOID_NO_WINNERS = 3;
+
+/** Whether a call is VOIDED for want of callers (or of winners), so a signed YES / NO verdict for it is still its result. */
+export function voidedForCallers(c: Json): boolean {
+  const reason = n(c.void_reason);
+  return n(c.phase) === 3 && (reason === VOID_NO_CALLERS || reason === VOID_NO_WINNERS);
+}
+
+/**
+ * The real result of a call voided for want of callers (or winners): the side of its signed verdict (`verdictOutcome`,
+ * onair_proof 1 YES / 2 NO / 3 VOID) and why it refunded. Null for any other call, and for a VOID or missing verdict.
+ */
+export function voidResult(c: Json, verdictOutcome: unknown): { result: Side; voidReason: VoidReasonShown } | null {
+  if (!voidedForCallers(c)) return null;
+  const s = side(verdictOutcome);
+  if (!s) return null;
+  return { result: s, voidReason: n(c.void_reason) === VOID_NO_CALLERS ? "no_callers" : "no_winners" };
+}
+
+export function liveCall(row: AccountRow, mode: number, question: string, history: Side[], nowMs: number, verdictOutcome?: unknown): LiveCall {
   const c = row.data;
   const lockAt = ms(c.lock_at);
   const out: LiveCall = {
@@ -156,7 +181,11 @@ export function liveCall(row: AccountRow, mode: number, question: string, histor
     history,
   };
   if (n(c.phase) === 2) out.outcome = side(c.outcome);
-  if (n(c.phase) === 3) out.voided = true;
+  if (n(c.phase) === 3) {
+    out.voided = true;
+    const vr = voidResult(c, verdictOutcome);
+    if (vr) Object.assign(out, vr);
+  }
   if (n(c.drand_round) > 0) out.drandRound = n(c.drand_round);
   return out;
 }
@@ -306,17 +335,39 @@ export class Views {
 
   /* ---- calls ---- */
 
-  /** Outcomes of the stream's last settled calls, oldest first. */
+  /** Outcomes (onair_proof 1 / 2 / 3) of the Verdicts whose subject is one of `callIds`, one batched query. */
+  private async verdictOutcomes(callIds: string[]): Promise<Map<string, number>> {
+    const ids = [...new Set(callIds)];
+    if (!ids.length) return new Map();
+    const rows = await this.db.accountsByName("Verdict", "AND data->>'subject' = ANY($2)", [ids]);
+    const want = new Set(ids);
+    return new Map(rows.filter((v) => want.has(String(v.data.subject))).map((v) => [String(v.data.subject), n(v.data.outcome)]));
+  }
+
+  /**
+   * Results of the stream's last settled calls, oldest first. A call voided because nobody called (or nobody called the winning
+   * side) counts with its signed verdict's side: the round had a result, only the stakes were refunded.
+   */
   private async history(stream: string, limit = 10): Promise<Side[]> {
-    const rows = await this.db.q<{ o: number }>(
-      "SELECT (data->>'outcome')::int AS o FROM accounts WHERE name = 'Call' AND data->>'stream' = $1 AND (data->>'phase')::int = 2 ORDER BY (data->>'index')::bigint DESC LIMIT $2",
-      [stream, limit],
+    // Voided calls whose verdict turns out VOID (or missing) drop out after the lookup, so read some extra.
+    const rows = await this.db.accountsByName(
+      "Call",
+      "AND data->>'stream' = $2 AND ((data->>'phase')::int = 2 OR ((data->>'phase')::int = 3 AND (data->>'void_reason')::int IN (2, 3))) ORDER BY (data->>'index')::bigint DESC LIMIT $3",
+      [stream, limit * 2],
     );
-    return rows.map((r) => side(r.o)).filter((x): x is Side => !!x).reverse();
+    const verdicts = await this.verdictOutcomes(rows.filter((r) => voidedForCallers(r.data)).map((r) => r.address));
+    const out: Side[] = [];
+    for (const r of rows) {
+      const s = n(r.data.phase) === 2 ? side(r.data.outcome) : voidResult(r.data, verdicts.get(r.address))?.result;
+      if (s) out.push(s);
+      if (out.length >= limit) break;
+    }
+    return out.reverse();
   }
 
   private async callShapes(rows: AccountRow[], nowMs: number, withHistory = true): Promise<LiveCall[]> {
     const qs = await this.questionText(rows.map((r) => String(r.data.question_hash)));
+    const verdicts = await this.verdictOutcomes(rows.filter((r) => voidedForCallers(r.data)).map((r) => r.address));
     const modes = new Map<string, number>();
     const hist = new Map<string, Side[]>();
     const out: LiveCall[] = [];
@@ -324,7 +375,7 @@ export class Views {
       const s = String(r.data.stream);
       if (!modes.has(s)) modes.set(s, await this.streamMode(s));
       if (withHistory && !hist.has(s)) hist.set(s, await this.history(s));
-      out.push(liveCall(r, modes.get(s)!, qs.get(String(r.data.question_hash)) || `Call #${r.data.index}`, hist.get(s) ?? [], nowMs));
+      out.push(liveCall(r, modes.get(s)!, qs.get(String(r.data.question_hash)) || `Call #${r.data.index}`, hist.get(s) ?? [], nowMs, verdicts.get(r.address)));
     }
     return out;
   }

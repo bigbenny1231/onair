@@ -6,6 +6,7 @@ import { compact, DATA_SOURCE, fmt, money, phaseClock, toUnit, yesShare } from "
 import { useUI } from "@/state/ui";
 import { useRemaining, useTween } from "@/hooks";
 import { cn } from "@/lib/cn";
+import { refundNote, refundedResult, shownResult } from "@/lib/callResult";
 import { ease, spring } from "@/design/tokens";
 import { Lamp } from "../brand/Logo";
 import { Ticker } from "../ui/Ticker";
@@ -88,18 +89,22 @@ export function LiveCallGraphic({ call, compactMode, ride }: { call?: LiveCall; 
   if (!call) return null;
   const yes = yesShare(call);
   const pool = DATA_SOURCE === "mock" ? `${compact((call.yesPool + call.noPool) * 100)} pts` : money(toUnit(call.yesPool + call.noPool, mode), mode);
+  // Voided only because nobody called it: the round's real result, with the refund said in place of the odds line.
+  const side = call.status === "resolved" ? shownResult(call) : undefined;
+  const refunded = call.status === "resolved" && refundedResult(call);
   return (
     <AnimatePresence mode="wait">
       <motion.div key={call.id} className="pointer-events-none flex flex-wrap items-stretch overflow-hidden rounded-[12px] shadow-float sm:flex-nowrap"
         initial={reduce ? { opacity: 0 } : { clipPath: "inset(0 100% 0 0 round 12px)" }} animate={reduce ? { opacity: 1 } : { clipPath: "inset(0 0% 0 0 round 12px)" }}
         exit={reduce ? { opacity: 0 } : { clipPath: "inset(0 0 0 100% round 12px)", transition: { duration: 0.45, ease: ease.broadcast } }} transition={{ duration: 0.7, ease: ease.broadcast, delay: 0.1 }}>
-        <div className={cn("flex shrink-0 flex-col justify-center px-3 transition-colors duration-500", call.status === "resolved" ? (call.voided ? "bg-ink-4 text-white" : call.outcome === "YES" ? "bg-yes text-ink-0" : "bg-no text-white") : call.status === "open" ? "bg-tally text-white" : call.status === "watch" ? "bg-fg-1 text-ink-0" : "bg-ink-4 text-white")}>
-          <span className="text-[9.5px] font-bold tracking-[.18em] opacity-90">{call.status === "open" ? "LIVE CALL" : call.status === "resolved" ? (call.voided ? "VOID" : "RESULT") : call.status === "closed" ? "LOCKED" : call.status === "watch" ? "WATCH" : "VERIFYING"}</span>
-          <CallClock call={call} />
+        <div className={cn("flex shrink-0 flex-col justify-center px-3 transition-colors duration-500", call.status === "resolved" ? (!side && call.voided ? "bg-ink-4 text-white" : side === "YES" ? "bg-yes text-ink-0" : "bg-no text-white") : call.status === "open" ? "bg-tally text-white" : call.status === "watch" ? "bg-fg-1 text-ink-0" : "bg-ink-4 text-white")}>
+          <span className="text-[9.5px] font-bold tracking-[.18em] opacity-90">{call.status === "open" ? "LIVE CALL" : call.status === "resolved" ? (!side && call.voided ? "VOID" : "RESULT") : call.status === "closed" ? "LOCKED" : call.status === "watch" ? "WATCH" : "VERIFYING"}</span>
+          <CallClock call={call} reduce={!!reduce} />
         </div>
         <div className="relative min-w-0 flex-1 bg-black/70 px-3.5 py-2.5 backdrop-blur-xl">
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.45, ...spring.smooth }} className={cn("font-semibold leading-snug text-white", compactMode ? "text-[13px]" : "text-[15px]")}>{call.question}</motion.div>
-          {!compactMode && <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px]"><span className="num font-semibold text-yes">YES {yes.toFixed(0)}%</span><span className="num font-semibold text-no">NO {(100 - yes).toFixed(0)}%</span><span className="num text-white/55">pool {pool}</span></div>}
+          {refunded ? <div data-testid="refund-line" className={cn("mt-1 flex items-center gap-1.5 text-white/65", compactMode ? "text-[11px]" : "text-[11.5px]")}><Icon name="replay" size={12} className="shrink-0" />{refundNote(call)}</div>
+            : !compactMode && <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px]"><span className="num font-semibold text-yes">YES {yes.toFixed(0)}%</span><span className="num font-semibold text-no">NO {(100 - yes).toFixed(0)}%</span><span className="num text-white/55">pool {pool}</span></div>}
           {call.status === "resolving" && <motion.div className="absolute inset-y-0 w-24 bg-gradient-to-r from-transparent via-white/15 to-transparent" animate={{ x: ["-30%", "520%"] }} transition={{ duration: 1.1, repeat: Infinity, ease: "linear" }} />}
           {(call.status === "open" || call.status === "watch") && <TimeRail call={call} />}
         </div>
@@ -108,9 +113,10 @@ export function LiveCallGraphic({ call, compactMode, ride }: { call?: LiveCall; 
     </AnimatePresence>
   );
 }
-function CallClock({ call }: { call: LiveCall }) {
+function CallClock({ call, reduce }: { call: LiveCall; reduce?: boolean }) {
   const ms = useRemaining(phaseClock(call).endsAt);
-  if (call.status === "resolved") return <motion.span initial={{ scale: 1.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className="flex items-center gap-1 text-[20px] font-extrabold tracking-tight">{call.voided ? <><Icon name="replay" size={18} />Refund</> : <><Icon name="check" size={18} strokeWidth={3} />{call.outcome}</>}</motion.span>;
+  const side = shownResult(call);
+  if (call.status === "resolved") return <motion.span initial={reduce ? false : { scale: 1.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className="flex items-center gap-1 text-[20px] font-extrabold tracking-tight">{!side && call.voided ? <><Icon name="replay" size={18} />Refund</> : <><Icon name="check" size={18} strokeWidth={3} />{side}</>}</motion.span>;
   if (call.status === "closed" || call.status === "resolving") return <span className="flex items-center gap-1 text-[13px] font-bold"><Icon name="scan" size={15} className="animate-pulse" />{call.status === "closed" ? "0:00" : "Proof"}</span>;
   return <span className="num text-[22px] font-bold leading-none">0:{String(Math.ceil(ms / 1000)).padStart(2, "0")}</span>;
 }
@@ -177,6 +183,6 @@ export function OddsTicker({ items }: { items: { label: string; v: number; d: nu
 }
 
 /** One line for where a call stands, for tiles and feeds. */
-export const phaseLine = (c: LiveCall) => c.status === "resolved" ? (c.voided ? "Void · stakes refunded" : `Result: ${c.outcome}`) : c.status === "watch" ? "Watching · 30-second window" : c.status === "closed" ? "Locked" : c.status === "resolving" ? "Verifying the moment" : "Calls open";
+export const phaseLine = (c: LiveCall) => c.status === "resolved" ? (refundedResult(c) ? `Result: ${c.result} · ${c.voidReason === "no_winners" ? "stakes refunded" : "no calls"}` : c.voided ? "Void · stakes refunded" : `Result: ${c.outcome}`) : c.status === "watch" ? "Watching · 30-second window" : c.status === "closed" ? "Locked" : c.status === "resolving" ? "Verifying the moment" : "Calls open";
 
 export const viewersLabel = (n: number) => `${fmt(n)} watching`;

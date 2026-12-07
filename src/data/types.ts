@@ -58,10 +58,19 @@ export interface LiveCall {
   outcome?: Side;
   /** A house window whose secret was never revealed voids and refunds; the operator's bond pays the players their share and, on a seeded window, a seed bonus (2x the seed, at most the players' stake) to the Sentinel side (HouseVoidPenalized.seed_bonus). A void made by a dispute ruling costs the operator nothing. */
   voided?: boolean;
+  /**
+   * A call voided only because nobody called it (`voidReason` "no_callers") or nobody called the winning side ("no_winners") still had a
+   * signed verdict: its side. Every stake was refunded all the same, so `voided` stays true. Unset for any other void.
+   */
+  result?: Side;
+  voidReason?: VoidReason;
   history: Side[];
   /** drand round fixed at lock (house channels). */
   drandRound?: number;
 }
+
+/** Why a call refunded although its verdict was YES / NO (onair_calls void_reason NO_CALLERS 2, NO_WINNERS 3). */
+export type VoidReason = "no_callers" | "no_winners";
 
 export interface SegmentMarket {
   /** `volume`: the liquidity in the pool, SOL-equivalent (the indexer's LiquidityDeposited sum; Play shows it x100 as points). Not traded volume. */
