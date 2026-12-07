@@ -1,0 +1,113 @@
+name: rehearse-room
+# Branch-only rehearsal (room-rehearse), no secrets, NO devnet writes: devnet's own program binaries on a local validator; main's bootstrap with
+# --seed-markets (today's devnet: s8, s9/e1/h1 with the 50-point perps, 13,500 / 3,000 caps, 32,000 bond); the retired perps that the read-only
+# preflight finds traded on REAL devnet are traded on the copy too; then this branch's bootstrap over it (wide rooms s10/e2/h2, raised caps and bond,
+# untraded retired perps delisted, traded ones hidden), the chain checked, labels and rules, a third run that adds nothing, and a fresh wallet trading
+# 450-point longs and shorts on each wide-room perp.
+on:
+  push:
+    branches: [room-rehearse]
+permissions:
+  contents: read
+env:
+  PROGRAMS: onair_core onair_proof quorum_vaults onair_markets onair_calls onair_perps onair_coins
+  DBC: dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN
+  PM_AMM: GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y
+  TOKEN_METADATA: metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s
+  RPC: https://api.devnet.solana.com
+jobs:
+  rehearse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22.18.0 }
+      - run: scripts/ci/install-agave.sh "$RUNNER_TEMP/agave"
+      - name: Dependencies (indexer here and on main, the SDK)
+        run: |
+          set -euo pipefail
+          git worktree add "$RUNNER_TEMP/main" origin/main
+          (cd services/indexer && npm ci --ignore-scripts) >/dev/null
+          (cd "$RUNNER_TEMP/main/services/indexer" && npm ci --ignore-scripts) >/dev/null
+          npm ci --ignore-scripts --no-audit --no-fund -w packages/onair-sdk >/dev/null
+      - name: "0. read only, against REAL public devnet: what this branch's bootstrap finds and would cost there"
+        env:
+          DEVNET_ALLOWANCE_PTS: ${{ vars.DEVNET_ALLOWANCE_PTS }}
+        run: |
+          set -euo pipefail
+          node services/indexer/src/devnet/rehearse-preflight.ts "$RUNNER_TEMP/preflight.json"
+          echo "TRADED=$(jq -r '.tradedRetiredPerps | join(",")' "$RUNNER_TEMP/preflight.json")" >> "$GITHUB_ENV"
+      - name: Dump devnet's programs and start a local validator with them
+        run: |
+          set -euo pipefail
+          S="$RUNNER_TEMP/agave/solana-release/bin"; mkdir -p "$RUNNER_TEMP/so"
+          "$S/solana-keygen" new --no-bip39-passphrase --silent --force --outfile "$RUNNER_TEMP/admin.json" >/dev/null
+          dump() { for i in 1 2 3 4; do "$S/solana" --url "$RPC" program dump "$1" "$RUNNER_TEMP/so/$2.so" >/dev/null 2>&1 && [ -s "$RUNNER_TEMP/so/$2.so" ] && return 0; sleep $((i * 5)); done; echo "::error::cannot dump $2"; return 1; }
+          for p in $PROGRAMS; do dump "$(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json)" "$p"; done
+          dump "$DBC" dbc; dump "$PM_AMM" pm_amm; dump "$TOKEN_METADATA" token_metadata
+          admin=$("$S/solana-keygen" pubkey "$RUNNER_TEMP/admin.json")
+          args=""; for p in $PROGRAMS; do args="$args --upgradeable-program $(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json) $RUNNER_TEMP/so/$p.so $admin"; done
+          # shellcheck disable=SC2086
+          nohup "$S/solana-test-validator" --reset --quiet --ledger "$RUNNER_TEMP/ledger" --rpc-port 8899 --mint "$admin" --url "$RPC" --clone-feature-set \
+            --bpf-program "$DBC" "$RUNNER_TEMP/so/dbc.so" --bpf-program "$PM_AMM" "$RUNNER_TEMP/so/pm_amm.so" --bpf-program "$TOKEN_METADATA" "$RUNNER_TEMP/so/token_metadata.so" $args > "$RUNNER_TEMP/validator.log" 2>&1 &
+          for i in $(seq 1 90); do h=$(curl -s -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getBlockHeight"}' http://127.0.0.1:8899 | jq -r '.result // 0' 2>/dev/null || echo 0); [ "${h:-0}" -gt 2 ] && break; sleep 2; done
+          [ "${h:-0}" -gt 2 ] || { tail -40 "$RUNNER_TEMP/validator.log"; exit 1; }
+          jq --arg a "$admin" '.deployer = $a' devnet/pubkeys.json > "$RUNNER_TEMP/pubkeys.json"
+      - name: "1. main's bootstrap --seed-markets (devnet as it is today)"
+        working-directory: ${{ runner.temp }}/main/services/indexer
+        run: |
+          set -euo pipefail
+          export DEVNET_RPC_URL=http://127.0.0.1:8899 DEVNET_DEPLOYER_KEYPAIR="$RUNNER_TEMP/admin.json" DEVNET_PUBKEYS="$RUNNER_TEMP/pubkeys.json" BOOTSTRAP_KEYS_DIR="$RUNNER_TEMP/ops" BOOTSTRAP_OUT_JSON="$RUNNER_TEMP/bootstrap.json"
+          node src/devnet/bootstrap-devnet.ts --allow-local-test --seed-markets | tail -5
+          jq -c '.seeded | {vaultDeposits, markets: [.markets[].slug], perps: [.perps[].sym]}' "$RUNNER_TEMP/bootstrap.json"
+      - name: "1b. the retired perps real devnet has traded (${{ env.TRADED }}) get the same history on the copy"
+        if: env.TRADED != ''
+        working-directory: packages/onair-sdk
+        run: MIRROR="$TRADED" REHEARSE_BOOT="$RUNNER_TEMP/bootstrap.json" npx vitest run test/rehearse-room.validator.test.ts
+      - name: "2. this branch's bootstrap --seed-markets over it"
+        working-directory: services/indexer
+        env:
+          DEVNET_ALLOWANCE_PTS: ${{ vars.DEVNET_ALLOWANCE_PTS }}
+        run: |
+          set -euo pipefail
+          export DEVNET_RPC_URL=http://127.0.0.1:8899 DEVNET_DEPLOYER_KEYPAIR="$RUNNER_TEMP/admin.json" DEVNET_PUBKEYS="$RUNNER_TEMP/pubkeys.json" BOOTSTRAP_KEYS_DIR="$RUNNER_TEMP/ops" BOOTSTRAP_OUT_JSON="$RUNNER_TEMP/bootstrap.json"
+          [ -n "$DEVNET_ALLOWANCE_PTS" ] || unset DEVNET_ALLOWANCE_PTS
+          S="$RUNNER_TEMP/agave/solana-release/bin"; admin=$(jq -r .admin "$RUNNER_TEMP/bootstrap.json")
+          before=$("$S/solana" --url http://127.0.0.1:8899 balance "$admin" --lamports | awk '{print $1}')
+          start=$(date +%s)
+          node src/devnet/bootstrap-devnet.ts --allow-local-test --seed-markets | grep -v "exists, skipped" | tail -40
+          after=$("$S/solana" --url http://127.0.0.1:8899 balance "$admin" --lamports | awk '{print $1}')
+          echo "run 2 cost the deployer $(awk "BEGIN{printf \"%.4f\", ($before-$after)/1e9}") SOL in $(( $(date +%s) - start )) s"
+          jq -c '.accounts.created' "$RUNNER_TEMP/bootstrap.json"
+          jq -c '.seeded | {vaultDeposits, markets: [.markets[] | {slug, hidden}], perps: [.perps[] | {sym, hidden, delisted}]}' "$RUNNER_TEMP/bootstrap.json"
+      - name: "3. what is on chain"
+        run: TRADED="$TRADED" node rehearse/check-chain.ts "$RUNNER_TEMP/bootstrap.json" "$RUNNER_TEMP/pubkeys.json"
+      - name: "4. labels (seed-meta.mjs) and rules (ship.sh's jq) for the indexer and the house runner"
+        run: |
+          set -euo pipefail
+          PORT=18080 node rehearse/meta-stub.mjs > "$RUNNER_TEMP/meta.out" & sleep 1
+          PORT=18080 INDEXER_ADMIN_TOKEN=x ONAIR_BOOTSTRAP_JSON="$(cat "$RUNNER_TEMP/bootstrap.json")" node deploy/indexer/seed-meta.mjs
+          jq -c '.[] | {kind, slug: .data.slug, hidden: .data.hidden}' "$RUNNER_TEMP/meta.out"
+          [ "$(jq '[.[] | select(.kind == "market")] | length' "$RUNNER_TEMP/meta.out")" -eq 7 ] || { echo "::error::expected seven market labels"; exit 1; }
+          [ "$(jq '[.[] | select(.kind == "market" and .data.hidden == true)] | length' "$RUNNER_TEMP/meta.out")" -eq 3 ] || { echo "::error::expected three hidden markets"; exit 1; }
+          n=$(awk -F, '{print NF}' <<<"$TRADED"); [ -n "$TRADED" ] || n=0
+          [ "$(jq '[.[] | select(.kind == "perp" and .data.hidden == true)] | length' "$RUNNER_TEMP/meta.out")" -eq "$n" ] || { echo "::error::expected $n hidden perps"; exit 1; }
+          rules=$(jq -r '[(.seeded.markets // [.seeded.market // empty])[] | select(.rule.id != null) | "\(.link):\(.rule.id)"] | join(",")' "$RUNNER_TEMP/bootstrap.json")
+          echo "HOUSE_MARKET_RULES has $(tr ',' '\n' <<<"$rules" | wc -l) entries"
+          [ "$(tr ',' '\n' <<<"$rules" | wc -l)" -eq 7 ] || exit 1
+          (cd packages/house-sim && npm ci --ignore-scripts >/dev/null) && cd services/house-runner && npm ci --ignore-scripts >/dev/null && node --input-type=module -e "const m = await import('./src/market-resolver.ts'); const r = m.parseMarketRules(process.argv[1]); console.log('house runner parses', Object.keys(r).length, 'rules'); if (Object.keys(r).length !== 7) process.exit(1)" "$rules"
+      - name: "5. a third run adds nothing"
+        working-directory: services/indexer
+        run: |
+          set -euo pipefail
+          export DEVNET_RPC_URL=http://127.0.0.1:8899 DEVNET_DEPLOYER_KEYPAIR="$RUNNER_TEMP/admin.json" DEVNET_PUBKEYS="$RUNNER_TEMP/pubkeys.json" BOOTSTRAP_KEYS_DIR="$RUNNER_TEMP/ops" BOOTSTRAP_OUT_JSON="$RUNNER_TEMP/bootstrap.json"
+          node src/devnet/bootstrap-devnet.ts --allow-local-test --seed-markets | tail -2
+          c=$(jq '.accounts.created | length' "$RUNNER_TEMP/bootstrap.json"); jq -c '.accounts.created' "$RUNNER_TEMP/bootstrap.json"
+          [ "$c" -eq 0 ] || { echo "::error::third run created $c"; exit 1; }
+      - name: "6. a fresh wallet trades 450-point longs and shorts on every wide-room perp and buys YES on every wide-room market"
+        working-directory: packages/onair-sdk
+        run: REHEARSE_BOOT="$RUNNER_TEMP/bootstrap.json" npx vitest run test/rehearse-room.validator.test.ts
+      - if: failure()
+        run: tail -60 "$RUNNER_TEMP/validator.log" || true
