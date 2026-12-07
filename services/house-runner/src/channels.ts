@@ -5,6 +5,7 @@ import {
   BotballSim,
   BotballWindow,
   botballLine,
+  botballRulesFor,
   ATTEST_DECLINE,
   bytesToHex,
   ChessSim,
@@ -57,6 +58,13 @@ import { HouseChannel, type ChannelDeps, type CurrentWindow, type Trust } from "
 
 /* ================= Botball ================= */
 
+/**
+ * The Botball rules of the sim version this runner commits in the config root (SIM_VERSION, so 0.1.1: corner referee).
+ * Every live sim, restored save and window plays under them, so the bundles replay under the committed version's rules.
+ * A save written by a 0.1.0 runner restores fine (snapshots are the same in every version) and plays on under these.
+ */
+const BOTBALL_RULES = botballRulesFor(SIM_VERSION)!;
+
 export interface BotballSave {
   snapshot: BotballSnapshot;
   windowsInMatch: number;
@@ -77,7 +85,7 @@ export class BotballChannel extends HouseChannel<BotballSave> {
     super("botball", deps);
     this.coaches = opts.coaches;
     this.matchWindows = opts.matchWindows ?? 20;
-    this.sim = BotballSim.create(opts.seed ?? randomBytes(32));
+    this.sim = BotballSim.create(opts.seed ?? randomBytes(32), BOTBALL_RULES);
   }
 
   simTick(): number {
@@ -99,7 +107,7 @@ export class BotballChannel extends HouseChannel<BotballSave> {
 
   protected bindHashOf(state: BundleInitial): Uint8Array {
     if (state.channel !== "botball") throw new Error("bind channel");
-    const sim = BotballSim.restore(state.snapshot);
+    const sim = BotballSim.restore(state.snapshot, BOTBALL_RULES);
     try {
       return sim.stateHash();
     } finally {
@@ -150,7 +158,7 @@ export class BotballChannel extends HouseChannel<BotballSave> {
     const q = cur.question;
     if (q.channel !== "botball") throw new Error("question channel");
     const snapshot = this.sim.snapshot();
-    const run = new BotballWindow(snapshot, entropy, inputs, q.pred);
+    const run = new BotballWindow(snapshot, entropy, inputs, q.pred, BOTBALL_RULES);
     // The window's restored sim becomes the live sim (both paths run identical code).
     this.sim.free();
     this.sim = run.sim;
@@ -171,7 +179,7 @@ export class BotballChannel extends HouseChannel<BotballSave> {
     if (this.windowsInMatch >= this.matchWindows) {
       const final = [...this.sim.game.score];
       this.sim.free();
-      this.sim = BotballSim.create(this.prevEntropy ?? randomBytes(32));
+      this.sim = BotballSim.create(this.prevEntropy ?? randomBytes(32), BOTBALL_RULES);
       this.windowsInMatch = 0;
       this.matchNo += 1;
       this.deps.emit({ type: "pbp", channel: "botball", tick: this.sim.game.tick, kind: "full_time", line: `Full time: Red ${final[0]}, Blue ${final[1]}. New match coming up.` });
@@ -184,7 +192,7 @@ export class BotballChannel extends HouseChannel<BotballSave> {
 
   loadSim(s: BotballSave): void {
     this.sim.free();
-    this.sim = BotballSim.restore(s.snapshot);
+    this.sim = BotballSim.restore(s.snapshot, BOTBALL_RULES);
     this.windowsInMatch = s.windowsInMatch;
     this.matchNo = s.matchNo;
   }

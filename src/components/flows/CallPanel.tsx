@@ -1,4 +1,4 @@
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { Icon } from "@/components/icons";
 import type { LiveCall, Side } from "@/data/types";
 import { useHouseWatch, useCatalogVersion, compact, copy, money, multiplier, onChain, realFunds, streams, toUnit, useHouseOnline, useWallet, yesShare } from "@/data";
@@ -10,6 +10,7 @@ import { Ticker } from "../ui/Ticker";
 import { spring } from "@/design/tokens";
 import { useHotkeys } from "@/hooks";
 import { pausedNote } from "@/lib/channel";
+import { refundNote, refundedResult, shownResult } from "@/lib/callResult";
 
 /** The heart of the product: one live call, two buttons. */
 export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: LiveCall; streamId: string; hotkeys?: boolean; dense?: boolean }) {
@@ -38,18 +39,21 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
   const ptsOnly = !onChain || mode === "play"; // the demo always showed points
   const pool = (v: number) => (ptsOnly ? `${compact(toUnit(v, "play"))} pts` : `${v.toFixed(2)} SOL`);
   const isOpen = call.status === "open";
+  // Voided only because nobody called it: the round still had a result, shown as such, with the refund said plainly.
+  const refunded = refundedResult(call);
+  const landed = call.status === "resolved" ? shownResult(call) : undefined;
   return (
     <div className={cn("surface relative overflow-hidden rounded-xl", dense ? "p-4" : "p-5 md:p-6")}>
       <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-tally/10 blur-3xl" />
       <div className="mb-4 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2">{isOpen ? <Chip tone="tally"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Live call</Chip> : <Chip>{call.status === "resolved" ? (call.voided ? "Void" : "Settled") : call.status === "closed" ? "Locked" : call.status === "watch" ? "Watching" : "Verifying"}</Chip>}<span className="num text-xs text-fg-3">{call.id}</span></div>
+        <div className="flex items-center gap-2">{isOpen ? <Chip tone="tally"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Live call</Chip> : <Chip>{call.status === "resolved" ? (refunded ? (call.voidReason === "no_winners" ? "Refunded" : "No calls") : call.voided ? "Void" : "Settled") : call.status === "closed" ? "Locked" : call.status === "watch" ? "Watching" : "Verifying"}</Chip>}<span className="num text-xs text-fg-3">{call.id}</span></div>
         <button onClick={() => open({ k: "proof", callId: call.id, streamId })} className="flex items-center gap-1.5 text-xs font-medium text-fg-3 transition hover:text-fg-1"><Icon name="proof" size={14} /><span className="hidden sm:inline">{onChain ? "Proof of Moment" : "Verified by Proof of Moment"}</span><span className="sm:hidden">Proof</span></button>
       </div>
       <div className="flex items-center gap-4 md:gap-5">
         <CountdownRing call={call} size={dense ? 60 : 76} />
         <h3 className={cn("min-w-0 flex-1 font-semibold tracking-[-0.02em] text-balance", dense ? "text-[18px] leading-tight" : "text-[21px] leading-[1.15] md:text-[24px]")}>{call.question}</h3>
       </div>
-      <SplitBar yes={yes} thick className="mt-5" outcome={call.status === "resolved" ? call.outcome : undefined} />
+      <SplitBar yes={yes} thick className="mt-5" outcome={landed} />
       <div className="mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span className="num">{pool(call.yesPool)}</span><span>pool <Ticker value={+toUnit(call.yesPool + call.noPool, ptsOnly ? "play" : mode).toFixed(ptsOnly ? 0 : 3)} format={(v) => (ptsOnly ? `${compact(v)} pts` : `${v.toFixed(2)} SOL`)} /></span><span className="num">{pool(call.noPool)}</span></div>
 
       <AnimatePresence mode="wait" initial={false}>
@@ -116,22 +120,32 @@ function Verifier({ status }: { status: LiveCall["status"] }) {
 
 /** Resolution choreography: outcome stamps in over the panel, light sweeps, then it hands off to the next call. */
 function ResolveStamp({ call, mine }: { call: LiveCall; mine?: Side }) {
-  const show = call.status === "resolved" && (!!call.outcome || !!call.voided);
-  const yes = call.outcome === "YES";
-  if (call.voided) return <AnimatePresence>{show && <motion.div key={call.id} className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-[inherit] bg-ink-1/85 backdrop-blur-[6px]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}><div className="text-center"><div className="text-micro uppercase tracking-[.3em] text-fg-2">Void · {call.id}</div><div className="mt-2 text-[15px] font-semibold text-fg-1">Every stake refunded in full</div></div></motion.div>}</AnimatePresence>;
+  const reduce = useReducedMotion();
+  const side = shownResult(call);
+  // A true void (operator, stale, no reveal, a VOID verdict) has no side to show: it says so and that every stake went back.
+  const show = call.status === "resolved" && (!!side || !!call.voided);
+  const refunded = refundedResult(call);
+  const yes = side === "YES";
+  if (call.voided && !refunded) return <AnimatePresence>{show && <motion.div key={call.id} className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-[inherit] bg-ink-1/85 backdrop-blur-[6px]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}><div className="text-center"><div className="text-micro uppercase tracking-[.3em] text-fg-2">Void · {call.id}</div><div className="mt-2 text-[15px] font-semibold text-fg-1">Every stake refunded in full</div></div></motion.div>}</AnimatePresence>;
   return (
     <AnimatePresence>
       {show && (
-        <motion.div key={call.id} className="pointer-events-none absolute inset-0 z-10 grid place-items-center overflow-hidden rounded-[inherit]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.35 } }}>
-          <motion.div className="absolute inset-0 backdrop-blur-[6px]" style={{ background: `radial-gradient(80% 90% at 50% 50%, ${yes ? "rgba(35,229,161,.22)" : "rgba(255,63,107,.22)"}, rgba(11,11,15,.82) 70%)` }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.25 }} />
-          <motion.div aria-hidden className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent" initial={{ x: "-120%" }} animate={{ x: "260%" }} transition={{ duration: 0.9, ease: [0.7, 0, 0.2, 1], delay: 0.1 }} />
+        <motion.div key={call.id} data-testid="resolve-stamp" className="pointer-events-none absolute inset-0 z-10 grid place-items-center overflow-hidden rounded-[inherit]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.35 } }}>
+          <motion.div className="absolute inset-0 backdrop-blur-[6px]" style={{ background: `radial-gradient(80% 90% at 50% 50%, ${yes ? `rgba(35,229,161,${refunded ? ".12" : ".22"})` : `rgba(255,63,107,${refunded ? ".12" : ".22"})`}, rgba(11,11,15,.82) 70%)` }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.25 }} />
+          {!reduce && !refunded && <motion.div aria-hidden className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent" initial={{ x: "-120%" }} animate={{ x: "260%" }} transition={{ duration: 0.9, ease: [0.7, 0, 0.2, 1], delay: 0.1 }} />}
           <div className="relative text-center">
-            <motion.div className="text-micro uppercase tracking-[.3em] text-fg-2" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.25 }}>Result · {call.id}</motion.div>
-            <motion.div className={cn("display mt-1 text-[clamp(64px,10vw,112px)] font-[750] leading-[.9] tracking-[-0.06em]", yes ? "text-yes" : "text-no")} style={{ textShadow: yes ? "0 0 60px rgba(35,229,161,.55)" : "0 0 60px rgba(255,63,107,.55)" }}
-              initial={{ scale: 1.9, opacity: 0, filter: "blur(14px)" }} animate={{ scale: 1, opacity: 1, filter: "blur(0px)" }} transition={{ type: "spring", stiffness: 380, damping: 20, delay: 0.05 }}>{call.outcome}</motion.div>
-            <motion.div className="mt-2 flex items-center justify-center gap-1.5 text-[13px] font-semibold text-fg-1" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.45 }}>
-              <Icon name="proof" size={14} className="text-yes" />{mine ? (mine === call.outcome ? "You called it" : "Not this time · next call in a moment") : copy.resultLine}
-            </motion.div>
+            <motion.div className="text-micro uppercase tracking-[.3em] text-fg-2" initial={reduce ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.25 }}>Result · {call.id}</motion.div>
+            <motion.div className={cn("display mt-1 text-[clamp(64px,10vw,112px)] font-[750] leading-[.9] tracking-[-0.06em]", yes ? "text-yes" : "text-no", refunded && "opacity-80")} style={{ textShadow: refunded ? "none" : yes ? "0 0 60px rgba(35,229,161,.55)" : "0 0 60px rgba(255,63,107,.55)" }}
+              initial={reduce ? false : { scale: refunded ? 1.3 : 1.9, opacity: 0, filter: "blur(14px)" }} animate={{ scale: 1, opacity: 1, filter: "blur(0px)" }} transition={{ type: "spring", stiffness: 380, damping: 20, delay: 0.05 }}>{side}</motion.div>
+            {refunded ? (
+              <motion.div data-testid="refund-note" className="mt-2 flex items-center justify-center gap-1.5 text-[13px] font-semibold text-fg-2" initial={reduce ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.45 }}>
+                <Icon name="replay" size={14} className="text-fg-3" />{refundNote(call)}
+              </motion.div>
+            ) : (
+              <motion.div className="mt-2 flex items-center justify-center gap-1.5 text-[13px] font-semibold text-fg-1" initial={reduce ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.45 }}>
+                <Icon name="proof" size={14} className="text-yes" />{mine ? (mine === side ? "You called it" : "Not this time · next call in a moment") : copy.resultLine}
+              </motion.div>
+            )}
           </div>
         </motion.div>
       )}

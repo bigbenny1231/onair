@@ -11,6 +11,7 @@
 import { hexToBytes } from "./bytes.ts";
 import { BotballSim, statsDelta, type BotballSnapshot, type BotballStats } from "./botball/sim.ts";
 import { isCardId } from "./botball/cards.ts";
+import type { BotballRules } from "./botball/rules.ts";
 import { ChessSim, chessStatsDelta, type ChessState, type ChessStats, type MoveProvider } from "./chess/sim.ts";
 import type { UciClient } from "./chess/uci.ts";
 import { hiloOutcome, type HiloQuestion } from "./hilo/pack.ts";
@@ -65,9 +66,12 @@ export class BotballWindow implements WindowRun {
   private startStats: BotballStats;
   private n = 0;
 
-  /** Restores the sim from `snap` (the live runner passes its own snapshot too, so both paths match). */
-  constructor(snap: BotballSnapshot, entropy: Uint8Array, inputs: WindowInput[], pred: BotballPredicate) {
-    this.sim = BotballSim.restore(snap);
+  /**
+   * Restores the sim from `snap` (the live runner passes its own snapshot too, so both paths match). `rules` are the
+   * committed sim version's (botballRulesFor); left out, the live version's.
+   */
+  constructor(snap: BotballSnapshot, entropy: Uint8Array, inputs: WindowInput[], pred: BotballPredicate, rules?: Readonly<BotballRules>) {
+    this.sim = BotballSim.restore(snap, rules);
     this.startTick = this.sim.game.tick;
     this.initialStateHash = this.sim.stateHash();
     this.entropy = entropy;

@@ -24,6 +24,7 @@ import { solanaHouse } from "./house";
 import { CHANNEL_OF, type ChatClient, type HouseFeed } from "./relay";
 import type { CallView, ChainPort, FundStatus, RideView, TxResult } from "./port";
 import { plainError } from "@/lib/rpcErrors";
+import { voidReasonOf } from "@/lib/callResult";
 import { verifyClip as runVerifyClip, type ProofFetch } from "./proofCheck";
 
 const MARKET_VOID = MARKET_STATUS.VOID, MARKET_COLLECTED = MARKET_STATUS.COLLECTED;
@@ -359,14 +360,21 @@ export function createSolanaServices(d: SolanaDeps): Services {
     if (at < end) return "watch";
     return "resolving";
   }
-  function toLive(v: CallView, streamId: string, question: string, history: Side[]): LiveCall {
+  /** Why a VOIDED call refunded although its verdict was a side: nobody called it, or nobody called the winning side. */
+  const refundReason = (v: CallView) => (v.phase === CALL_PHASE.VOIDED ? voidReasonOf(v.voidReason) : undefined);
+  function toLive(v: CallView, streamId: string, question: string, history: Side[], result?: Side): LiveCall {
     const lock = v.lockAt * 1000, watch = v.watchStartsAt ? v.watchStartsAt * 1000 : lock + LOCK_MS;
+    const voided = v.phase === CALL_PHASE.VOIDED || v.outcome === OUTCOME.VOID;
+    const reason = voided ? refundReason(v) : undefined;
     return {
       id: callKey(v), streamId, question, opensAt: v.openedAt * 1000, closesAt: lock, lockAt: lock, watchAt: watch, watchEndsAt: v.watchEndsAt * 1000,
       yesPool: sol(v.mode, v.yesPool), noPool: sol(v.mode, v.noPool), status: statusOf(v, now()),
-      outcome: sideOf(v.outcome), voided: v.phase === CALL_PHASE.VOIDED || v.outcome === OUTCOME.VOID, history, drandRound: v.drandRound || undefined,
+      outcome: sideOf(v.outcome), voided, history, drandRound: v.drandRound || undefined,
+      ...(reason && result ? { result, voidReason: reason } : {}),
     };
   }
+  /** The house feed's verdict for a call address (the relay is untrusted: only ever a label on a refunded round, never a payout). */
+  const feedSide = (address: string): Side | undefined => { const o = d.feed?.byCall.get(address)?.outcome; return o === "YES" || o === "NO" ? o : undefined; };
 
   /** Settle local call positions once a call's verdict lands on chain; claims go to the internal wallet. */
   const settled = new Set<string>();
@@ -391,28 +399,53 @@ export function createSolanaServices(d: SolanaDeps): Services {
 
   async function historyFor(streamAddress: string, current: string, index: number): Promise<Side[]> {
     const ix = await indexer.calls(streamAddress, 12);
-    if (ix) return ix.filter((c) => c.id !== current && c.status === "resolved" && !c.voided && c.outcome).map((c) => c.outcome as Side).slice(0, 10).reverse();
+    // A round voided only because nobody called it still had a result (the indexer attaches it as `result`): it fills the chips too.
+    if (ix) return ix.filter((c) => c.id !== current && c.status === "resolved").map((c) => (c.voided ? (c.voidReason ? c.result : undefined) : c.outcome)).filter((x): x is Side => x === "YES" || x === "NO").slice(0, 10).reverse();
     const out: Side[] = [];
     for (let i = index - 1; i >= Math.max(0, index - 10); i--) {
       const { view } = await port.callAt(streamAddress, i);
-      const s = view && sideOf(view.outcome);
+      const s = view && (sideOf(view.outcome) ?? (refundReason(view) ? feedSide(view.address) : undefined));
       if (s) out.unshift(s);
     }
     return out;
   }
 
   function subscribeCall(streamId: string, cb: (c: LiveCall) => void): Unsub {
-    let alive = true; let subs: Unsub[] = []; let cur: { key: string; view: CallView; question: string; history: Side[] } | undefined;
+    let alive = true; let subs: Unsub[] = []; let cur: { key: string; view: CallView; question: string; history: Side[]; result?: Side } | undefined;
     const drop = () => { subs.forEach((u) => u()); subs = []; };
     const emit = () => {
       if (!cur || !alive) return;
-      const live = toLive(cur.view, streamId, cur.question, cur.history);
+      // A round voided for want of callers keeps its verdict's side: the indexer's (or the chain's) once read, else the house feed's.
+      const live = toLive(cur.view, streamId, cur.question, cur.history, cur.result ?? (refundReason(cur.view) ? feedSide(cur.view.address) : undefined));
       const reg = calls.get(cur.key); if (reg) reg.live = live;
       cb(live);
       if (live.status === "resolved") void quiet(onResolved(cur.key, cur.view));
     };
-    const reloadCall = async (address: string) => { const v = await port.call(address); if (v && cur && cur.view.address === address) { cur.view = v; emit(); } };
-    const load = async () => {
+    /** The verdict side of the current call once it voided for want of callers: the indexer's `result`, else the Verdict account on chain. */
+    const resultAsked = new Set<string>();
+    const resultTries = new Map<string, number>();
+    const learnResult = async (sAddr: string) => {
+      const c = cur;
+      // At most a few looks per call (a verdict that never comes, or was closed, must not cost a read every load).
+      if (!c || c.result || !refundReason(c.view) || resultAsked.has(c.key) || (resultTries.get(c.key) ?? 0) >= 4) return;
+      resultAsked.add(c.key); resultTries.set(c.key, (resultTries.get(c.key) ?? 0) + 1);
+      const ix = (await indexer.calls(sAddr, 2))?.find((x) => x.id === c.view.address);
+      let side: Side | undefined = ix?.voided && ix.voidReason && (ix.result === "YES" || ix.result === "NO") ? ix.result : undefined;
+      if (!side) { const v = await port.verdict(c.view.address).catch(() => undefined); side = v ? sideOf(v.outcome) : undefined; }
+      if (side && cur === c) { c.result = side; emit(); } else if (!side) resultAsked.delete(c.key);
+    };
+    const reloadCall = async (address: string) => {
+      const v = await port.call(address);
+      if (v && cur && cur.view.address === address) { cur.view = v; emit(); if (v.phase === CALL_PHASE.VOIDED) void quiet(learnResult(v.stream)); }
+    };
+    let lastLoad = 0; let loading = false; let again = false;
+    const load = async (): Promise<void> => {
+      // One load at a time; a request that lands mid-load runs once more after it, so a new call is never missed.
+      if (loading) { again = true; return; }
+      loading = true; lastLoad = now();
+      try { await loadOnce(); } finally { loading = false; if (again && alive) { again = false; void quiet(load()); } }
+    };
+    const loadOnce = async () => {
       await ready;
       const m = mode.get(); const sAddr = streamAddr(streamId, m);
       if (!sAddr || !alive) return;
@@ -424,16 +457,27 @@ export function createSolanaServices(d: SolanaDeps): Services {
       if (cur?.key === key) {
         cur.view = view;
         if (cur.question === UNVERIFIED) cur.question = await questionFor(streamId, view.questionHash);
-        emit(); return;
+        emit();
+        if (view.phase === CALL_PHASE.VOIDED) void quiet(learnResult(sAddr));
+        return;
       }
-      const ixCall = (await indexer.calls(sAddr, 1))?.find((c) => c.id === address);
-      const question = await questionFor(streamId, view.questionHash, ixCall?.question);
-      const history = await historyFor(sAddr, address, view.index);
+      // A new call: it takes the panel over at once (the last call's result must not keep covering it), with the question the
+      // cache or the feed already verified; the indexer's text and the result chips follow as soon as they are read.
+      const quick = await questionFor(streamId, view.questionHash).catch(() => UNVERIFIED);
+      if (!alive) return;
       calls.set(key, { address, stream: sAddr, streamId, mode: m, view });
       drop();
-      cur = { key, view, question, history };
+      cur = { key, view, question: quick, history: cur?.history ?? [] };
       subs.push(port.onAccount(address, () => void quiet(reloadCall(address))), port.onAccount(sAddr, () => void quiet(load())));
       emit();
+      const [ixCalls, history] = await Promise.all([indexer.calls(sAddr, 1), historyFor(sAddr, address, view.index)]);
+      if (!alive || cur?.key !== key) return;
+      const ixQuestion = ixCalls?.find((c) => c.id === address)?.question;
+      if (cur.question === UNVERIFIED && ixQuestion) cur.question = await questionFor(streamId, view.questionHash, ixQuestion);
+      if (!alive || cur?.key !== key) return;
+      cur.history = history;
+      emit();
+      if (view.phase === CALL_PHASE.VOIDED) void quiet(learnResult(sAddr));
     };
     void quiet(load());
     // A house window's question text is published by the relay right after the call opens on chain, so the first lookup can miss: look again every
@@ -444,10 +488,24 @@ export function createSolanaServices(d: SolanaDeps): Services {
       rechecking = true;
       try { const key = cur.key; const q = await questionFor(streamId, cur.view.questionHash); if (cur && cur.key === key && q !== UNVERIFIED) { cur.question = q; emit(); } } finally { rechecking = false; }
     };
-    const clock = setInterval(() => { void quiet(recheckQuestion()); emit(); }, 1000);
+    // On a house channel the next call opens within seconds of the last one's window: look for it every 2 s (for two minutes at most)
+    // instead of waiting on the slower poll or on an account notification a public RPC may never send, so a finished call never covers a live one.
+    const house = streamId in CHANNEL_OF;
+    let lastOpenEvent = -Infinity;
+    const awaitingNext = () => house && !!cur && (cur.view.phase === CALL_PHASE.SETTLED || cur.view.phase === CALL_PHASE.VOIDED || now() >= cur.view.watchEndsAt * 1000) && now() - cur.view.watchEndsAt * 1000 < 120_000;
+    const clock = setInterval(() => {
+      void quiet(recheckQuestion()); emit();
+      // Only while the feed is not delivering its open events (it is down, or this room's open was missed): with the feed live, the open
+      // event loads the next call at once, and a 2 s look per tile would spend the shared RPC budget for nothing.
+      const feedCovers = typeof d.feed?.live === "function" && d.feed.live() && now() - lastOpenEvent < 90_000;
+      if (awaitingNext() && !feedCovers && now() - lastLoad >= 2000 && !(typeof document !== "undefined" && document.hidden)) void quiet(load());
+    }, 1000);
     const poll = setInterval(() => { if (!(typeof document !== "undefined" && document.hidden)) void quiet(load()); }, pollMs * 2);
+    // The house feed says a window opened before the chain notification arrives: load now, and once more shortly after in case the RPC lags.
+    const channel = CHANNEL_OF[streamId];
+    const offOpen = channel && d.feed?.opens ? d.feed.opens.on((e) => { if (e.channel !== channel) return; lastOpenEvent = now(); void quiet(load()); setTimeout(() => { if (alive) void quiet(load()); }, 1500); }) : undefined;
     const offMode = mode.subscribe(() => { cur = undefined; drop(); void quiet(load()); });
-    return () => { alive = false; drop(); clearInterval(clock); clearInterval(poll); offMode(); };
+    return () => { alive = false; drop(); clearInterval(clock); clearInterval(poll); offMode(); offOpen?.(); };
   }
 
   // ---------------------------------------------------------------- rides
@@ -1226,7 +1284,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
           const closeOnlyAt = win?.closeOnlyAt ?? row?.closeOnlyAt ?? null;
           const settled = !!(win?.settled || row?.settled);
           return {
-            sym: e.sym, title: (row?.title ?? "").trim() || e.sym, streamId, mark, change24h: row ? +(row.change24h * 100).toFixed(1) : 0, oi: row ? row.oi : 0,
+            // No title of its own (the title is the bare symbol): say what it tracks, the question its market settles on.
+            sym: e.sym, title: ((row?.title ?? "").trim() && row!.title.trim() !== e.sym ? row!.title.trim() : row?.question?.trim()) || e.sym, streamId, mark, change24h: row ? +(row.change24h * 100).toFixed(1) : 0, oi: row ? row.oi : 0,
             ...perpTerms(e.sym), series, ...cap,
             // What the mark is and how often it lands, as the indexer read them off the PerpMarket and its MarkPoked samples (null = unknown).
             twapSecs: row?.twapSecs ?? null, markEverySecs: row?.markEverySecs ?? null, lastMarkAt: row?.lastMarkAt ?? null,
@@ -1613,7 +1672,11 @@ export function createSolanaServices(d: SolanaDeps): Services {
       async recent(limit) {
         await ready; const md = mode.get();
         const rows = await Promise.all(catalog.streams.map(async (s) => { const a = s[md]; return a ? ((await indexer.calls(a, limit)) ?? []) : []; }));
-        return rows.flat().filter((c) => c.status === "resolved").sort((a, b) => b.watchEndsAt - a.watchEndsAt).slice(0, limit).map((c) => ({ id: c.id, question: c.question, outcome: c.voided ? undefined : c.outcome, voided: c.voided }));
+        return rows.flat().filter((c) => c.status === "resolved").sort((a, b) => b.watchEndsAt - a.watchEndsAt).slice(0, limit).map((c) => ({
+          id: c.id, question: c.question, outcome: c.voided ? undefined : c.outcome, voided: c.voided,
+          // Voided only because nobody called it: the verdict's side, labelled as refunded.
+          ...(c.voided && c.voidReason && (c.result === "YES" || c.result === "NO") ? { result: c.result, voidReason: c.voidReason } : {}),
+        }));
       },
       async verifyClip(callId) {
         const reg = calls.get(callId);

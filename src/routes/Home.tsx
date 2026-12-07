@@ -1,9 +1,10 @@
+import { isHiddenId } from "@/data/curation";
 import type React from "react";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useScroll, useTransform } from "framer-motion";
-import { api, useCatalogVersion, coins, compact, copy, fmt, listedCreators as creators, listedStreams, onChain, perps, segmentMarkets, streams, useApiList, useLiveCall, useMark, useOnAir, useOnAirCount, yesShare } from "@/data";
+import { api, useCatalogVersion, coins, compact, copy, listedCreators as creators, listedStreams, money, onAirNow, onChain, perps, segmentMarkets, streams, useApiList, useLiveCall, useMark, useOnAir, useOnAirCount, toUnit, yesShare } from "@/data";
 import type { Category, Creator, Perp, Resolver, Stream } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { StreamTile } from "@/components/stream/StreamTile";
@@ -172,11 +173,13 @@ function RailControls({ target }: { target: React.RefObject<HTMLDivElement | nul
 /* ================= 01 CLOSING SOON ================= */
 function ClosingSoon() {
   const ref = useRef<HTMLDivElement>(null);
+  useOnAirCount(listedStreams); // re-render when a creator stream goes on or off air, so the rail below follows it
   return (
     <section aria-labelledby="closing">
       <SectionHead n="01" kicker="Closing soon" title={<span id="closing">Calls about to lock.</span>} sub="20 seconds to call. The next 30 decide it. Paid the moment it's proven." right={<div className="flex items-center gap-3"><RailControls target={ref} /><Link to="/live" className="press group flex h-10 items-center gap-1.5 rounded-full border border-line-2 px-4 text-[13.5px] font-semibold text-fg-2 hover:bg-white/[.04] hover:text-fg-1">All live<Icon name="arrowRight" size={15} className="transition-transform group-hover:translate-x-0.5" /></Link></div>} />
       <div ref={ref} className="scrollbar-none -mx-4 mt-8 flex snap-x snap-mandatory scroll-px-4 gap-4 overflow-x-auto px-4 pb-3 md:-mx-8 md:scroll-px-8 md:px-8">
-        {listedStreams.slice(0, 9).map((s, i) => <motion.div key={s.id} className="flex snap-start" initial={{ opacity: 0, x: 40 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ ...spring.smooth, delay: Math.min(i, 4) * 0.06 }}><CallCard s={s} /></motion.div>)}
+        {/* House rooms, plus creator streams on air right now: an off-air stream has no call about to lock. */}
+        {listedStreams.filter((s) => s.kind === "house" || onAirNow(s)).slice(0, 9).map((s, i) => <motion.div key={s.id} className="flex snap-start" initial={{ opacity: 0, x: 40 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ ...spring.smooth, delay: Math.min(i, 4) * 0.06 }}><CallCard s={s} /></motion.div>)}
       </div>
     </section>
   );
@@ -278,7 +281,7 @@ function CoinsSection() {
   const [by, setBy] = useState<"rising" | "held">("rising");
   const coinMode = useUI((s) => s.mode);
   const coinL = useApiList(`coins:${coinMode}`, () => api.coins.list(), coins).items;
-  const ranked = [...coinL].sort((a, b) => (by === "rising" ? b.change24h - a.change24h : b.holders - a.holders));
+  const ranked = coinL.filter((c) => !isHiddenId(c.creatorId)).sort((a, b) => (by === "rising" ? b.change24h - a.change24h : b.holders - a.holders));
   return (
     <section>
       <SectionHead n="04" kicker="Show Coins" title="Back the creators you watch." sub="A Show Coin is a creator's own coin on a bonding curve that graduates at 47M tokens (85 SOL, 8,500 points in Play). Hold it to unlock perks in their streams: votes on what happens next, holder-only calls, badges."
@@ -320,7 +323,7 @@ function CreatorsSection() {
     <section>
       <SectionHead n="05" kicker="Creators" title="Bonded. Verified. On air." sub={<>Every creator can post a fair-play bond (exposure capped at a share of it) and launch a Show Coin. <Link to="/studio/start" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Become a creator</Link></>} right={<RailControls target={ref} />} />
       <div ref={ref} className="scrollbar-none -mx-4 mt-8 flex snap-x gap-4 overflow-x-auto px-4 pb-2 md:-mx-8 md:px-8">
-        {creators.map((c) => <CreatorCard key={c.id} c={c} following={following} busy={busy} onToggle={toggle} />)}
+        {[...creators].sort((a, b) => Number(!!b.house) - Number(!!a.house) || b.bond - a.bond).map((c) => <CreatorCard key={c.id} c={c} following={following} busy={busy} onToggle={toggle} />)}
       </div>
     </section>
   );
@@ -329,13 +332,15 @@ function CreatorCard({ c, following, busy, onToggle }: { c: Creator; following: 
   const s = listedStreams.find((x) => x.creatorId === c.id);
   const onAir = useOnAir(s);
   const on = !!s && following.has(s.id);
+  const uiMode = useUI((x) => x.mode);
+  const bm = c.house ? "play" : uiMode; // the house bond is posted in Play points only (as on the room page's bond card)
   return (
     <div className="surface relative flex w-[236px] shrink-0 snap-start flex-col items-center rounded-[22px] px-5 pb-5 pt-6 text-center">
       <Link to={s ? `/live/${s.id}` : "/live"} aria-label={`Watch ${c.name}`} className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally"><CreatorMark name={c.name} hue={c.hue} size={76} live={onAir} verified={c.verified} /></Link>
       <div className="mt-3 flex items-center gap-1.5 text-[15px] font-semibold">{c.name}</div>
       <div className="text-[12.5px] text-fg-3">@{c.handle}{s && !onAir ? " · off air" : ""}</div>
       <div className="mt-4 grid w-full grid-cols-2 divide-x divide-line-1 rounded-[14px] bg-white/[.025] py-2.5 ring-1 ring-line-1">
-        <div><div className="num text-[14px] font-semibold">{c.bond > 0 ? `${fmt(c.bond, c.bond < 10 ? 2 : 1)} SOL` : "None"}</div><div className="flex items-center justify-center gap-1 text-[11px] text-fg-3"><Icon name="bond" size={11} />{c.bond > 0 ? "bond" : "no bond posted"}</div></div>
+        <div><div className="num text-[14px] font-semibold">{c.bond > 0 ? money(toUnit(c.bond, bm), bm) : "None"}</div><div className="flex items-center justify-center gap-1 text-[11px] text-fg-3"><Icon name="bond" size={11} />{c.bond > 0 ? "bond" : "no bond posted"}</div></div>
         <div><div className="num flex items-center justify-center gap-1 text-[14px] font-semibold">{c.coin ? <><Coin sym={c.coin} size={15} />${c.coin}</> : "—"}</div><div className="text-[11px] text-fg-3">coin</div></div>
       </div>
       <Button size="sm" variant={on ? "ghost" : "secondary"} className="mt-4 w-full" disabled={!s || busy === s.id} onClick={() => s && onToggle(c, s.id)}>{on ? <><Icon name="check" size={14} />Following</> : <><Icon name="bell" size={14} />Follow</>}</Button>
@@ -347,12 +352,19 @@ function CreatorCard({ c, following, busy, onToggle }: { c: Creator; following: 
 const SAMPLE_FEED = [["#48211", "Does the chain break on the next card?", "NO", "4.0s"], ["#48209", "Blue concedes in the next 30 s?", "YES", "4.6s"], ["#48206", "Crowd chant overtakes the bass line?", "YES", "4.2s"], ["#48202", "Judge tastes before the buzzer?", "NO", "4.4s"], ["#48199", "PixelMarrow flags in the next 30 s?", "YES", "3.9s"]] as const;
 function ProofBand() {
   // Demo: the sample rows below. On chain: the latest calls the indexer has settled, or an empty state.
-  const [recent, setRecent] = useState<{ id: string; question: string; outcome?: "YES" | "NO"; voided?: boolean }[] | undefined>();
+  const [recent, setRecent] = useState<{ id: string; question: string; outcome?: "YES" | "NO"; voided?: boolean; result?: "YES" | "NO"; voidReason?: "no_callers" | "no_winners" }[] | undefined>();
   useEffect(() => { if (onChain) void api.proof.recent?.(5).then(setRecent).catch(() => setRecent([])); }, []);
   const [resolvers, setResolvers] = useState<Resolver[] | undefined>();
   useEffect(() => { let live = true; void api.resolvers.list().then((r) => live && setResolvers(r), () => live && setResolvers([])); return () => { live = false; }; }, []);
   const panel = (resolvers ?? []).filter((r) => r.status !== "cooldown");
-  const feed: readonly (readonly [string, string, string, string])[] = onChain ? (recent ?? []).map((c) => [c.id, c.question, c.voided ? "VOID" : c.outcome ?? "", ""] as const) : SAMPLE_FEED;
+  // On chain the id is the call's address: shown short. A call voided only because nobody called it shows its verdict's side, marked refunded.
+  const shortId = (id: string) => (id.length > 14 ? `${id.slice(0, 4)}…${id.slice(-4)}` : id);
+  const feed: readonly { id: string; label: string; q: string; o: string; t: string; note?: string }[] = onChain
+    ? (recent ?? []).map((c) => {
+        const refunded = !!c.voided && !!c.voidReason && !!c.result;
+        return { id: c.id, label: shortId(c.id), q: c.question, o: refunded ? c.result! : c.voided ? "VOID" : c.outcome ?? "", t: "", ...(refunded ? { note: c.voidReason === "no_winners" ? "Nobody called it · stakes refunded" : "No calls this round · nothing at stake" } : {}) };
+      })
+    : SAMPLE_FEED.map(([id, q, o, t]) => ({ id, label: id, q, o, t }));
   return (
     <section className="relative overflow-hidden rounded-[32px] border border-line-1 bg-[radial-gradient(120%_120%_at_0%_0%,rgba(35,229,161,.09),transparent_45%),radial-gradient(90%_90%_at_100%_100%,rgba(255,79,26,.10),transparent_50%),#09090c] p-6 md:p-12">
       <div className="pointer-events-none absolute inset-0 opacity-[.35] [background-image:linear-gradient(rgba(255,255,255,.04)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.04)_1px,transparent_1px)] [background-size:48px_48px] [mask-image:radial-gradient(70%_70%_at_50%_40%,#000,transparent)]" />
@@ -360,7 +372,7 @@ function ProofBand() {
         <SectionHead n="06" kicker="Proof of Moment" title={<>Every call, proven <span className="text-yes">on chain.</span></>} sub="Frames or game state hashed every two seconds, then checked by a signed feed, a sealed answer, a replay or two vision models. Then you're paid." />
         <div className="mt-10 grid grid-cols-2 gap-x-6 gap-y-8 lg:grid-cols-4">
           {[
-            { l: "Call window", v: "30s", s: "open 20 s, then lock" },
+            { l: "To call", v: "20s", s: "then 30 s of play decide it" },
             { l: "Proof grades", v: "4", s: "feed · commit · replay · model" },
             { l: "Hash cadence", v: "2s", s: "frames or game state" },
             { l: "Dispute window", v: "10 min", s: "bond-backed" },
@@ -370,12 +382,15 @@ function ProofBand() {
           <div className="overflow-hidden rounded-[20px] border border-line-1 bg-black/30">
             <div className="flex items-center justify-between border-b border-line-1 px-4 py-3 text-micro uppercase text-fg-3"><span className="flex items-center gap-2"><span className="live-dot h-1.5 w-1.5 rounded-full bg-yes" />{onChain ? "Recently settled" : "Settling now"}</span><span>{onChain ? "outcome" : "outcome · time to proof"}</span></div>
             {!feed.length && <div className="px-4 py-6 text-center text-[13px] text-fg-3">{recent ? "Settled calls show up here as streams resolve them." : "Loading…"}</div>}
-            {feed.map(([id, q, o, t], i) => (
-              <motion.div key={id} initial={{ opacity: 0, x: -16 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ delay: i * 0.07, ...spring.smooth }} className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-3 border-b border-line-1 px-4 py-3 text-[13.5px] last:border-0">
-                <Icon name="proof" size={16} className="text-yes" />
-                <span className="min-w-0 leading-snug"><span className="num mr-2 text-fg-4">{id}</span>{q}</span>
-                <span className={cn("rounded-[6px] px-1.5 py-0.5 text-[11px] font-bold", o === "YES" ? "bg-yes-soft text-yes" : o === "NO" ? "bg-no-soft text-no" : "bg-white/[.06] text-fg-2")}>{o}</span>
-                <span className="num w-10 text-right text-fg-3">{t}</span>
+            {feed.map(({ id, label, q, o, t, note }, i) => (
+              <motion.div key={id} data-testid="settled-row" initial={{ opacity: 0, x: -16 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ delay: i * 0.07, ...spring.smooth }} className={cn("grid items-center gap-3 border-b border-line-1 px-4 py-3 text-[13.5px] last:border-0", t ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto]")}>
+                <Icon name={note ? "replay" : "proof"} size={16} className={note ? "text-fg-3" : "text-yes"} />
+                <span className="min-w-0 leading-snug">
+                  <span className="block"><span className="num whitespace-nowrap text-fg-4" title={id}>{label}</span><span aria-hidden className="mx-1.5 text-fg-4">·</span>{q}</span>
+                  {note && <span className="mt-0.5 block text-[12px] text-fg-3">{note}</span>}
+                </span>
+                <span className={cn("rounded-[6px] px-1.5 py-0.5 text-[11px] font-bold", o === "YES" ? "bg-yes-soft text-yes" : o === "NO" ? "bg-no-soft text-no" : "bg-white/[.06] text-fg-2", note && "opacity-80")}>{o}</span>
+                {t && <span className="num w-10 text-right text-fg-3">{t}</span>}
               </motion.div>
             ))}
           </div>

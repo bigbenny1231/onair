@@ -5,7 +5,8 @@
  * signature. Pure (no Node APIs): the "Verify replay" button runs it in the browser.
  */
 import { bytesToHex, concatBytes, equalBytes, hexToBytes, sha256, utf8ToBytes } from "./bytes.ts";
-import { ENGINE_VERSION, houseConfigRoot, openTimeoutFromParts, PHYSICS_VERSION, SIM_VERSION } from "./config.ts";
+import { ENGINE_VERSION, houseConfigRoot, openTimeoutFromParts, PHYSICS_VERSION, SIM_VERSIONS } from "./config.ts";
+import { botballRulesFor, type BotballRules } from "./botball/rules.ts";
 import { attestedMoveProvider, attestKeyFromParts, type AttestCheck, fallbackNodesFromParts, GATEWAY_FINGERPRINT_PART, indexAttestations, verifyAttestationSig, type SignedAttestation } from "./attest.ts";
 import type { ReplayBundle } from "./bundle.ts";
 import { BotballSim, initPhysics } from "./botball/sim.ts";
@@ -150,13 +151,14 @@ class Fail extends Error {}
  */
 class NotReplayable extends Error {}
 
-async function evolveLive(bind: NonNullable<ReplayBundle["bind"]>, target: number, wanted: Set<number>, engine: UciClient | undefined, attested: (() => ReturnType<typeof attestedMoveProvider>) | undefined, pairing?: PairingFn): Promise<{ bindHash: Uint8Array; at: Map<number, string> } | null> {
+async function evolveLive(bind: NonNullable<ReplayBundle["bind"]>, target: number, wanted: Set<number>, engine: UciClient | undefined, attested: (() => ReturnType<typeof attestedMoveProvider>) | undefined, pairing?: PairingFn, rules?: Readonly<BotballRules>): Promise<{ bindHash: Uint8Array; at: Map<number, string> } | null> {
   const at = new Map<number, string>();
   const note = (tick: number, h: Uint8Array) => { if (wanted.has(tick)) at.set(tick, bytesToHex(h)); };
   const st = bind.state;
   if (st.channel === "botball") {
     await initPhysics();
-    const sim = BotballSim.restore(st.snapshot);
+    if (!rules) throw new Fail("Botball rules for the committed sim version");
+    const sim = BotballSim.restore(st.snapshot, rules);
     try {
       if (sim.game.tick !== bind.tick) throw new Fail("bind tick matches the bound state");
       const bindHash = sim.stateHash();
@@ -223,7 +225,11 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     check("house clock part is canonical", !!clock);
     // The committed part names are enforced, not advisory: what verify() replays with must be what the config root commits to.
     const part = (k: string) => bundle.configParts.find((p) => p.key === k)?.value;
-    check("config sim version is this verifier's", part("sim.version") === SIM_VERSION, `${part("sim.version")} vs ${SIM_VERSION}`);
+    // Every version this verifier knows replays, each under its own rules: the live runner moved to 0.1.1 (Botball corner
+    // referee) and windows committed under 0.1.0 still verify bit for bit. An unknown version is refused.
+    const simVersion = part("sim.version");
+    check("config sim version is one this verifier replays", simVersion !== undefined && SIM_VERSIONS.includes(simVersion), `${simVersion} vs ${SIM_VERSIONS.join(", ")}`);
+    const botballRules = botballRulesFor(simVersion)!;
     check("config timing is the window shape verify() replays", timingMatches(part("timing")), part("timing"));
     if (ch === "botball") {
       check("config physics build is this verifier's", part("sim.physics") === PHYSICS_VERSION);
@@ -348,7 +354,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     let run: WindowRun;
     if (bundle.initial.channel === "botball" && q.channel === "botball") {
       await initPhysics();
-      run = new BotballWindow(bundle.initial.snapshot, entropy, bundle.inputs, q.pred);
+      run = new BotballWindow(bundle.initial.snapshot, entropy, bundle.inputs, q.pred, botballRules);
     } else if (bundle.initial.channel === "engine-room" && q.channel === "engine-room") {
       check("an engine was supplied for Engine Room", !!opts.engine);
       run = new EngineWindow(bundle.initial.state, opts.engine!, entropy, bundle.inputs, q.pred, llmWindow && attestKey ? mkAttested(true)() : undefined, pairing);
@@ -449,7 +455,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
       const maxBindMs = committedOpen !== null ? committedOpen + BEACON_MAX_DELAY_MS + START_GRACE_MS : MAX_BIND_REPLAY_MS;
       check("bind is within the committed replay bound of the start tick", bundle.startTick - bind.tick <= ticksFor(ch, maxBindMs), `${bundle.startTick - bind.tick} ticks vs ${ticksFor(ch, maxBindMs)}`);
       const wanted = new Set<number>([bundle.startTick]);
-      const ev = await evolveLive(bind, bundle.startTick, wanted, opts.engine, llmBind && attestKey ? mkAttested(false) : undefined, pairing);
+      const ev = await evolveLive(bind, bundle.startTick, wanted, opts.engine, llmBind && attestKey ? mkAttested(false) : undefined, pairing, botballRules);
       check("bound live state replays", !!ev);
       if (bc) {
         const bcMsg = liveMsg(bc);

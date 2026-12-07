@@ -6,25 +6,28 @@
 # SEPARATE archives (scripts/chain/ops-keys.sh): devnet/ops-keys.enc (DEVNET_KEY_PASSPHRASE) for the service keys and one
 # devnet/ops-keys-vault-<name>.enc per vault with its own DEVNET_VAULT_PASSPHRASE_<NAME> secret (ORACLE, SENTINEL, TEMPO,
 # HERALD), so one leaked passphrase exposes one group. Committed; the plaintext is shredded.
-# Optional repo variables: DEVNET_RPC_URL, DEVNET_FEE_RECIPIENTS (three addresses), DEVNET_ALLOWANCE_PTS (JSON {"oracle":6500,"tempo":2500}; Oracle never below the seeded markets' 6,500),
+# Optional repo variables: DEVNET_RPC_URL, DEVNET_FEE_RECIPIENTS (three addresses), DEVNET_ALLOWANCE_PTS (JSON {"oracle":103500,"tempo":6000}; never below the seeded markets' needs),
 # DEVNET_FUND_SOL (JSON, e.g. {"keeper":3}). Only public addresses are printed
 # and committed (devnet/bootstrap.json). Devnet only.
 #
 # Run: by hand only, from main: Actions > devnet-bootstrap > Run workflow (branch: main). A push never runs it.
 # Safe to re-run: an account that already exists is skipped, and keys already in devnet/ops-keys.enc are reused,
 # never replaced. A run that fails half way still commits the keys it made, so the next run finishes the job.
-# Input seed_markets (default off): also seeds the demo liquidity (bootstrap-devnet.ts --seed-markets): Play points into the Oracle (6,500) and
-# Tempo (2,500) vaults up to their allowance caps (a vault filled by an earlier run gets only the raise), two house markets on the botball stream
-# (5 days with 1,000 PTS, 14 days with 5,000 PTS, from the Oracle vault) with their perps, and three
-# throwaway Play resolvers staked with 10,000 PTS each (keys in devnet/ops-keys.enc like the other ops keys). About 1.5 SOL from the deployer on a
-# first run (the points come from throwaway wallets' daily claims, about 0.03 SOL per 1,000), nothing on a re-run. The market and perp are skipped,
-# and the log says so, when pm-AMM or Metaplex token metadata is not deployed on devnet.
+# Input seed_markets (default off): also seeds the demo liquidity (bootstrap-devnet.ts --seed-markets): Play points into the Oracle (103,500) and
+# Tempo (6,000) vaults up to their allowance caps (a vault filled by an earlier run gets only the raise; a smaller allowance is raised by a vault
+# proposal), the house's Play bond up to 160,000 PTS, the 5-day Botball market s8 and one wide-room market in each house room (s10, e2, h2:
+# 30,000 PTS each from the Oracle vault, closing 27 Dec) with their perps BOTS-DEC, CHESS-DEC, HILO-DEC (about 525 PTS of room per side, trading
+# until 18 Dec 00:00 UTC). The retired three-week markets s9 / e1 / h1 stay on chain, hidden from the app's catalog by the next indexer-deploy; their
+# 50-point perps are delisted where nobody ever traded them, else hidden too. Three throwaway Play resolvers staked with 10,000 PTS each (keys in
+# devnet/ops-keys.enc like the other ops keys). The points come from throwaway wallets' daily claims, about 0.0014 SOL per 1,000 (their token
+# accounts are closed back to the deployer); on today's devnet the wide rooms cost about 1 SOL (the rehearsal's read-only preflight prints it), a
+# re-run nothing. The market and perp are skipped, and the log says so, when pm-AMM or Metaplex token metadata is not deployed on devnet.
 name: devnet-bootstrap
 on:
   workflow_dispatch:
     inputs:
       seed_markets:
-        description: Also seed vault liquidity, one house market and perp, and 3 Play resolvers (about 1.5 SOL on the first run)
+        description: Also seed vault liquidity, the house markets and perps (the wide rooms), and 3 Play resolvers (about 1 SOL on today's devnet)
         type: boolean
         default: false
 permissions:

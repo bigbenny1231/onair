@@ -1,4 +1,5 @@
-import { BotballSim, initPhysics } from "../src/botball/sim.ts";
+import { BotballSim, initPhysics, type BotballSnapshot } from "../src/botball/sim.ts";
+import { botballRulesFor, RULES_0_1_1 } from "../src/botball/rules.ts";
 import { bytesToHex, sha256, utf8ToBytes } from "../src/bytes.ts";
 import type { BundleInitial, BundleQuestion, ReplayBundle } from "../src/bundle.ts";
 import { ChessSim } from "../src/chess/sim.ts";
@@ -39,13 +40,15 @@ export function partsFor(channel: ChannelName, clock: HouseClock, extra: ConfigP
       : channel === "engine-room"
         ? [{ key: "sim.engine", value: ENGINE_VERSION }, { key: "questions.engine-room", value: bytesToHex(tableHash(ENGINE_QUESTIONS)) }]
         : [{ key: HILO_DATASET_PART, value: datasetRootHex(SAMPLE_FACT_SETS) }];
-  return [
+  const base: ConfigPart[] = [
     { key: "sim.version", value: SIM_VERSION },
     { key: "timing", value: timingPartValue({ OPEN_MS, WATCH_MS, VERDICT_MS, CHECKPOINT_MS, openTimeoutMs }) },
     ...perChannel,
     { key: clockPartKey(channel), value: clockPartValue(channel, clock) },
-    ...extra,
   ];
+  // An extra part with a base key replaces it (an older committed `sim.version`, for one).
+  const over = new Set(extra.map((p) => p.key));
+  return [...base.filter((p) => !over.has(p.key)), ...extra];
 }
 export const rootFor = (channel: ChannelName, clock: HouseClock, extra: ConfigPart[] = [], openTimeoutMs = 22_000) => houseConfigRoot(partsFor(channel, clock, extra, openTimeoutMs));
 
@@ -62,7 +65,7 @@ export async function record(run: WindowRun, initial: BundleInitial, question: B
   const clock = clockOverride ?? clockFor(run.channel, run.startTick);
   const parts = partsFor(run.channel, clock, extra, openTimeoutMs);
   const configRoot = houseConfigRoot(parts);
-  const rec = new WindowRecorder({ channel: run.channel, windowId, signer, configRoot, configParts: parts, drandChain: beacon.chain, sim: { version: SIM_VERSION, physics: PHYSICS_VERSION, engine: ENGINE_VERSION } });
+  const rec = new WindowRecorder({ channel: run.channel, windowId, signer, configRoot, configParts: parts, drandChain: beacon.chain, sim: { version: parts.find((p) => p.key === "sim.version")!.value, physics: PHYSICS_VERSION, engine: ENGINE_VERSION } });
   rec.sealOpen({ openAtMs: LOCK_AT - 12_000, lockAtMs: LOCK_AT, openTick: bind ? bind.tick : 0, question, secret });
   if (bind) rec.setBind(bind);
   const round = lockRound(beacon.chain, LOCK_AT);
@@ -91,27 +94,35 @@ export const entropyFor = (secret: Uint8Array) => {
   return windowEntropy(hexToBytes(beacon.sign(round)), secret);
 };
 
-export async function botballBundle(opts: { worldSeed?: string; windowId?: number; warmTicks?: number; cards?: [string, string]; questionIndex?: number; clock?: HouseClock } = {}): Promise<ReplayBundle> {
+/**
+ * `simVersion` commits an older (or unknown) sim version and plays the window under its Botball rules (the live
+ * rules for a version the build does not know). `from` starts from that snapshot instead of a fresh match; the
+ * window then starts `warmTicks` (default 480) after it.
+ */
+export async function botballBundle(opts: { worldSeed?: string; windowId?: number; warmTicks?: number; cards?: [string, string]; questionIndex?: number; clock?: HouseClock; simVersion?: string; from?: BotballSnapshot } = {}): Promise<ReplayBundle> {
   await initPhysics();
   const windowId = opts.windowId ?? 7;
-  const sim = BotballSim.create(seed(opts.worldSeed ?? "botball warm"));
-  const warm = opts.warmTicks ?? 600;
-  const bindAt = Math.max(0, warm - 480); // before the lock tick (<= 120 for the default clock)
-  for (let t = 0; t < bindAt; t++) sim.step();
+  const rules = botballRulesFor(opts.simVersion ?? SIM_VERSION) ?? RULES_0_1_1;
+  const extra: ConfigPart[] = opts.simVersion ? [{ key: "sim.version", value: opts.simVersion }] : [];
+  const sim = opts.from ? BotballSim.restore(opts.from, rules) : BotballSim.create(seed(opts.worldSeed ?? "botball warm"), rules);
+  const t0 = sim.game.tick;
+  const warm = opts.from ? t0 + (opts.warmTicks ?? 480) : (opts.warmTicks ?? 600);
+  const bindAt = Math.max(t0, warm - 480); // before the lock tick (<= 120 for the default clock)
+  for (let t = t0; t < bindAt; t++) sim.step();
   const bindSnap = sim.snapshot();
   const bindHash = sim.stateHash();
   for (let t = bindAt; t < warm; t++) sim.step();
   const snap = sim.snapshot();
   sim.free();
   const q = BOTBALL_QUESTIONS[opts.questionIndex ?? 0]!;
-  const { secret, bind } = makeBind("botball", windowId, opts.clock ?? clockFor("botball", warm), bindAt, { channel: "botball", snapshot: bindSnap }, bindHash);
+  const { secret, bind } = makeBind("botball", windowId, opts.clock ?? clockFor("botball", warm), bindAt, { channel: "botball", snapshot: bindSnap }, bindHash, "nonce", extra);
   const cards = opts.cards ?? ["press", "counter"];
   const inputs: WindowInput[] = [
     { offset: 0, actor: 0, payload: `card:${cards[0]}` },
     { offset: 0, actor: 1, payload: `card:${cards[1]}` },
   ];
-  const run = new BotballWindow(snap, entropyFor(secret), inputs, q.pred);
-  return record(run, { channel: "botball", snapshot: snap }, { channel: "botball", id: q.id, text: q.text, pred: q.pred }, windowId, secret, inputs, undefined, opts.clock, bind);
+  const run = new BotballWindow(snap, entropyFor(secret), inputs, q.pred, rules);
+  return record(run, { channel: "botball", snapshot: snap }, { channel: "botball", id: q.id, text: q.text, pred: q.pred }, windowId, secret, inputs, undefined, opts.clock, bind, extra);
 }
 
 let sharedEngine: UciClient | null = null;

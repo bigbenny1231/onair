@@ -133,12 +133,37 @@ export function callStatus(c: Json, nowMs: number): CallStatus {
   return "resolving";
 }
 
+export type VoidReasonShown = "no_callers" | "no_winners";
+
 export interface LiveCall {
   id: string; streamId: string; question: string; opensAt: number; closesAt: number; lockAt: number; watchAt: number; watchEndsAt: number;
   yesPool: number; noPool: number; status: CallStatus; outcome?: Side; voided?: boolean; history: Side[]; drandRound?: number;
+  /** A call voided because nobody called (or nobody called the winning side) still had a signed verdict: its side. Stakes were refunded. */
+  result?: Side; voidReason?: VoidReasonShown;
 }
 
-export function liveCall(row: AccountRow, mode: number, question: string, history: Side[], nowMs: number): LiveCall {
+/** onair_calls void_reason NO_CALLERS (2) and NO_WINNERS (3): the verdict was real, the pools just could not pay it out. */
+const VOID_NO_CALLERS = 2;
+const VOID_NO_WINNERS = 3;
+
+/** Whether a call is VOIDED for want of callers (or of winners), so a signed YES / NO verdict for it is still its result. */
+export function voidedForCallers(c: Json): boolean {
+  const reason = n(c.void_reason);
+  return n(c.phase) === 3 && (reason === VOID_NO_CALLERS || reason === VOID_NO_WINNERS);
+}
+
+/**
+ * The real result of a call voided for want of callers (or winners): the side of its signed verdict (`verdictOutcome`,
+ * onair_proof 1 YES / 2 NO / 3 VOID) and why it refunded. Null for any other call, and for a VOID or missing verdict.
+ */
+export function voidResult(c: Json, verdictOutcome: unknown): { result: Side; voidReason: VoidReasonShown } | null {
+  if (!voidedForCallers(c)) return null;
+  const s = side(verdictOutcome);
+  if (!s) return null;
+  return { result: s, voidReason: n(c.void_reason) === VOID_NO_CALLERS ? "no_callers" : "no_winners" };
+}
+
+export function liveCall(row: AccountRow, mode: number, question: string, history: Side[], nowMs: number, verdictOutcome?: unknown): LiveCall {
   const c = row.data;
   const lockAt = ms(c.lock_at);
   const out: LiveCall = {
@@ -156,7 +181,11 @@ export function liveCall(row: AccountRow, mode: number, question: string, histor
     history,
   };
   if (n(c.phase) === 2) out.outcome = side(c.outcome);
-  if (n(c.phase) === 3) out.voided = true;
+  if (n(c.phase) === 3) {
+    out.voided = true;
+    const vr = voidResult(c, verdictOutcome);
+    if (vr) Object.assign(out, vr);
+  }
   if (n(c.drand_round) > 0) out.drandRound = n(c.drand_round);
   return out;
 }
@@ -306,17 +335,46 @@ export class Views {
 
   /* ---- calls ---- */
 
-  /** Outcomes of the stream's last settled calls, oldest first. */
+  /** Outcomes (onair_proof 1 / 2 / 3) of the Verdicts whose subject is one of `callIds`, one batched query. */
+  private async verdictOutcomes(calls: AccountRow[]): Promise<Map<string, number>> {
+    if (!calls.length) return new Map();
+    // Only the stream creator's own verdict counts (onair_calls settles from verdict.creator == stream.creator): any registered creator can
+    // post a Verdict PDA for a subject, so one from anyone else must not show as the round's result.
+    const creatorOf = new Map<string, string>();
+    const streamCreator = new Map<string, string>();
+    for (const c of calls) {
+      const st = String(c.data.stream);
+      if (!streamCreator.has(st)) streamCreator.set(st, String((await this.db.account(st))?.data.creator ?? ""));
+      creatorOf.set(c.address, streamCreator.get(st)!);
+    }
+    const rows = await this.db.accountsByName("Verdict", "AND data->>'subject' = ANY($2)", [[...creatorOf.keys()]]);
+    return new Map(rows.filter((v) => { const want = creatorOf.get(String(v.data.subject)); return !!want && String(v.data.creator) === want; }).map((v) => [String(v.data.subject), n(v.data.outcome)]));
+  }
+
+  /**
+   * Results of the stream's last settled calls, oldest first. A call voided because nobody called (or nobody called the winning
+   * side) counts with its signed verdict's side: the round had a result, only the stakes were refunded.
+   */
   private async history(stream: string, limit = 10): Promise<Side[]> {
-    const rows = await this.db.q<{ o: number }>(
-      "SELECT (data->>'outcome')::int AS o FROM accounts WHERE name = 'Call' AND data->>'stream' = $1 AND (data->>'phase')::int = 2 ORDER BY (data->>'index')::bigint DESC LIMIT $2",
-      [stream, limit],
+    // Voided calls whose verdict turns out VOID (or missing) drop out after the lookup, so read some extra.
+    const rows = await this.db.accountsByName(
+      "Call",
+      "AND data->>'stream' = $2 AND ((data->>'phase')::int = 2 OR ((data->>'phase')::int = 3 AND (data->>'void_reason')::int IN (2, 3))) ORDER BY (data->>'index')::bigint DESC LIMIT $3",
+      [stream, limit * 2],
     );
-    return rows.map((r) => side(r.o)).filter((x): x is Side => !!x).reverse();
+    const verdicts = await this.verdictOutcomes(rows.filter((r) => voidedForCallers(r.data)));
+    const out: Side[] = [];
+    for (const r of rows) {
+      const s = n(r.data.phase) === 2 ? side(r.data.outcome) : voidResult(r.data, verdicts.get(r.address))?.result;
+      if (s) out.push(s);
+      if (out.length >= limit) break;
+    }
+    return out.reverse();
   }
 
   private async callShapes(rows: AccountRow[], nowMs: number, withHistory = true): Promise<LiveCall[]> {
     const qs = await this.questionText(rows.map((r) => String(r.data.question_hash)));
+    const verdicts = await this.verdictOutcomes(rows.filter((r) => voidedForCallers(r.data)));
     const modes = new Map<string, number>();
     const hist = new Map<string, Side[]>();
     const out: LiveCall[] = [];
@@ -324,7 +382,7 @@ export class Views {
       const s = String(r.data.stream);
       if (!modes.has(s)) modes.set(s, await this.streamMode(s));
       if (withHistory && !hist.has(s)) hist.set(s, await this.history(s));
-      out.push(liveCall(r, modes.get(s)!, qs.get(String(r.data.question_hash)) || `Call #${r.data.index}`, hist.get(s) ?? [], nowMs));
+      out.push(liveCall(r, modes.get(s)!, qs.get(String(r.data.question_hash)) || `Call #${r.data.index}`, hist.get(s) ?? [], nowMs, verdicts.get(r.address)));
     }
     return out;
   }
@@ -498,6 +556,9 @@ export class Views {
   async perps(nowMs = Date.now()): Promise<Json[]> {
     const rows = await this.db.accountsByName("PerpMarket");
     const meta = await this.db.meta("perp", rows.map((r) => r.address));
+    // The question the perp's market settles on (the market's operator meta), so a list can say what CHESS-3WK is about.
+    const links = rows.map((r) => String(r.data.market_link ?? "")).filter((x) => x && x !== DEFAULT_KEY);
+    const marketMeta = links.length ? await this.db.meta("market", links) : new Map<string, Json>();
     const out: Json[] = [];
     for (const r of rows) {
       const d = r.data;
@@ -510,6 +571,7 @@ export class Views {
         sym: utf8Hex(String(d.sym)),
         id: r.address,
         title: (m?.title as string) ?? utf8Hex(String(d.sym)),
+        ...(typeof marketMeta.get(String(d.market_link))?.question === "string" ? { question: marketMeta.get(String(d.market_link))!.question as string } : {}),
         streamId: String(link?.data.stream ?? ""),
         mark,
         change24h: dayAgo && dayAgo.value > 0 ? (mark - dayAgo.value) / dayAgo.value : 0,
@@ -768,13 +830,16 @@ export class Views {
   /**
    * App ids to on-chain accounts. Streams and markets are named by their `slug` meta, perps by their
    * on-chain symbol, coins by their `sym` meta (keyed by base mint), vaults by kind. Unnamed accounts
-   * are left out: the app has nothing to show for them.
+   * are left out: the app has nothing to show for them; so are markets and perps whose meta says hidden.
    */
   async catalog(): Promise<Catalog> {
     const [streams, links, perps, coins, vaults] = await Promise.all([
       this.db.accountsByName("Stream"), this.db.accountsByName("MarketLink"), this.db.accountsByName("PerpMarket"), this.db.accountsByName("Coin"), this.db.accountsByName("Vault"),
     ]);
-    const [smeta, mmeta, cmeta] = await Promise.all([this.db.meta("stream"), this.db.meta("market"), this.db.meta("coin")]);
+    const [smeta, mmeta, cmeta, pmeta] = await Promise.all([this.db.meta("stream"), this.db.meta("market"), this.db.meta("coin"), this.db.meta("perp")]);
+    // An operator-retired market or perp (meta hidden: true, e.g. devnet's three-week house markets after the wide-room ones replaced them) stays on
+    // chain but out of the app's lists.
+    const shown = (m: Json | undefined) => m?.hidden !== true;
     const group = <K extends string>(key: K, rows: { name: string | undefined; mode: number; address: string }[]) => {
       const m = new Map<string, Record<string, string>>();
       for (const r of rows) {
@@ -790,8 +855,8 @@ export class Views {
       // Contract 3: nothing on chain is invisible. A stream without a slug is listed under its own address, a coin without
       // meta under the symbol it carries on chain (then the short mint).
       streams: group("id", streams.map((r) => ({ name: slug(smeta.get(r.address)) ?? r.address, mode: n(r.data.mode), address: r.address }))),
-      markets: group("id", links.map((r) => ({ name: slug(mmeta.get(r.address)), mode: n(r.data.mode), address: r.address }))),
-      perps: group("sym", perps.map((r) => ({ name: utf8Hex(String(r.data.sym)) || undefined, mode: n(r.data.mode), address: r.address }))),
+      markets: group("id", links.filter((r) => shown(mmeta.get(r.address))).map((r) => ({ name: slug(mmeta.get(r.address)), mode: n(r.data.mode), address: r.address }))),
+      perps: group("sym", perps.filter((r) => shown(pmeta.get(r.address))).map((r) => ({ name: utf8Hex(String(r.data.sym)) || undefined, mode: n(r.data.mode), address: r.address }))),
       coins: group("sym", coins.map((r) => {
         const m = cmeta.get(String(r.data.base_mint));
         const name = typeof m?.sym === "string" && m.sym ? m.sym : coinSymbol(r.data) || short(String(r.data.base_mint));
