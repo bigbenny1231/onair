@@ -1,5 +1,6 @@
 // Labels that are not on chain, written into the indexer by deploy/indexer/remote-setup.sh: the app ids (slugs) and titles of the
-// three house streams, the house creator's name and, after devnet-bootstrap --seed-markets, the seeded house markets' slugs, questions and rules. Without a slug a stream is left out of /v1/catalog and the app shows nothing.
+// three house streams, the house creator's name and, after devnet-bootstrap --seed-markets, the seeded house markets' slugs, questions and rules
+// (a retired market or perp, still on chain, marked hidden so the catalog leaves it out). Without a slug a stream is left out of /v1/catalog and the app shows nothing.
 // Runs INSIDE the indexer container (it has node and INDEXER_ADMIN_TOKEN): the script comes on stdin and devnet/bootstrap.json in
 // the ONAIR_BOOTSTRAP_JSON variable (see remote-setup.sh for the exact call). Idempotent: the admin write replaces each item.
 const BOOTSTRAP = process.env.ONAIR_BOOTSTRAP_JSON;
@@ -26,7 +27,13 @@ for (const m of seededMarkets) {
   if (!(m && typeof m.link === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(m.link) && typeof m.slug === "string" && typeof m.question === "string")) continue;
   // The rule the house runner decides the market's verdict by goes with it, so /v1/markets shows what the question means.
   const rule = m.rule && typeof m.rule.id === "string" && typeof m.rule.text === "string" ? { rule: { id: m.rule.id, text: m.rule.text } } : {};
-  items.push({ kind: "market", id: m.link, data: { slug: m.slug, question: m.question, ...rule } });
+  // A retired market (hidden: still open on chain and decided by its rule, replaced in its room) stays out of the app's catalog (views.ts catalog()).
+  items.push({ kind: "market", id: m.link, data: { slug: m.slug, question: m.question, ...rule, ...(m.hidden === true ? { hidden: true } : {}) } });
+}
+// A retired perp that is still on chain (it was traded, so delist_market refused it) stays out of the catalog too; a delisted one is gone already.
+for (const p of Array.isArray(b.seeded?.perps) ? b.seeded.perps : []) {
+  if (!(p && p.hidden === true && p.delisted !== true && typeof p.address === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(p.address))) continue;
+  items.push({ kind: "perp", id: p.address, data: { hidden: true } });
 }
 const port = process.env.PORT || "8080";
 const r = await fetch(`http://127.0.0.1:${port}/v1/admin/meta`, {

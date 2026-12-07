@@ -417,7 +417,11 @@ test("devnet-bootstrap: seed_markets input (default off) adds --seed-markets; th
   assert.match(src, /seedMarkets: args\.includes\("--seed-markets"\), seedResolvers: args\.includes\("--seed-resolvers"\)/);
   assert.match(src, /ks\.get\(name\)/, "resolver keys go to the ops key dir");
   assert.match(read("scripts/chain/ops-keys.sh"), /\*\.json\) echo ops;;/, "resolver-play-*.json lands in ops-keys.enc");
-  assert.match(read("deploy/indexer/seed-meta.mjs"), /items\.push\(\{ kind: "market", id: m\.link, data: \{ slug: m\.slug, question: m\.question, \.\.\.rule \} \}\)/);
+  const meta = read("deploy/indexer/seed-meta.mjs");
+  assert.match(meta, /items\.push\(\{ kind: "market", id: m\.link, data: \{ slug: m\.slug, question: m\.question, \.\.\.rule, \.\.\.\(m\.hidden === true \? \{ hidden: true \} : \{\}\) \} \}\)/);
+  // a retired perp still on chain is hidden from the catalog; a delisted one is gone already
+  assert.match(meta, /p\.hidden === true && p\.delisted !== true/);
+  assert.match(meta, /items\.push\(\{ kind: "perp", id: p\.address, data: \{ hidden: true \} \}\)/);
 });
 
 test("the seeded house market's rule reaches the house runner: bootstrap.json -> ship.sh -> remote-setup.sh -> compose", () => {

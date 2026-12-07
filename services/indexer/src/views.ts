@@ -830,13 +830,16 @@ export class Views {
   /**
    * App ids to on-chain accounts. Streams and markets are named by their `slug` meta, perps by their
    * on-chain symbol, coins by their `sym` meta (keyed by base mint), vaults by kind. Unnamed accounts
-   * are left out: the app has nothing to show for them.
+   * are left out: the app has nothing to show for them; so are markets and perps whose meta says hidden.
    */
   async catalog(): Promise<Catalog> {
     const [streams, links, perps, coins, vaults] = await Promise.all([
       this.db.accountsByName("Stream"), this.db.accountsByName("MarketLink"), this.db.accountsByName("PerpMarket"), this.db.accountsByName("Coin"), this.db.accountsByName("Vault"),
     ]);
-    const [smeta, mmeta, cmeta] = await Promise.all([this.db.meta("stream"), this.db.meta("market"), this.db.meta("coin")]);
+    const [smeta, mmeta, cmeta, pmeta] = await Promise.all([this.db.meta("stream"), this.db.meta("market"), this.db.meta("coin"), this.db.meta("perp")]);
+    // An operator-retired market or perp (meta hidden: true, e.g. devnet's three-week house markets after the wide-room ones replaced them) stays on
+    // chain but out of the app's lists.
+    const shown = (m: Json | undefined) => m?.hidden !== true;
     const group = <K extends string>(key: K, rows: { name: string | undefined; mode: number; address: string }[]) => {
       const m = new Map<string, Record<string, string>>();
       for (const r of rows) {
@@ -852,8 +855,8 @@ export class Views {
       // Contract 3: nothing on chain is invisible. A stream without a slug is listed under its own address, a coin without
       // meta under the symbol it carries on chain (then the short mint).
       streams: group("id", streams.map((r) => ({ name: slug(smeta.get(r.address)) ?? r.address, mode: n(r.data.mode), address: r.address }))),
-      markets: group("id", links.map((r) => ({ name: slug(mmeta.get(r.address)), mode: n(r.data.mode), address: r.address }))),
-      perps: group("sym", perps.map((r) => ({ name: utf8Hex(String(r.data.sym)) || undefined, mode: n(r.data.mode), address: r.address }))),
+      markets: group("id", links.filter((r) => shown(mmeta.get(r.address))).map((r) => ({ name: slug(mmeta.get(r.address)), mode: n(r.data.mode), address: r.address }))),
+      perps: group("sym", perps.filter((r) => shown(pmeta.get(r.address))).map((r) => ({ name: utf8Hex(String(r.data.sym)) || undefined, mode: n(r.data.mode), address: r.address }))),
       coins: group("sym", coins.map((r) => {
         const m = cmeta.get(String(r.data.base_mint));
         const name = typeof m?.sym === "string" && m.sym ? m.sym : coinSymbol(r.data) || short(String(r.data.base_mint));

@@ -24,7 +24,7 @@
  *   BOOTSTRAP_OUT_JSON         path of the public output JSON (default <repo>/devnet/bootstrap.json)
  *   DEVNET_FEE_RECIPIENTS      three comma-separated addresses (default: generated)
  *   DEVNET_FUND_SOL            JSON {role: SOL} overriding the funding targets, e.g. {"keeper":2}
- *   DEVNET_ALLOWANCE_PTS       JSON {oracle, tempo}: allowance caps in PTS (defaults 2000 Oracle -> markets and 1500 Tempo -> perps;
+ *   DEVNET_ALLOWANCE_PTS       JSON {oracle, tempo}: allowance caps in PTS (defaults DEFAULT_ALLOWANCE_PTS, never below what the seeded markets need;
  *                              the workflow reads the repo variable of the same name); the caps are one-off at init, raise them later
  *                              with a quorum proposal, not by re-running
 
@@ -33,8 +33,9 @@
  *   --demo-creator             a creator with a feed key, a Play bond and one stream
  *   --real-pool                the Real resolver pool and the house's Real bond (about 8.1 SOL, see realPoolCostSol)
  *   --seed-markets             the demo liquidity devnet otherwise lacks (see SEED_MARKETS and seedMarketsCost): Play points in the Oracle and
- *                              Tempo vaults up to their allowance caps (creator markets and perp opens draw on them), one house market on the
- *                              botball stream seeded from the Oracle vault and one house perp on it, and the --seed-resolvers step. Idempotent:
+ *                              Tempo vaults up to their allowance caps (creator markets and perp opens draw on them), the house markets of
+ *                              SEED_HOUSE_MARKETS seeded from the Oracle vault with a house perp on each (retired ones hidden, their untraded
+ *                              perps delisted), and the --seed-resolvers step. Idempotent:
  *                              a second run creates nothing. The market and perp need pm-AMM (and Metaplex token metadata) on the cluster; when
  *                              they are missing that part is skipped and said so, the rest still runs.
  *   --seed-resolvers           SEED_MARKETS.resolvers (3) throwaway Play resolvers, staked with points, so review and dispute panels can be drawn
@@ -63,11 +64,14 @@ const LAMPORTS = 1_000_000_000;
  */
 export const HOUSE_PARAMS = { house_call_cap_bps: 10_000, house_wallet_cap_bps: 2500, house_reserve_bps: 1000, real_wallet_cap_bps: 2500, reveal_grace_secs: 120n };
 /**
- * The house's Play bond in points. Exposure cap = bond x 80% = 25 600 PTS: the liquidity of the seeded house markets (SEED_HOUSE_MARKETS, 13 000 PTS, it sits
- * on the house's bond until collected) and three concurrent calls (20 players x up to 200 PTS each = 4 000 per call, plus seeds) under the 10% reserve.
- * Raised from 20 000 with the three-week markets: a run on a chain with a smaller bond tops it up (one throwaway daily claim per 1 000 PTS).
+ * The house's Play bond in points. Every seeded house market's Oracle liquidity sits on it as exposure until collected (SEED_HOUSE_MARKETS, 103 000 PTS
+ * with the three retired three-week markets still open) and three concurrent calls (20 players x up to 200 PTS each = 4 000 per call, plus seeds) must fit
+ * under the exposure cap (80% of the bond) less the house's 10% reserve: (103 000 + 12 000) / 0.72 = 159 722, so 160 000. Raised from 32 000 with the
+ * wide-room markets: a run on a chain with a smaller bond tops it up (one throwaway daily claim per 1 000 PTS, claimPointsInto).
  */
-export const HOUSE_BOND_PTS = 32_000n;
+export const HOUSE_BOND_PTS = 160_000n;
+/** The house's Play bond on a chain bootstrapped without --seed-markets: three concurrent calls and no market liquidity (a larger bond is never lowered). */
+export const HOUSE_BOND_BASE_PTS = 32_000n;
 /** Whether a CallsConfig already holds `want` (a zero field means the program default, so it never counts as set). */
 export function houseParamsMatch(cfg: Record<string, unknown> | null | undefined, want = HOUSE_PARAMS): boolean {
   if (!cfg) return false;
@@ -82,28 +86,86 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 /** SOL each operational key is topped up to (a re-run tops up what was spent, never above). */
 export const DEFAULT_FUND_SOL: Record<string, number> = { keeper: 0.5, settler: 0.5, house: 0.5, verdict: 0.2, houseFeed: 0.2, screening: 0.2, vaultProposer: 0.05, demoCreator: 0.5 };
 /**
- * Allowance caps (and the --seed-markets vault deposits). Oracle: the seeded markets' liquidity (SEED_HOUSE_MARKETS, 13 000 PTS) plus 500 PTS of room for
- * the e2e run's short market. Tempo: each perp may reserve PER_MARKET_DRAW_BPS (25%) of it, 750 PTS. A chain set up with smaller caps is raised by the next
+ * Allowance caps (and the --seed-markets vault deposits). Oracle: the seeded markets' liquidity (SEED_HOUSE_MARKETS, 103 000 PTS) plus 500 PTS of room
+ * for the e2e run's short market. Tempo: each perp may reserve PER_MARKET_DRAW_BPS (25%) of it, 1 500 PTS: a perp full on both sides reserves up to twice
+ * its room per side (about 1 050 PTS for the wide rooms), so 6 000 fits that with some to spare. A chain set up with smaller caps is raised by the next
  * run (one approved set_allowance proposal each) and its vaults topped up by the raise only.
  */
-export const DEFAULT_ALLOWANCE_PTS = { oracle: 13_500n, tempo: 3_000n };
+export const DEFAULT_ALLOWANCE_PTS = { oracle: 103_500n, tempo: 6_000n };
+
+/** When the wide-room markets close: 27 Dec 2026 16:00 UTC (the three-week markets close the same afternoon). */
+export const WIDE_END_TS = 1_798_387_200;
+/** When their perps stop trading: 18 Dec 2026 00:00 UTC, three days after judging ends (15 Dec). An earlier cut than the latest the program allows widens the room. */
+export const WIDE_CUT_TS = 1_797_552_000;
 
 /**
  * The house markets --seed-markets opens, each with Oracle liquidity, a perp and the rule its room's verdict is decided by (HOUSE_RULES, the house runner's
- * MARKET_RULES). The first is the original 5-day Botball market (s8, unsalted id, so a chain that has it skips it). The other three run 21 days, one in each
- * house room, so every room shows an open market and a tradable perp for about three weeks after a run (a perp's trading stops at its cut, a quarter of the
- * remaining time before the end: about 15.75 days after the run). 4 000 PTS each give a perp about 50 PTS of open interest per side (OI_CAP_BPS: 1% of
- * the pool's depth at the cut, about 1.25% of the liquidity). The rooms still run only while someone watches (the house runner's viewer gate); a market
- * is decided from the room's signed checkpoints, which keep coming while it is paused.
+ * MARKET_RULES). The first is the original 5-day Botball market (s8, unsalted id, so a chain that has it skips it).
+ *
+ * `retired`: the three-week markets s9 / e1 / h1 (4 000 PTS each, perps BOTS-3WK / CHESS-3WK / HILO-3WK with about 50 PTS of room per side). A perp's open
+ * interest cap is fixed when it is listed, from the Oracle's own share of the pool (onair_perps create_market, oi_cap = 1% of that depth at the cut) and
+ * only ratchets down, and a market link holds one perp, so their room cannot grow. A run never opens them on a chain that lacks them; where they are on
+ * chain it keeps them (their markets still close and are decided by their rules) but marks them hidden (seed-meta.mjs keeps them out of the app's
+ * catalog), and delists each perp nobody ever traded (onair_perps delist_market: never opened, no fees); a traded one stays on chain, hidden.
+ *
+ * The wide-room markets s10 / e2 / h2 replace them, one per room, with 30 000 PTS each, closing WIDE_END_TS, their perps (BOTS-DEC, CHESS-DEC, HILO-DEC)
+ * cut at WIDE_CUT_TS: wideRoomPts says about 525 PTS of open interest per side at a 50% price (ten times the old room). On a chain where those times are too
+ * close (a test run later on), they close 21 days after the run with the latest cut the program allows instead (wideTimes). The rooms still run only while
+ * someone watches (the house runner's viewer gate); a market is decided from the room's signed checkpoints, which keep coming while it is paused.
  */
 export const SEED_HOUSE_MARKETS = [
   { room: "botball", slug: SEED.marketSlug, name: SEED.marketName, question: SEED.question, segment: SEED.segment, days: 5, liquidity: SEED.liquidity, perpSym: SEED.perpSym, salt: "" },
-  { room: "botball", slug: "s9", name: "Blue leads (3 wk)", question: SEED.question, segment: 9, days: 21, liquidity: 4_000n * PTS, perpSym: "BOTS-3WK", salt: "s9" },
-  { room: "engine-room", slug: "e1", name: "White better", question: "White is better in the Engine Room game when this market closes", segment: 1, days: 21, liquidity: 4_000n * PTS, perpSym: "CHESS-3WK", salt: "e1" },
-  { room: "hilo", slug: "h1", name: "Last question YES", question: "The last Higher or Lower question before this market closes resolves YES", segment: 1, days: 21, liquidity: 4_000n * PTS, perpSym: "HILO-3WK", salt: "h1" },
-] as const;
+  { room: "botball", slug: "s9", name: "Blue leads (3 wk)", question: SEED.question, segment: 9, days: 21, liquidity: 4_000n * PTS, perpSym: "BOTS-3WK", salt: "s9", retired: true },
+  { room: "engine-room", slug: "e1", name: "White better", question: "White is better in the Engine Room game when this market closes", segment: 1, days: 21, liquidity: 4_000n * PTS, perpSym: "CHESS-3WK", salt: "e1", retired: true },
+  { room: "hilo", slug: "h1", name: "Last question YES", question: "The last Higher or Lower question before this market closes resolves YES", segment: 1, days: 21, liquidity: 4_000n * PTS, perpSym: "HILO-3WK", salt: "h1", retired: true },
+  { room: "botball", slug: "s10", name: "Blue leads (big)", question: SEED.question, segment: 10, days: 21, liquidity: 30_000n * PTS, perpSym: "BOTS-DEC", salt: "s10", wide: true },
+  { room: "engine-room", slug: "e2", name: "White better big", question: "White is better in the Engine Room game when this market closes", segment: 2, days: 21, liquidity: 30_000n * PTS, perpSym: "CHESS-DEC", salt: "e2", wide: true },
+  { room: "hilo", slug: "h2", name: "Last YES (big)", question: "The last Higher or Lower question before this market closes resolves YES", segment: 2, days: 21, liquidity: 30_000n * PTS, perpSym: "HILO-DEC", salt: "h2", wide: true },
+] as const satisfies readonly SeedHouseMarket[];
+
+export interface SeedHouseMarket {
+  room: string; slug: string; name: string; question: string; segment: number; days: number; liquidity: bigint; perpSym: string; salt: string;
+  /** Kept where on chain, never opened, hidden from the catalog; its perp delisted when never traded. */
+  retired?: boolean;
+  /** Closes WIDE_END_TS with its perp cut at WIDE_CUT_TS (wideTimes). */
+  wide?: boolean;
+}
+
+/**
+ * End and cut of a wide-room market listed at `now`: WIDE_END_TS and WIDE_CUT_TS while the cut is at least two days away and allowed (at or before
+ * onair_perps latest_cut); otherwise (a run long after this was written) 21 days from now with the latest cut allowed.
+ */
+export function wideTimes(now: number): { endTs: number; cutTs: number } {
+  if (wideCut(now, WIDE_END_TS) === WIDE_CUT_TS) return { endTs: WIDE_END_TS, cutTs: WIDE_CUT_TS };
+  const endTs = now + 21 * 86_400;
+  return { endTs, cutTs: latestCut(now, endTs) };
+}
+
+/** The cut a wide-room perp listed at `now` on a market closing `endTs` takes: WIDE_CUT_TS on a WIDE_END_TS market while it is at least two days away and allowed, else the latest allowed. */
+export function wideCut(now: number, endTs: number): number {
+  const latest = latestCut(now, endTs);
+  return endTs === WIDE_END_TS && WIDE_CUT_TS - now >= 2 * 86_400 && WIDE_CUT_TS <= latest ? WIDE_CUT_TS : latest;
+}
+
+/**
+ * Open interest room per side, in PTS at a 50% price, of a perp listed at `now` on a market opened at `now` with `liquidityPts` of Oracle liquidity,
+ * closing `endTs`, cut at `cutTs`. onair_perps oi_cap_for: 1% of l_zero x sqrt(end - cut); a pm-AMM pool seeded at 50% holds reserves of
+ * l_zero x sqrt(end - now) x phi(0) per side, so l_zero = liquidity / (0.39894 x sqrt(end - now)). An estimate (the pool's price at listing moves it a little).
+ */
+export function wideRoomPts(liquidityPts: number, now: number, endTs: number, cutTs: number): number {
+  return Math.floor(0.01 * (liquidityPts / 0.3989423) * Math.sqrt((endTs - cutTs) / (endTs - now)));
+}
+
 /** The Oracle cap the seeded markets need: their liquidity plus 500 PTS. A smaller DEVNET_ALLOWANCE_PTS.oracle is raised to it. */
 export const MIN_ORACLE_ALLOWANCE_PTS = SEED_HOUSE_MARKETS.reduce((n, m) => n + m.liquidity / PTS, 0n) + 500n;
+/**
+ * The Tempo cap the wide rooms need: one perp full on both sides reserves up to twice its room per side, and one perp may hold only PER_MARKET_DRAW_BPS (25%)
+ * of the cap, so 4 x 2 x the widest room, rounded up to 1 000 PTS. A smaller DEVNET_ALLOWANCE_PTS.tempo is raised to it.
+ */
+export const MIN_TEMPO_ALLOWANCE_PTS = (() => {
+  const room = Math.max(...SEED_HOUSE_MARKETS.filter((m) => "wide" in m && m.wide).map((m) => wideRoomPts(Number(m.liquidity / PTS), WIDE_CUT_TS - 10 * 86_400, WIDE_END_TS, WIDE_CUT_TS)));
+  return BigInt(Math.ceil((8 * room) / 1_000) * 1_000);
+})();
 
 /**
  * What --real-pool costs the deployer in SOL: each resolver wallet gets its stake plus 0.1 SOL for rent and fees, the house's Real bond is posted in wSOL, and 0.1 SOL is
@@ -115,29 +177,73 @@ export function realPoolCostSol(o: { resolvers?: number; stakeSol?: number; hous
 
 /**
  * --seed-markets / --seed-resolvers (demo data on devnet, from src/dev/seed.ts). Points come from throwaway wallets' daily claims (1,000 PTS each,
- * FUNDER_SOL to pay the claim's profile and token account rent and the fees, not recovered), so every 1,000 points cost the deployer about 0.03 SOL.
- *   vaults     Oracle and Tempo topped up (free + reserved + outstanding + deployed) to their allowance caps (DEFAULT_ALLOWANCE_PTS: 13,500 and 3,000 PTS);
+ * claimPointsInto): the deployer pays each claimer's Profile rent (left behind) and the fees, the claimer's token account is closed back to the
+ * deployer in the same transaction, so every 1,000 points cost the deployer about SEED_MARKETS.funderSol (0.0014 SOL).
+ *   vaults     Oracle and Tempo topped up (free + reserved + outstanding + deployed) to their allowance caps (DEFAULT_ALLOWANCE_PTS: 103,500 and 6,000 PTS);
  *              the deployer holds the shares. A vault an earlier run filled gets only the raise of its cap (vaultTopUp), never a refill after a loss
- *   markets    SEED_HOUSE_MARKETS: "Blue leads the Botball match when this market closes" (s8, 5 days, 1,000 PTS), then one 21-day market in each
- *              house room (Botball s9, Engine Room e1, Higher or Lower h1, 4,000 PTS each), liquidity from the Oracle vault (it sits on the house's
- *              32,000 PTS Play bond); pm-AMM market ids derived from the house authority (marketIdFor). Each market's rule (HOUSE_RULES) goes into
- *              devnet/bootstrap.json: the house runner writes the verdict by it, the indexer shows it
- *   perps      BOTS-SWEEP, BOTS-3WK, CHESS-3WK and HILO-3WK on those markets, keeper = the bootstrap keeper, one mark sample each
+ *   markets    SEED_HOUSE_MARKETS: "Blue leads the Botball match when this market closes" (s8, 5 days, 1,000 PTS), then one wide-room market in each
+ *              house room (Botball s10, Engine Room e2, Higher or Lower h2, 30,000 PTS each, closing 27 Dec), liquidity from the Oracle vault (it
+ *              sits on the house's 160,000 PTS Play bond); pm-AMM market ids derived from the house authority (marketIdFor). Each market's rule
+ *              (HOUSE_RULES) goes into devnet/bootstrap.json: the house runner writes the verdict by it, the indexer shows it. The retired three-week
+ *              markets (s9, e1, h1) are recorded, hidden, where a chain has them
+ *   perps      BOTS-SWEEP, BOTS-DEC, CHESS-DEC and HILO-DEC on those markets (keeper = the bootstrap keeper, one mark sample each); the retired
+ *              BOTS-3WK, CHESS-3WK and HILO-3WK delisted where never traded, else hidden
  *   resolvers  3 Play resolvers: a profile (their own claim), the eligibility pass and Silver reputation from the core admin, then
  *              proof_config.resolver_stake (10,000 PTS by default) each
  */
-export const SEED_MARKETS = { resolvers: 3, funderSol: 0.03, resolverSol: 0.06, marketAndPerpSol: 0.4 } as const;
-// (marketAndPerpSol is per market in SEED_HOUSE_MARKETS)
+export const SEED_MARKETS = { resolvers: 3, funderSol: 0.0014, resolverSol: 0.06, marketAndPerpSol: 0.2 } as const;
+// (marketAndPerpSol is per market SEED_HOUSE_MARKETS opens: the retired ones are never opened)
 
-/** What --seed-markets costs the deployer in SOL with the defaults (or only --seed-resolvers): about 1.5 SOL for all of it, 1 SOL for the resolvers alone. */
+/** What --seed-markets costs the deployer in SOL with the defaults (or only --seed-resolvers) on a fresh chain, the house bond's claims not included. */
 export function seedMarketsCost(o: { markets?: boolean; resolvers?: number; vaultPts?: number; resolverStakePts?: number } = {}): { sol: number; pts: number; funders: number } {
   const n = o.resolvers ?? SEED_MARKETS.resolvers;
   const vaultPts = o.markets === false ? 0 : (o.vaultPts ?? Number(DEFAULT_ALLOWANCE_PTS.oracle + DEFAULT_ALLOWANCE_PTS.tempo));
   const stake = o.resolverStakePts ?? 10_000;
   // each resolver claims its own first 1,000 points
   const funders = Math.ceil(vaultPts / 1_000) + n * Math.ceil(Math.max(0, stake - 1_000) / 1_000);
-  const sol = funders * SEED_MARKETS.funderSol + n * SEED_MARKETS.resolverSol + (o.markets === false ? 0 : SEED_MARKETS.marketAndPerpSol * SEED_HOUSE_MARKETS.length);
+  const opened = SEED_HOUSE_MARKETS.filter((m) => !("retired" in m && m.retired)).length;
+  const sol = funders * SEED_MARKETS.funderSol + n * SEED_MARKETS.resolverSol + (o.markets === false ? 0 : SEED_MARKETS.marketAndPerpSol * opened);
   return { sol: Math.round(sol * 1000) / 1000, pts: vaultPts + n * stake, funders };
+}
+
+/** Bytes of an onair_core Profile account (8-byte discriminator + wallet, last_claim, rep, tier, eligible, bump): the rent a claimer leaves behind. */
+export const PROFILE_SPACE = 8 + 32 + 8 + 4 + 1 + 1 + 1;
+/** Throwaway claimers per transaction (each signs; two keep the transaction well under 1,232 bytes). */
+export const CLAIMS_PER_TX = 2;
+
+/**
+ * Brings the PTS token account `dest` up by `missing` points: one throwaway wallet's daily claim (1,000 PTS) per started 1,000, CLAIMS_PER_TX to a
+ * transaction paid by `admin`. Each claimer gets exactly the rent of its Profile and its PTS token account from the admin, claims, passes the points on
+ * and closes its token account back to the admin, so it ends with nothing and the admin's cost is the Profile's rent and the fees. The claimers are
+ * never stored. Returns the number of claims.
+ */
+export async function claimPointsInto(client: OnairClient, admin: KeyPairSigner, dest: string, missing: bigint, log: (s: string) => void = () => {}): Promise<number> {
+  const n = fundersFor(missing);
+  if (!n) return 0;
+  const ptsMint = await client.pdas.core.ptsMint();
+  const rent = async (bytes: number) => BigInt(await client.rpc.getMinimumBalanceForRentExemption(BigInt(bytes)).send());
+  const each = (await rent(PROFILE_SPACE)) + (await rent(165));
+  const have = BigInt((await client.rpc.getBalance(admin.address).send()).value);
+  const cost = BigInt(n) * (each + 10_000n);
+  if (have < cost + BigInt(LAMPORTS / 10)) throw new Error(`deployer has ${Number(have) / LAMPORTS} SOL, the ${n} daily claims for ${Number(missing) / 1e6} PTS need about ${Number(cost) / LAMPORTS} (rent returned but for the claimers' profiles) plus 0.1: fund it at https://faucet.solana.com and run again`);
+  const sysTransfer = (to: string, amount: bigint) => {
+    const data = new Uint8Array(12); data.set([2, 0, 0, 0]); data.set(u64le(amount), 4);
+    return { programAddress: SYSTEM_PROGRAM, accounts: [{ address: admin.address, role: AccountRole.WRITABLE_SIGNER, signer: admin }, { address: address(to), role: AccountRole.WRITABLE }], data } as Instruction;
+  };
+  const closeIx = (acct: string, owner: KeyPairSigner) => ({ programAddress: TOKEN_PROGRAM, accounts: [{ address: address(acct), role: AccountRole.WRITABLE }, { address: admin.address, role: AccountRole.WRITABLE }, { address: owner.address, role: AccountRole.READONLY_SIGNER, signer: owner }], data: Uint8Array.of(9) } as Instruction);
+  for (let done = 0; done < n;) {
+    const k = Math.min(CLAIMS_PER_TX, n - done);
+    const ixs: Instruction[] = [];
+    for (let i = 0; i < k; i++) {
+      const c = await generateKeyPairSigner(true);
+      const from = await client.ata(c.address, ptsMint);
+      ixs.push(sysTransfer(c.address, each), await client.ix("onair_core", "claim_daily", {}, { wallet: c, pts_mint: ptsMint }), transferIx(from, dest, c, 1_000n * PTS), closeIx(from, c));
+    }
+    await client.send(ixs, { payer: admin, computeUnits: 120_000 * k });
+    done += k;
+    if (done === n || done % 40 === 0) log(`daily claims: ${done} of ${n}`);
+  }
+  return n;
 }
 
 type Seeded = NonNullable<DevnetBootstrapResult["seeded"]>;
@@ -264,8 +370,16 @@ export interface DevnetBootstrapOptions {
   log?: (s: string) => void;
 }
 
-export type SeededMarket = { id: string; slug: string; question: string; rule?: { id: string; text: string }; link: string; pmMarket: string; stream: string; endTs: number };
-export type SeededPerp = { sym: string; address: string; market?: string };
+/** `hidden`: a retired market (SEED_HOUSE_MARKETS) still open on chain: seed-meta.mjs keeps it out of the app's catalog; its rule still decides it. */
+export type SeededMarket = { id: string; slug: string; question: string; rule?: { id: string; text: string }; link: string; pmMarket: string; stream: string; endTs: number; hidden?: boolean };
+/** `hidden`: a retired perp, out of the app's catalog; `delisted`: gone from the chain too (delist_market). */
+export type SeededPerp = { sym: string; address: string; market?: string; hidden?: boolean; delisted?: boolean };
+
+/** onair_perps delist_market's condition: never opened, nothing held, no fees, not settled (the program refuses anything else with PerpInUse). */
+export function perpDelistable(m: Record<string, unknown>): boolean {
+  const z = (k: string) => BigInt((m[k] ?? 0) as string | number | bigint) === 0n;
+  return ["next_position_id", "open_positions", "total_collateral", "total_reserved", "fees_collected", "oi_long", "oi_short", "settle_kind"].every(z);
+}
 
 export interface DevnetBootstrapResult {
   cluster: "devnet" | "local-test";
@@ -486,11 +600,11 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
   // stake vault. The house bond here is throwaway funders' daily claims (HOUSE_BOND_PTS, 20,000 PTS: one funder per 1,000); the Real pool is
   // staked by 10+ resolvers at 0.5 SOL each (resolver wallets, not this script) and the house's Real bond is posted by the house
   // authority with wSOL: both need SOL the deployer does not hand out, so they are operator steps.
-  // The house wallet is on the excluded list (it may not claim PTS itself), so throwaway funder wallets claim their daily 1,000 PTS and pass it on: five
-  // of them make up the Play bond (exposure cap 80% of it: the seeds of three concurrent house calls and about 20 players each fit under HOUSE_PARAMS). The funders
+  // The house wallet is on the excluded list (it may not claim PTS itself), so throwaway funder wallets claim their daily 1,000 PTS and pass it on
+  // (claimPointsInto): HOUSE_BOND_PTS / 1,000 of them make up the Play bond (exposure cap 80% of it: the seeds of three concurrent house calls and about 20 players each fit under HOUSE_PARAMS). The funders
   // are generated here and never stored: they hold PTS for one transaction. A re-run sees the bond and sends nothing.
   const housePts = await client.ata(house.address, ptsMint);
-  const HOUSE_BOND = HOUSE_BOND_PTS * PTS;
+  const HOUSE_BOND = (o.seedMarkets ? HOUSE_BOND_PTS : HOUSE_BOND_BASE_PTS) * PTS;
   await step("core.post_bond(house)", async () => {
     const c = await client.account<{ bond: (string | bigint)[] }>("onair_core", houseCreator, "Creator");
     return !!c && BigInt(c.bond[0] ?? 0) >= HOUSE_BOND;
@@ -503,14 +617,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
     const need = HOUSE_BOND - BigInt(cur?.bond[0] ?? 0);
     const held = BigInt((await client.rpc.getTokenAccountBalance(address(housePts)).send().catch(() => ({ value: { amount: "0" } }))).value.amount);
     const missing = need > held ? need - held : 0n;
-    const funders = Number((missing + 1_000n * PTS - 1n) / (1_000n * PTS));
-    for (let i = 0; i < funders; i++) {
-      const funder = await generateKeyPairSigner(true);
-      const data = new Uint8Array(12); data.set([2, 0, 0, 0]); data.set(u64le(30_000_000n), 4); // fees and the funder's own PTS token account rent
-      await client.send([{ programAddress: SYSTEM_PROGRAM, accounts: [{ address: admin.address, role: AccountRole.WRITABLE_SIGNER, signer: admin }, { address: funder.address, role: AccountRole.WRITABLE }], data } as Instruction]);
-      const from = await claimDaily(client, funder);
-      await client.send([transferIx(from, housePts, funder, 1_000n * PTS)]);
-    }
+    await claimPointsInto(client, admin, housePts, missing, log);
     await client.send([await client.ix("onair_core", "post_bond", { mode: 0, amount: need }, { authority: house, from: housePts, bond_vault: await p.core.bondVault(0) })]);
   });
 
@@ -576,6 +683,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
   }
   const caps = { ...DEFAULT_ALLOWANCE_PTS, ...o.allowancePts };
   if (caps.oracle < MIN_ORACLE_ALLOWANCE_PTS) { log(`Oracle allowance ${caps.oracle} PTS is below the seeded markets' ${MIN_ORACLE_ALLOWANCE_PTS}: raised to it`); caps.oracle = MIN_ORACLE_ALLOWANCE_PTS; }
+  if (caps.tempo < MIN_TEMPO_ALLOWANCE_PTS) { log(`Tempo allowance ${caps.tempo} PTS is below the wide rooms' ${MIN_TEMPO_ALLOWANCE_PTS}: raised to it`); caps.tempo = MIN_TEMPO_ALLOWANCE_PTS; }
   const allowances: DevnetBootstrapResult["allowances"] = {};
   for (const [vid, grantee, cap] of [["oracle", ids.onair_markets, caps.oracle], ["tempo", ids.onair_perps, caps.tempo]] as const) {
     const v = VAULTS.find((x) => x.id === vid)!;
@@ -642,14 +750,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
     };
     const tokenBalance = async (ata: string) => BigInt((await client.rpc.getTokenAccountBalance(address(ata)).send().catch(() => ({ value: { amount: "0" } }))).value.amount);
     /** Brings `ata` (an existing PTS token account) up by `missing` points: one throwaway wallet's daily claim per 1,000 (never stored). */
-    const fundPts = async (ata: string, missing: bigint) => {
-      for (let i = 0, n = fundersFor(missing); i < n; i++) {
-        const funder = await generateKeyPairSigner(true);
-        await sendSol("a points funder", funder.address, lamportsOf(SEED_MARKETS.funderSol));
-        const from = await claimDaily(client, funder);
-        await client.send([transferIx(from, ata, funder, 1_000n * PTS)]);
-      }
-    };
+    const fundPts = (ata: string, missing: bigint) => claimPointsInto(client, admin, ata, missing, log);
 
     if (o.seedMarkets) {
       // vaults: deposit Play points up to each allowance cap; the deployer (vault admin) holds the shares
@@ -692,30 +793,57 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
       } else {
         seeded.markets = [];
         seeded.perps = [];
-        for (const sm of SEED_HOUSE_MARKETS) {
+        const adminPts = await ensureAtaIx(client, admin, admin.address, ptsMint);
+        for (const sm of SEED_HOUSE_MARKETS as readonly SeedHouseMarket[]) {
           const marketId = marketIdFor(house.address, sm.salt);
           const { pmMarket, link, pmAuth } = await houseMarketKeys(client, marketId);
           if ((await has(pmMarket)) && !(await has(link))) throw new Error(`pm-AMM market id ${marketId} (${pmMarket}) is already used on this cluster by something else; nothing was created`);
-          let endTs = 0;
           const stream = houseStreams[sm.room];
           if (!stream) throw new Error(`no ${sm.room} house stream to open ${sm.slug} on`);
-          await step(`markets.create_market(house ${sm.room} ${sm.slug}, ${sm.days} days, ${sm.liquidity / PTS} PTS)`, link, async () => {
-            endTs = (await client.now()) + sm.days * 86_400;
+          const perp = await client.pda("onair_perps", ["perp", base58Decode(link)]);
+          if (sm.retired) {
+            // Never opened; where on chain, recorded hidden (its market still closes and is decided by its rule), its perp delisted if never traded.
+            const linkData = await client.account<{ end_ts: string | number | bigint }>("onair_markets", link, "MarketLink");
+            if (!linkData) { log(`retired ${sm.slug} is not on this chain: nothing to keep`); continue; }
+            const endTs = Number(linkData.end_ts);
+            seeded.markets.push({ id: String(marketId), slug: sm.slug, question: seedQuestion(endTs, sm.question), rule: { ...HOUSE_RULES[sm.room as keyof typeof HOUSE_RULES] }, link, pmMarket, stream, endTs, hidden: true });
+            const pm = await client.account<Record<string, string | number | bigint>>("onair_perps", perp, "PerpMarket");
+            if (pm && !perpDelistable(pm)) {
+              log(`kept ${sm.perpSym} on chain (it was traded: ${pm.next_position_id} positions opened, delist_market refuses it); hidden from the catalog`);
+              seeded.perps.push({ sym: sm.perpSym, address: perp, market: link, hidden: true });
+              continue;
+            }
+            await step(`perps.delist_market(${sm.perpSym})`, async () => !(await has(perp)), async () => {
+              const m = await client.account<{ escrow: string }>("onair_perps", perp, "PerpMarket");
+              await client.send([adminPts.ix, await client.ix("onair_perps", "delist_market", {}, {
+                admin, perp_market: perp, market_link: link, escrow: m!.escrow, rent_to: house.address, dust_to: adminPts.ata,
+              })]);
+            });
+            seeded.perps.push({ sym: sm.perpSym, address: perp, market: link, hidden: true, delisted: true });
+            continue;
+          }
+          const now = await client.now();
+          const times = sm.wide ? wideTimes(now) : { endTs: now + sm.days * 86_400, cutTs: 0 };
+          await step(`markets.create_market(house ${sm.room} ${sm.slug}, closes ${new Date(times.endTs * 1000).toISOString().slice(0, 16)}Z, ${sm.liquidity / PTS} PTS)`, link, async () => {
             await openHouseMarket(client, {
-              admin, house, houseCreator, stream, oracle: vaults.oracle!, ptsMint, marketId, endTs, name: sm.name, segment: sm.segment, liquidity: sm.liquidity,
+              admin, house, houseCreator, stream, oracle: vaults.oracle!, ptsMint, marketId, endTs: times.endTs, name: sm.name, segment: sm.segment, liquidity: sm.liquidity,
             });
           });
           const linkData = await client.account<{ end_ts: string | number | bigint }>("onair_markets", link, "MarketLink");
-          endTs = linkData ? Number(linkData.end_ts) : endTs;
-          seeded.markets.push({ id: String(marketId), slug: sm.slug, question: seedQuestion(endTs, sm.question), rule: { ...HOUSE_RULES[sm.room] }, link, pmMarket, stream, endTs });
-          const perp = await client.pda("onair_perps", ["perp", base58Decode(link)]);
+          const endTs = linkData ? Number(linkData.end_ts) : times.endTs;
+          seeded.markets.push({ id: String(marketId), slug: sm.slug, question: seedQuestion(endTs, sm.question), rule: { ...HOUSE_RULES[sm.room as keyof typeof HOUSE_RULES] }, link, pmMarket, stream, endTs });
           await step(`perps.create_market(${sm.perpSym})`, perp, async () => {
+            const at = await client.now();
+            // a wide room's cut is fixed (WIDE_CUT_TS) unless the program would refuse it now; the others take the latest cut allowed
+            const cut = sm.wide ? wideCut(at, endTs) : latestCut(at, endTs);
             const sym = new Uint8Array(16); sym.set(new TextEncoder().encode(sm.perpSym).slice(0, 16));
             await client.send([await client.ix("onair_perps", "create_market", {
-              args: { sym: [...sym], kind: 0, mode: 0, cut_ts: BigInt(latestCut(await client.now(), endTs)), keeper: keeper.address, is_house: true, borrow_bps_hour: 2 },
+              args: { sym: [...sym], kind: 0, mode: 0, cut_ts: BigInt(cut), keeper: keeper.address, is_house: true, borrow_bps_hour: 2 },
             }, { admin, market_link: link, mint: ptsMint, tempo_vault: vaults.tempo!, pm_market: pmMarket, oracle_lp: await client.pda(SEED_PROGRAMS.pmAmm, ["lp", base58Decode(pmMarket), base58Decode(pmAuth)]) })]);
             await client.send([await client.ix("onair_perps", "poke_mark", {}, { perp_market: perp, pm_market: pmMarket })], { payer: keeper });
           });
+          const pm = await client.account<{ oi_cap: string | number | bigint; cut_ts: string | number | bigint }>("onair_perps", perp, "PerpMarket");
+          if (pm) log(`${sm.perpSym}: room ${Number(BigInt(pm.oi_cap)) / 1e6} PTS per side at a 50% price, trading stops ${new Date(Number(pm.cut_ts) * 1000).toISOString().slice(0, 16)}Z`);
           seeded.perps.push({ sym: sm.perpSym, address: perp, market: link });
         }
         seeded.market = seeded.markets[0];

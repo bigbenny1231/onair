@@ -1,6 +1,9 @@
 /** --seed-markets planning (src/devnet/bootstrap-devnet.ts): what it costs, how many daily claims it takes, and the house market's pm-AMM id. */
 import { describe, expect, it } from "vitest";
-import { DEFAULT_ALLOWANCE_PTS, e2eMarketIdFor, fundersFor, HOUSE_BOND_PTS, marketIdFor, mergeSeeded, MIN_ORACLE_ALLOWANCE_PTS, SEED_HOUSE_MARKETS, SEED_MARKETS, seedMarketsCost, vaultDepositSettled, vaultTopUp } from "../src/devnet/bootstrap-devnet.ts";
+import { CLAIMS_PER_TX, DEFAULT_ALLOWANCE_PTS, e2eMarketIdFor, fundersFor, HOUSE_BOND_BASE_PTS, HOUSE_BOND_PTS, marketIdFor, mergeSeeded, MIN_ORACLE_ALLOWANCE_PTS, MIN_TEMPO_ALLOWANCE_PTS, perpDelistable, PROFILE_SPACE, SEED_HOUSE_MARKETS, SEED_MARKETS, seedMarketsCost, vaultDepositSettled, vaultTopUp, WIDE_CUT_TS, WIDE_END_TS, wideCut, wideRoomPts, wideTimes } from "../src/devnet/bootstrap-devnet.ts";
+import { latestCut } from "../src/chain/onair-ix.ts";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { PTS } from "../src/dev/local.ts";
 import { readFileSync } from "node:fs";
 import { HOUSE_RULES, SEED, seedQuestion } from "../src/dev/seed.ts";
@@ -15,38 +18,100 @@ describe("seed markets plan", () => {
     expect(fundersFor(9_000n * PTS)).toBe(9);
   });
 
-  it("costs about 3.8 SOL on a first run with the defaults: 16,500 vault points, 3 resolvers at 10,000, four markets and perps", () => {
+  it("costs about 1.2 SOL on a fresh chain with the defaults: 109,500 vault points, 3 resolvers at 10,000, the s8 market and the three wide rooms", () => {
     const all = seedMarketsCost({ markets: true });
-    expect(all.pts).toBe(16_500 + 3 * 10_000);
-    expect(all.funders).toBe(17 + 3 * 9); // each resolver claims its own first 1,000
-    expect(all.sol).toBeCloseTo(44 * SEED_MARKETS.funderSol + 3 * SEED_MARKETS.resolverSol + 4 * SEED_MARKETS.marketAndPerpSol, 6);
-    expect(all.sol).toBeLessThan(4);
+    expect(all.pts).toBe(109_500 + 3 * 10_000);
+    expect(all.funders).toBe(110 + 3 * 9); // each resolver claims its own first 1,000
+    expect(all.sol).toBeCloseTo(137 * SEED_MARKETS.funderSol + 3 * SEED_MARKETS.resolverSol + 4 * SEED_MARKETS.marketAndPerpSol, 2);
+    expect(all.sol).toBeLessThan(1.25);
     const resolversOnly = seedMarketsCost({ markets: false });
     expect(resolversOnly).toEqual({ sol: Math.round((27 * SEED_MARKETS.funderSol + 3 * SEED_MARKETS.resolverSol) * 1000) / 1000, pts: 30_000, funders: 27 });
   });
 
-  it("opens the original 5-day market (unsalted id, so devnet's s8 is found and skipped) and a 21-day one in each house room, each with its own id, its room's rule, room in the caps and the bond", () => {
+  it("a daily claim leaves only its claimer's Profile behind (55 bytes, as onair_core's IDL lays it out), two claimers to a transaction", () => {
+    const idl = JSON.parse(readFileSync(new URL("../../../idls/onair_core.json", import.meta.url), "utf8")) as { types: { name: string; type: { fields: { type: string }[] } }[] };
+    const size: Record<string, number> = { pubkey: 32, i64: 8, u64: 8, u32: 4, u16: 2, u8: 1, bool: 1 };
+    const fields = idl.types.find((t) => t.name === "Profile")!.type.fields;
+    expect(8 + fields.reduce((n, f) => n + size[f.type]!, 0)).toBe(PROFILE_SPACE);
+    expect(PROFILE_SPACE).toBe(55);
+    // rent of 55 bytes ((55 + 128) x 6,960 lamports) plus a share of a two-claim transaction's fees (three signatures)
+    expect(SEED_MARKETS.funderSol).toBeGreaterThanOrEqual(((PROFILE_SPACE + 128) * 6_960 + 15_000 / CLAIMS_PER_TX) / 1e9);
+    expect(CLAIMS_PER_TX).toBe(2);
+  });
+
+  it("delists a retired perp only when onair_perps delist_market would: never opened, nothing held, no fees, not settled", () => {
+    const fresh = { next_position_id: "0", open_positions: 0, total_collateral: "0", total_reserved: "0", fees_collected: "0", oi_long: "0", oi_short: "0", settle_kind: 0 };
+    expect(perpDelistable(fresh)).toBe(true);
+    // opened and closed again (devnet's CHESS-3WK): flat, but the position counter and the fee stay
+    expect(perpDelistable({ ...fresh, next_position_id: "1", fees_collected: "20000" })).toBe(false);
+    for (const k of Object.keys(fresh)) expect(perpDelistable({ ...fresh, [k]: 1 }), k).toBe(false);
+  });
+
+  it("keeps s8 and the retired three-week markets, then one wide-room market in each house room, each with its own id, its room's rule, room in the caps and the bond", () => {
     const h = "AjQFFgm2ThUTJwcraEjeWe99fDVy2FFNPVSot2EgQAE1";
-    expect(SEED_HOUSE_MARKETS.map((m) => [m.room, m.slug, m.days, Number(m.liquidity / PTS), m.perpSym])).toEqual([
-      ["botball", "s8", 5, 1_000, "BOTS-SWEEP"], ["botball", "s9", 21, 4_000, "BOTS-3WK"], ["engine-room", "e1", 21, 4_000, "CHESS-3WK"], ["hilo", "h1", 21, 4_000, "HILO-3WK"],
+    expect(SEED_HOUSE_MARKETS.map((m) => [m.room, m.slug, Number(m.liquidity / PTS), m.perpSym, "retired" in m ? "retired" : "wide" in m ? "wide" : ""])).toEqual([
+      ["botball", "s8", 1_000, "BOTS-SWEEP", ""],
+      ["botball", "s9", 4_000, "BOTS-3WK", "retired"], ["engine-room", "e1", 4_000, "CHESS-3WK", "retired"], ["hilo", "h1", 4_000, "HILO-3WK", "retired"],
+      ["botball", "s10", 30_000, "BOTS-DEC", "wide"], ["engine-room", "e2", 30_000, "CHESS-DEC", "wide"], ["hilo", "h2", 30_000, "HILO-DEC", "wide"],
     ]);
     expect(marketIdFor(h, SEED_HOUSE_MARKETS[0].salt)).toBe(marketIdFor(h));
+    // the retired markets keep the salts devnet's were opened with, so a run finds them
+    expect(SEED_HOUSE_MARKETS.filter((m) => "retired" in m).map((m) => m.salt)).toEqual(["s9", "e1", "h1"]);
     const ids = SEED_HOUSE_MARKETS.map((m) => marketIdFor(h, m.salt));
     expect(new Set(ids).size).toBe(ids.length);
     for (const id of ids) expect(id >= 8_000_000n && id < 9_000_000n).toBe(true);
     for (const m of SEED_HOUSE_MARKETS) expect(Object.keys(HOUSE_RULES)).toContain(m.room);
     expect(new Set(SEED_HOUSE_MARKETS.map((m) => m.slug)).size).toBe(SEED_HOUSE_MARKETS.length);
+    expect(new Set(SEED_HOUSE_MARKETS.map((m) => m.perpSym)).size).toBe(SEED_HOUSE_MARKETS.length);
     for (const m of SEED_HOUSE_MARKETS) {
       expect(new TextEncoder().encode(m.perpSym).length).toBeLessThanOrEqual(16);
       expect(m.name.length).toBeLessThanOrEqual("Blue wins the set".length);
     }
     expect(new Set(SEED_HOUSE_MARKETS.map((m) => `${m.room}:${m.segment}`)).size).toBe(SEED_HOUSE_MARKETS.length);
     const total = SEED_HOUSE_MARKETS.reduce((n, m) => n + m.liquidity / PTS, 0n);
+    expect(total).toBe(103_000n);
     // one draw per market: the Oracle cap covers each draw and all of them outstanding, plus room for the e2e run's short market (up to 100 PTS by default)
     expect(DEFAULT_ALLOWANCE_PTS.oracle).toBeGreaterThanOrEqual(MIN_ORACLE_ALLOWANCE_PTS);
     expect(MIN_ORACLE_ALLOWANCE_PTS).toBe(total + 500n);
-    // the liquidity sits on the house's bond (exposure cap 80%): three calls of 4,000 still fit beside it
-    expect(HOUSE_BOND_PTS * 8n / 10n - total).toBeGreaterThanOrEqual(12_000n);
+    // the liquidity sits on the house's bond (exposure cap 80%, the top 10% of it kept free): three calls of 4,000 still fit beside it
+    expect(HOUSE_BOND_PTS * 8n / 10n * 9n / 10n - total).toBeGreaterThanOrEqual(12_000n);
+    expect(HOUSE_BOND_BASE_PTS * 8n / 10n).toBeGreaterThanOrEqual(12_000n);
+  });
+
+  it("the wide rooms close 27 Dec 16:00 UTC and stop trading 18 Dec 00:00 UTC, after judging (9 to 15 Dec), which the program allows from any run before then", () => {
+    expect(new Date(WIDE_END_TS * 1000).toISOString()).toBe("2026-12-27T16:00:00.000Z");
+    expect(new Date(WIDE_CUT_TS * 1000).toISOString()).toBe("2026-12-18T00:00:00.000Z");
+    const judgingEnds = Date.UTC(2026, 11, 16) / 1000;
+    for (const day of [7, 8, 10, 12, 15]) {
+      const now = Date.UTC(2026, 11, day, 12) / 1000;
+      expect(wideTimes(now)).toEqual({ endTs: WIDE_END_TS, cutTs: WIDE_CUT_TS });
+      expect(wideCut(now, WIDE_END_TS)).toBe(WIDE_CUT_TS);
+      // onair_perps create_market: now < cut <= latest_cut(now, end); opens stop 60 s before the cut
+      expect(WIDE_CUT_TS).toBeGreaterThan(now);
+      expect(WIDE_CUT_TS).toBeLessThanOrEqual(latestCut(now, WIDE_END_TS));
+      expect(WIDE_CUT_TS - 60).toBeGreaterThan(judgingEnds);
+    }
+    // a run later on (a test chain): 21 days from then, the latest cut allowed
+    const late = Date.UTC(2027, 0, 20) / 1000;
+    expect(wideTimes(late)).toEqual({ endTs: late + 21 * 86_400, cutTs: latestCut(late, late + 21 * 86_400) });
+    expect(wideCut(late, late + 21 * 86_400)).toBe(latestCut(late, late + 21 * 86_400));
+    // the market exists but its perp is listed within two days of the cut: the latest cut instead
+    const close = WIDE_CUT_TS - 86_400;
+    expect(wideCut(close, WIDE_END_TS)).toBe(latestCut(close, WIDE_END_TS));
+  });
+
+  it("gives each wide room about 525 PTS per side (ten times the three-week perps' 50), and the Tempo cap holds a full one on both sides", () => {
+    const listed = Date.UTC(2026, 11, 8) / 1000;
+    // the three-week perps as devnet has them: 4,000 PTS listed 6 Dec, cut a quarter of 21 days before the end: 50 PTS
+    const old = Date.UTC(2026, 11, 6, 15, 57) / 1000;
+    expect(wideRoomPts(4_000, old, old + 21 * 86_400, latestCut(old, old + 21 * 86_400))).toBe(50);
+    const room = wideRoomPts(30_000, listed, WIDE_END_TS, WIDE_CUT_TS);
+    expect(room).toBeGreaterThanOrEqual(500);
+    expect(room).toBeLessThan(560);
+    // one perp holds at most 25% of the Tempo allowance in reserve; a full perp reserves up to twice its room per side
+    expect(MIN_TEMPO_ALLOWANCE_PTS).toBe(5_000n);
+    expect(DEFAULT_ALLOWANCE_PTS.tempo).toBeGreaterThanOrEqual(MIN_TEMPO_ALLOWANCE_PTS);
+    for (const day of [7, 10, 14]) expect(Number(DEFAULT_ALLOWANCE_PTS.tempo) / 4).toBeGreaterThanOrEqual(2 * wideRoomPts(30_000, Date.UTC(2026, 11, day) / 1000, WIDE_END_TS, WIDE_CUT_TS));
   });
 
   it("derives a stable pm-AMM market id per house authority (pm-AMM's market PDA is global on a cluster)", () => {
@@ -122,6 +187,40 @@ describe("seeded record across runs (devnet/bootstrap.json)", () => {
     expect(vaultDepositSettled(undefined, "oracle", ORACLE, cap / 2n, cap)).toBe(false);
     expect(vaultDepositSettled(undefined, "oracle", ORACLE, cap, cap)).toBe(true); // an older record without flags: the value says so
     expect(vaultDepositSettled(marketsRun, "oracle", "NewVau1t11111111111111111111111111111111111", cap / 2n, cap)).toBe(false); // another vault (a fresh cluster)
+  });
+});
+
+describe("seed-meta.mjs: retired markets and perps", () => {
+  it("writes a retired market as hidden (with its question and rule) and a retired perp still on chain as hidden; a delisted perp needs nothing", async () => {
+    const got: { kind: string; id: string; data: Record<string, unknown> }[] = [];
+    const server = createServer((req, res) => {
+      let body = ""; req.on("data", (d) => (body += d)); req.on("end", () => {
+        if (req.method === "POST") got.push(...(JSON.parse(body).items as typeof got));
+        res.setHeader("content-type", "application/json"); res.end(req.method === "POST" ? "{}" : JSON.stringify({ streams: [] }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as { port: number }).port;
+    const L = (c: string) => c.repeat(43);
+    const rule = { id: "engine-room.white-better-at-end.v1", text: "White" };
+    const b = {
+      houseStreams: { botball: L("B"), "engine-room": L("E"), hilo: L("H") }, houseCreator: L("C"),
+      seeded: {
+        markets: [{ slug: "e1", question: "q (Dec 27)", rule, link: L("L"), hidden: true }, { slug: "e2", question: "q (Dec 27)", rule, link: L("M") }],
+        perps: [{ sym: "BOTS-3WK", address: L("P"), hidden: true, delisted: true }, { sym: "CHESS-3WK", address: L("Q"), hidden: true }, { sym: "CHESS-DEC", address: L("R") }],
+      },
+    };
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const c = spawn(process.execPath, [new URL("../../../deploy/indexer/seed-meta.mjs", import.meta.url).pathname], { env: { ...process.env, PORT: String(port), INDEXER_ADMIN_TOKEN: "x", ONAIR_BOOTSTRAP_JSON: JSON.stringify(b) }, stdio: "ignore" });
+        c.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`seed-meta exited ${code}`))));
+      });
+    } finally { server.close(); }
+    expect(got.filter((i) => i.kind === "market")).toEqual([
+      { kind: "market", id: L("L"), data: { slug: "e1", question: "q (Dec 27)", rule, hidden: true } },
+      { kind: "market", id: L("M"), data: { slug: "e2", question: "q (Dec 27)", rule } },
+    ]);
+    expect(got.filter((i) => i.kind === "perp")).toEqual([{ kind: "perp", id: L("Q"), data: { hidden: true } }]);
   });
 });
 
