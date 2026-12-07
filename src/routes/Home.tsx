@@ -323,7 +323,7 @@ function CreatorsSection() {
     <section>
       <SectionHead n="05" kicker="Creators" title="Bonded. Verified. On air." sub={<>Every creator can post a fair-play bond (exposure capped at a share of it) and launch a Show Coin. <Link to="/studio/start" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Become a creator</Link></>} right={<RailControls target={ref} />} />
       <div ref={ref} className="scrollbar-none -mx-4 mt-8 flex snap-x gap-4 overflow-x-auto px-4 pb-2 md:-mx-8 md:px-8">
-        {creators.map((c) => <CreatorCard key={c.id} c={c} following={following} busy={busy} onToggle={toggle} />)}
+        {[...creators].sort((a, b) => Number(!!b.house) - Number(!!a.house) || b.bond - a.bond).map((c) => <CreatorCard key={c.id} c={c} following={following} busy={busy} onToggle={toggle} />)}
       </div>
     </section>
   );
