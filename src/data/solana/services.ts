@@ -1280,7 +1280,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
           const closeOnlyAt = win?.closeOnlyAt ?? row?.closeOnlyAt ?? null;
           const settled = !!(win?.settled || row?.settled);
           return {
-            sym: e.sym, title: (row?.title ?? "").trim() || e.sym, streamId, mark, change24h: row ? +(row.change24h * 100).toFixed(1) : 0, oi: row ? row.oi : 0,
+            // No title of its own (the title is the bare symbol): say what it tracks, the question its market settles on.
+            sym: e.sym, title: ((row?.title ?? "").trim() && row!.title.trim() !== e.sym ? row!.title.trim() : row?.question?.trim()) || e.sym, streamId, mark, change24h: row ? +(row.change24h * 100).toFixed(1) : 0, oi: row ? row.oi : 0,
             ...perpTerms(e.sym), series, ...cap,
             // What the mark is and how often it lands, as the indexer read them off the PerpMarket and its MarkPoked samples (null = unknown).
             twapSecs: row?.twapSecs ?? null, markEverySecs: row?.markEverySecs ?? null, lastMarkAt: row?.lastMarkAt ?? null,

@@ -549,6 +549,9 @@ export class Views {
   async perps(nowMs = Date.now()): Promise<Json[]> {
     const rows = await this.db.accountsByName("PerpMarket");
     const meta = await this.db.meta("perp", rows.map((r) => r.address));
+    // The question the perp's market settles on (the market's operator meta), so a list can say what CHESS-3WK is about.
+    const links = rows.map((r) => String(r.data.market_link ?? "")).filter((x) => x && x !== DEFAULT_KEY);
+    const marketMeta = links.length ? await this.db.meta("market", links) : new Map<string, Json>();
     const out: Json[] = [];
     for (const r of rows) {
       const d = r.data;
@@ -561,6 +564,7 @@ export class Views {
         sym: utf8Hex(String(d.sym)),
         id: r.address,
         title: (m?.title as string) ?? utf8Hex(String(d.sym)),
+        ...(typeof marketMeta.get(String(d.market_link))?.question === "string" ? { question: marketMeta.get(String(d.market_link))!.question as string } : {}),
         streamId: String(link?.data.stream ?? ""),
         mark,
         change24h: dayAgo && dayAgo.value > 0 ? (mark - dayAgo.value) / dayAgo.value : 0,

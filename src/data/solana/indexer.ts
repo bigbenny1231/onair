@@ -33,7 +33,7 @@ export interface IxWallet { address: string; balance: Record<Mode, number>; posi
 /** SegmentMarket keyed by MarketLink address; `yes` is meta while open (0 to 1), 1 or 0 once resolved. */
 export type IxMarket = SegmentMarket & { resolved: boolean };
 /** Perp keyed by PerpMarket address; `mark` and series values in cents (YES scale), change24h a fraction. */
-export type IxPerp = Perp & { id: string; settled: boolean };
+export type IxPerp = Perp & { id: string; settled: boolean; /** the question its market settles on (indexer: the market's operator meta) */ question?: string };
 /**
  * `GET /v1/coins` row. `holders` null = unknown (0 is a real count); `holdersSource` says where a known count comes from (the
  * chain's token accounts, or admin-published meta). `change24h` is a percent, null = unknown; `changeBasis` says what it measures.

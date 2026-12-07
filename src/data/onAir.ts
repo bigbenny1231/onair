@@ -7,13 +7,14 @@
  * box runs).
  */
 import type { Stream } from "./types";
+import { isHiddenId } from "./curation";
 import type { DynCatalog, DynCoinRow, DynCreatorRow, DynStreamRow } from "./dynamic";
 
 export interface OnAir { ids: Set<string>; markets: Map<string, number>; /** What the indexer said, for dynamic.ts (streams and coins that exist only there). */ catalog?: DynCatalog; rows?: DynStreamRow[]; coinRows?: DynCoinRow[]; creatorRows?: DynCreatorRow[] }
 
 /** The streams to list in solana mode (the same objects, so live updates that mutate them still land). */
 export function onAirStreams(all: Stream[], info: OnAir, resetViewers = true): Stream[] {
-  const named = all.filter((s) => info.ids.has(s.id));
+  const named = all.filter((s) => info.ids.has(s.id) && !isHiddenId(s.id) && !isHiddenId(s.creatorId));
   const keep = named.length ? named : all.filter((s) => s.kind === "house");
   for (const s of keep) { if (resetViewers) s.viewers = 0; s.markets = info.markets.get(s.id) ?? 0; }
   return keep;

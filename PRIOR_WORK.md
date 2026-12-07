@@ -12,7 +12,7 @@ The last commit before the hackathon is `3bf500a` (Nov 30, 2026). By then the re
 - A devnet bootstrap: programs deployed and protocol accounts set up on devnet (Nov 30).
 
 ## Added during the hackathon (Dec 1 onward)
-Pull requests #11 to #28 on `main`, each merged with its date:
+Pull requests #11 onward on `main`, each merged with its date:
 - A real server for devnet: Caddy, Postgres, the indexer, the house runner, keeper and settler on a Hetzner box, with a one-tap
   deploy workflow and an RPC gate for the app.
 - The live app on devnet with no sample data: indexer reads, real holder counts and prices, creator sign-up, bonds, coin launches with
@@ -23,5 +23,7 @@ Pull requests #11 to #28 on `main`, each merged with its date:
   honest connection status on the phone.
 - Perps open on public devnet: steady keeper mark updates, and a perp chart with a day of history.
 - Browser end-to-end tests, media and devnet rehearsals in CI.
+- A three-week pm-AMM market and odds perp for every house room, so they stay open through judging (#33), and room display fixes (#34).
+- Judge-readiness pass (Dec 7): a Botball corner referee (house-sim 0.1.1, version-gated so older rounds still replay), rounds nobody called show their real result, test accounts left out of discovery, perps named by the question they track, and a README for judges.
 
 Open-source parts are credited in CREDITS.md.

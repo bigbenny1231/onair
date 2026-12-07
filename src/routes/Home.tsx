@@ -1,9 +1,10 @@
+import { isHiddenId } from "@/data/curation";
 import type React from "react";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useScroll, useTransform } from "framer-motion";
-import { api, useCatalogVersion, coins, compact, copy, fmt, listedCreators as creators, listedStreams, onChain, perps, segmentMarkets, streams, useApiList, useLiveCall, useMark, useOnAir, useOnAirCount, yesShare } from "@/data";
+import { api, useCatalogVersion, coins, compact, copy, listedCreators as creators, listedStreams, money, onAirNow, onChain, perps, segmentMarkets, streams, useApiList, useLiveCall, useMark, useOnAir, useOnAirCount, toUnit, yesShare } from "@/data";
 import type { Category, Creator, Perp, Resolver, Stream } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { StreamTile } from "@/components/stream/StreamTile";
@@ -176,7 +177,8 @@ function ClosingSoon() {
     <section aria-labelledby="closing">
       <SectionHead n="01" kicker="Closing soon" title={<span id="closing">Calls about to lock.</span>} sub="20 seconds to call. The next 30 decide it. Paid the moment it's proven." right={<div className="flex items-center gap-3"><RailControls target={ref} /><Link to="/live" className="press group flex h-10 items-center gap-1.5 rounded-full border border-line-2 px-4 text-[13.5px] font-semibold text-fg-2 hover:bg-white/[.04] hover:text-fg-1">All live<Icon name="arrowRight" size={15} className="transition-transform group-hover:translate-x-0.5" /></Link></div>} />
       <div ref={ref} className="scrollbar-none -mx-4 mt-8 flex snap-x snap-mandatory scroll-px-4 gap-4 overflow-x-auto px-4 pb-3 md:-mx-8 md:scroll-px-8 md:px-8">
-        {listedStreams.slice(0, 9).map((s, i) => <motion.div key={s.id} className="flex snap-start" initial={{ opacity: 0, x: 40 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ ...spring.smooth, delay: Math.min(i, 4) * 0.06 }}><CallCard s={s} /></motion.div>)}
+        {/* House rooms, plus creator streams on air right now: an off-air stream has no call about to lock. */}
+        {listedStreams.filter((s) => s.kind === "house" || onAirNow(s)).slice(0, 9).map((s, i) => <motion.div key={s.id} className="flex snap-start" initial={{ opacity: 0, x: 40 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ ...spring.smooth, delay: Math.min(i, 4) * 0.06 }}><CallCard s={s} /></motion.div>)}
       </div>
     </section>
   );
@@ -278,7 +280,7 @@ function CoinsSection() {
   const [by, setBy] = useState<"rising" | "held">("rising");
   const coinMode = useUI((s) => s.mode);
   const coinL = useApiList(`coins:${coinMode}`, () => api.coins.list(), coins).items;
-  const ranked = [...coinL].sort((a, b) => (by === "rising" ? b.change24h - a.change24h : b.holders - a.holders));
+  const ranked = coinL.filter((c) => !isHiddenId(c.creatorId)).sort((a, b) => (by === "rising" ? b.change24h - a.change24h : b.holders - a.holders));
   return (
     <section>
       <SectionHead n="04" kicker="Show Coins" title="Back the creators you watch." sub="A Show Coin is a creator's own coin on a bonding curve that graduates at 47M tokens (85 SOL, 8,500 points in Play). Hold it to unlock perks in their streams: votes on what happens next, holder-only calls, badges."
@@ -329,13 +331,15 @@ function CreatorCard({ c, following, busy, onToggle }: { c: Creator; following: 
   const s = listedStreams.find((x) => x.creatorId === c.id);
   const onAir = useOnAir(s);
   const on = !!s && following.has(s.id);
+  const uiMode = useUI((x) => x.mode);
+  const bm = c.house ? "play" : uiMode; // the house bond is posted in Play points only (as on the room page's bond card)
   return (
     <div className="surface relative flex w-[236px] shrink-0 snap-start flex-col items-center rounded-[22px] px-5 pb-5 pt-6 text-center">
       <Link to={s ? `/live/${s.id}` : "/live"} aria-label={`Watch ${c.name}`} className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally"><CreatorMark name={c.name} hue={c.hue} size={76} live={onAir} verified={c.verified} /></Link>
       <div className="mt-3 flex items-center gap-1.5 text-[15px] font-semibold">{c.name}</div>
       <div className="text-[12.5px] text-fg-3">@{c.handle}{s && !onAir ? " · off air" : ""}</div>
       <div className="mt-4 grid w-full grid-cols-2 divide-x divide-line-1 rounded-[14px] bg-white/[.025] py-2.5 ring-1 ring-line-1">
-        <div><div className="num text-[14px] font-semibold">{c.bond > 0 ? `${fmt(c.bond, c.bond < 10 ? 2 : 1)} SOL` : "None"}</div><div className="flex items-center justify-center gap-1 text-[11px] text-fg-3"><Icon name="bond" size={11} />{c.bond > 0 ? "bond" : "no bond posted"}</div></div>
+        <div><div className="num text-[14px] font-semibold">{c.bond > 0 ? money(toUnit(c.bond, bm), bm) : "None"}</div><div className="flex items-center justify-center gap-1 text-[11px] text-fg-3"><Icon name="bond" size={11} />{c.bond > 0 ? "bond" : "no bond posted"}</div></div>
         <div><div className="num flex items-center justify-center gap-1 text-[14px] font-semibold">{c.coin ? <><Coin sym={c.coin} size={15} />${c.coin}</> : "—"}</div><div className="text-[11px] text-fg-3">coin</div></div>
       </div>
       <Button size="sm" variant={on ? "ghost" : "secondary"} className="mt-4 w-full" disabled={!s || busy === s.id} onClick={() => s && onToggle(c, s.id)}>{on ? <><Icon name="check" size={14} />Following</> : <><Icon name="bell" size={14} />Follow</>}</Button>
@@ -367,7 +371,7 @@ function ProofBand() {
         <SectionHead n="06" kicker="Proof of Moment" title={<>Every call, proven <span className="text-yes">on chain.</span></>} sub="Frames or game state hashed every two seconds, then checked by a signed feed, a sealed answer, a replay or two vision models. Then you're paid." />
         <div className="mt-10 grid grid-cols-2 gap-x-6 gap-y-8 lg:grid-cols-4">
           {[
-            { l: "Call window", v: "30s", s: "open 20 s, then lock" },
+            { l: "To call", v: "20s", s: "then 30 s of play decide it" },
             { l: "Proof grades", v: "4", s: "feed · commit · replay · model" },
             { l: "Hash cadence", v: "2s", s: "frames or game state" },
             { l: "Dispute window", v: "10 min", s: "bond-backed" },

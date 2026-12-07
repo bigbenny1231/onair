@@ -1,3 +1,4 @@
+import { isHiddenId } from "@/data/curation";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
@@ -25,7 +26,7 @@ export default function Coins() {
   const mode = useUI((s) => s.mode);
   // Mock: the sample coins. On chain: the coins the indexer catalogs in this mode, with indexed holders.
   const { items, loading, error } = useApiList(`coins:${mode}`, () => api.coins.list(), coins);
-  const ranked = [...items].sort((a, b) => (by === "rising" ? b.change24h - a.change24h : b.holders - a.holders));
+  const ranked = items.filter((c) => !isHiddenId(c.creatorId)).sort((a, b) => (by === "rising" ? b.change24h - a.change24h : b.holders - a.holders));
   return (
     <Page className="pt-10">
       <PageHead kicker="Show Coins" title="Back the creators you watch." sub="A Show Coin is a creator's own coin. Hold it to unlock perks in their streams. The more you hold, the higher your level." right={<ShowCoinTip align="right" />} />

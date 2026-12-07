@@ -1,10 +1,66 @@
-# Onair: production front end
+# Onair
 
-**Watch live. Call the moment.** Live streams and house channels become Solana prediction markets: 30-second calls, Ride, segment markets, odds perps, show coins and streamer bonds. Real mode runs on devnet test SOL, which has no value.
+**Watch live. Call the moment.** Onair turns live video into Solana prediction markets. While a stream or a house game show is on air, viewers get 20-second Yes or No calls on what happens next. Each call locks on chain, the next 30 seconds of play decide it, and a signed result settles it on chain. Around the calls sit pm-AMM markets on how a show ends, odds perps on those markets' live probability, and a Show Coin for every creator.
 
-This is the real app. The live build reads Solana devnet through the Onair indexer and every call, bet, coin and perp trade is a real devnet transaction; it never falls back to sample data. Every screen sits behind typed service contracts with two implementations: `src/data/solana` (devnet or a local validator) and `src/data/mock` (a sample data layer, used only by builds with no chain set, for offline demos and screenshots).
+Live on Solana **devnet** with free Play points: no real money, no mainnet. Every call, trade and coin you see is a real devnet transaction read back through the Onair indexer; the live build never falls back to sample data.
 
-## Run
+**Live app:** https://bigbenny1231.github.io/onair/
+
+## For judges: try it in 60 seconds
+1. Open the [live app](https://bigbenny1231.github.io/onair/) on a phone or desktop. A wallet is made for you in the browser, and your first call offers 1,000 free Play points; nothing to install.
+2. Tap **Botball** (two AI-coached robot car teams). Rooms run only while someone watches, so the first call opens a few seconds after you arrive.
+3. While the call shows **Live call** (20 s), tap **Yes** or **No** and hold to confirm. The call locks on chain, a public drand beacon starts the 30-second window, the house signs the result, and the program checks that signature before it pays out.
+4. Open **Markets**: buy Yes or No on how a room's match ends (pm-AMM), or open a 2x long or short odds perp on that market's probability.
+5. Open **Coins** or **Go live** to see the creator side: sign up, post a bond, launch a screened Show Coin, go live from OBS or straight from a phone browser.
+6. [How the rooms work](https://bigbenny1231.github.io/onair/#/how-it-works) explains rounds, payouts and what the AI does and does not do.
+
+## What was built during the hackathon (Dec 1 to 8, 2026)
+Onair existed before the hackathon: the front end (Nov 22) and the seven Anchor programs, first off-chain services and first devnet deploy (Nov 24 to 30). The hackathon work took it from "deployed" to "live end to end on public devnet". [PRIOR_WORK.md](PRIOR_WORK.md) has the split, and pull requests #11 onward are the dated record:
+- A real server for devnet (Hetzner): indexer and API on Postgres, house runner, keeper, settler, media server, one-tap deploy, an RPC gate for app traffic.
+- The app switched from sample data to live chain data: real holder counts, prices, marks and positions.
+- House calls opened and settled on chain by the house runner, a program upgrade to the 20-second call window, and house markets resolved from game results.
+- AI coaches in Botball and an AI headline chess game in the Engine Room, under a hard monthly AI budget, running only while someone watches.
+- Creator sign-up, fair-play bonds and Show Coin launches with AI screening.
+- Live video: OBS over RTMP or a phone camera over WHIP, HLS for viewers.
+- Odds perps live on public devnet with 2-second keeper marks, a three-week market and perp for every house room, and browser end-to-end tests.
+- Judge-readiness pass (Dec 7): a corner referee for Botball (house-sim 0.1.1, old rounds still replay), rounds nobody called show their real result, and this README.
+
+## Why Solana
+A 20-second call only works if a bet confirms in under a second and costs a fraction of a cent, with many small bets a minute in every room. Calls, markets, perps and coins all settle on Solana; the house result is an Ed25519-signed message checked on chain through the instructions sysvar, and randomness comes from drand at lock.
+
+## Programs on devnet
+| Program | What it does | Address |
+|---|---|---|
+| onair_core | Play points, creator bonds, passes, reputation | [7bGjfPuW...](https://explorer.solana.com/address/7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79?cluster=devnet) |
+| onair_calls | 20-second parimutuel calls, session keys, fee split | [7JugJKGo...](https://explorer.solana.com/address/7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk?cluster=devnet) |
+| onair_proof | Signed verdicts, resolver staking, disputes | [TEX3wPwX...](https://explorer.solana.com/address/TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q?cluster=devnet) |
+| onair_markets | Segment and season markets, a thin wrapper over pm-AMM by CPI | [HB9SVUvB...](https://explorer.solana.com/address/HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho?cluster=devnet) |
+| onair_perps | Odds perps: knock-out, max gain reserved at open, hourly borrow | [D7WbCCyy...](https://explorer.solana.com/address/D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC?cluster=devnet) |
+| onair_coins | Show Coins over Meteora Dynamic Bonding Curve, screened before listing | [2XuwhpuiM...](https://explorer.solana.com/address/2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW?cluster=devnet) |
+| quorum_vaults | M-of-N agent vaults that seed liquidity | [BJ6UfFm5...](https://explorer.solana.com/address/BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy?cluster=devnet) |
+
+Every other devnet address (house streams, markets, perps, vaults, keeper) is in [devnet/deployed.json](devnet/deployed.json) and [devnet/bootstrap.json](devnet/bootstrap.json).
+
+## How it fits together
+```mermaid
+flowchart LR
+  V[Viewer app<br/>React + Vite] -- calls, trades, coins --> P[(Solana devnet<br/>7 Anchor programs)]
+  V -- reads --> I[Indexer + API<br/>Postgres]
+  I -- watches --> P
+  H[House runner<br/>Botball, chess, Higher or Lower] -- open, lock, signed verdict --> P
+  H -- 20 Hz feed + checkpoints --> R[Relay] --> V
+  K[Keeper] -- perp marks every 2 s, settles --> P
+  M[pm-AMM] <-- CPI --- P
+  C[Creator<br/>OBS or phone] -- RTMP / WHIP --> MS[Media server] -- HLS --> V
+```
+House rooms are deterministic: the runner signs a state checkpoint every 2 seconds, and anyone can replay a round from its bundle and check the result (the room's **Proof** button runs that check in the browser).
+
+## pm-AMM integration
+Segment and season markets are pm-AMM pools opened through `onair_markets` by CPI, with the creator's fee routed on settle. Odds perps in `onair_perps` mark to a time-weighted pm-AMM price of their market, so the two products share one price. Each house room has a pm-AMM market and a perp open through judging (markets to about Dec 27, perps to about Dec 22).
+
+RPC: the server's chain reads and the app's RPC gate run on a Helius devnet endpoint (Helius free RPC bounty).
+
+## Run it yourself
 ```bash
 npm install
 npm run dev        # http://localhost:5173
@@ -30,7 +86,7 @@ Params work before or after the hash, e.g. `/#/live/botball?call=12`.
   - `?`: list all shortcuts
 - Play / Real switch in the header:
   - Play uses free points (1 SOL = 100 pts).
-  - Real runs a mock eligibility check (region, age and wallet) first, and uses devnet test SOL with no value.
+  - Real asks for an on-chain eligibility attestation first, and uses devnet test SOL with no value.
 - First visit shows onboarding. Clear `localStorage["onair.onboarded"]` to see it again.
 
 ## Stack
@@ -79,7 +135,7 @@ UI code only talks to `api` and hooks from `@/data`. `api` must satisfy `Service
 | house | seeded sims, checkpoints every 2 s | House runner with a bonded feed key |
 | wallet | in-memory ledger (Play pts / Real devnet SOL) | Wallet adapter and token accounts; eligibility via attestation |
 
-To ship, implement `Services` (e.g. `data/solana/index.ts`) and change the one import in `data/index.ts` (planned behind `VITE_DATA=solana`). Subscriptions (`subscribe…`) are push-based, so websockets or Solana account subscriptions drop straight in.
+`VITE_DATA=solana` (with `VITE_INDEXER_URL`) selects `src/data/solana`; any other build uses the sample layer. Subscriptions (`subscribe…`) are push-based, so websockets or Solana account subscriptions drop straight in.
 
 ## Design principles
 - Broadcast language: tally-red ON AIR, lower thirds, odds ticker, a live call graphic that wipes in and out.
@@ -94,4 +150,4 @@ To ship, implement `Services` (e.g. `data/solana/index.ts`) and change the one i
 - `review/videos`: 01 sting→landing→stream, 02 call and result, 03 mobile feed, 04 perp trade, 05 coin buy (mp4).
 - `scripts/shots-docker.sh dist review/after`: 1440 and 390 screenshots in the Playwright container.
 
-All names, numbers and markets are fictional. See CREDITS.md for media licences.
+The sample data layer (`src/data/mock`, used only by builds with no chain set) uses fictional names and numbers. See CREDITS.md for open-source parts and media licences.

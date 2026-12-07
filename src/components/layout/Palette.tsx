@@ -1,3 +1,4 @@
+import { isHiddenId } from "@/data/curation";
 import type { ReactNode } from "react";
 import { Command } from "cmdk";
 import { AnimatePresence, motion } from "framer-motion";
@@ -44,7 +45,7 @@ function Lists({ go }: { go: (to: string) => void }) {
   // Mock: the samples. On chain: what the data layer lists (the same lists, and caches, the Markets and Coins pages read): only real things.
   const perpList = useApiList(`perps:${mode}`, () => api.perps.list(), perps).items;
   const marketList = useApiList(`markets:${mode}`, () => api.markets.list(), segmentMarkets).items;
-  const coinList = useApiList(`coins:${mode}`, () => api.coins.list(), coins).items;
+  const coinList = useApiList(`coins:${mode}`, () => api.coins.list(), coins).items.filter((c) => !isHiddenId(c.creatorId));
   // The live ring where the rest of the app shows the stream on air (onAirNow: a house channel's feed, a creator's open or recent call or
   // live video, from the readings the tiles already made).
   const isLive = (s: (typeof streams)[number]) => onAirNow(s);
