@@ -1,0 +1,1 @@
+function e(e){return e===2?`no_callers`:e===3?`no_winners`:void 0}function t(e){return e.voided?e.voidReason?e.result:void 0:e.outcome}var n=e=>!!e.voided&&!!e.voidReason&&!!e.result,r=e=>e.voidReason===`no_winners`?`Nobody called it · stakes refunded`:`No calls this round · nothing at stake`;export{e as i,n,t as r,r as t};
