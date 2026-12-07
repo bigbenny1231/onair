@@ -88,16 +88,18 @@
     },
     "created": [
       "core.post_bond(house)",
-      "vaults.set_allowance(oracle -> onair_markets, 13500 PTS)",
-      "vaults.set_allowance(tempo -> onair_perps, 3000 PTS)",
-      "vaults.deposit(oracle, up to 13500 PTS)",
-      "vaults.deposit(tempo, up to 3000 PTS)",
-      "markets.create_market(house botball s9, 21 days, 4000 PTS)",
-      "perps.create_market(BOTS-3WK)",
-      "markets.create_market(house engine-room e1, 21 days, 4000 PTS)",
-      "perps.create_market(CHESS-3WK)",
-      "markets.create_market(house hilo h1, 21 days, 4000 PTS)",
-      "perps.create_market(HILO-3WK)"
+      "vaults.set_allowance(oracle -> onair_markets, 103500 PTS)",
+      "vaults.set_allowance(tempo -> onair_perps, 6000 PTS)",
+      "vaults.deposit(oracle, up to 103500 PTS)",
+      "vaults.deposit(tempo, up to 6000 PTS)",
+      "perps.delist_market(BOTS-3WK)",
+      "perps.delist_market(HILO-3WK)",
+      "markets.create_market(house botball s10, closes 2026-12-27T16:00Z, 30000 PTS)",
+      "perps.create_market(BOTS-DEC)",
+      "markets.create_market(house engine-room e2, closes 2026-12-27T16:00Z, 30000 PTS)",
+      "perps.create_market(CHESS-DEC)",
+      "markets.create_market(house hilo h2, closes 2026-12-27T16:00Z, 30000 PTS)",
+      "perps.create_market(HILO-DEC)"
     ],
     "skipped": [
       "core.initialize",
@@ -125,7 +127,7 @@
       "dbc.create_config(play)",
       "dbc.create_config(real)",
       "coins.init_config",
-      "markets.create_market(house botball s8, 5 days, 1000 PTS)",
+      "markets.create_market(house botball s8, closes 2026-12-12T19:50Z, 1000 PTS)",
       "perps.create_market(BOTS-SWEEP)",
       "proof.stake_resolver[0]",
       "proof.stake_resolver[1]",
@@ -135,8 +137,8 @@
   "seeded": {
     "skipped": [],
     "vaultDeposits": {
-      "oracle": "13500 PTS",
-      "tempo": "3000 PTS"
+      "oracle": "103500 PTS",
+      "tempo": "6000 PTS"
     },
     "market": {
       "id": "8827887",
@@ -181,7 +183,8 @@
         "link": "BxhAPfNxTZmC7rHFyCr4gnJwU5MuqNnPD8QPgfkfo2hr",
         "pmMarket": "6X4SqVH6iLpG4wvUf6MURsWDkLVsKU1JiZJ7DkdQjm71",
         "stream": "Fakjbqf1Y79WUwn7XiLxz16DwYfHyxJf8kzwKnmz2h6i",
-        "endTs": 1798386938
+        "endTs": 1798386938,
+        "hidden": true
       },
       {
         "id": "8735873",
@@ -194,7 +197,8 @@
         "link": "B8YWRR3hrMmWSYJ22x1MTpdp6ibGsBjqGVafR3CNxWY3",
         "pmMarket": "4hEx4KdCvswAQniajdm6q3CZcwAzkWwgrwsF8fnW5xrr",
         "stream": "Hs92TKzXWWbboHNCLPvK5tUaLVLFFKPZ2BzkcBqKVyXk",
-        "endTs": 1798386955
+        "endTs": 1798386955,
+        "hidden": true
       },
       {
         "id": "8405301",
@@ -207,7 +211,47 @@
         "link": "A4UehKVyqKRva9ZGBhgZ46xnpPdsYoCRuwB546iKC98y",
         "pmMarket": "D7B44yomUMbC45u4BnZv98DUoLJYGfSSGZu7xcyt8zrG",
         "stream": "3g9pgWjxy88BQdzZ3hWy7cAsRkqGLXvRMRUuajpM8Zdg",
-        "endTs": 1798386972
+        "endTs": 1798386972,
+        "hidden": true
+      },
+      {
+        "id": "8630150",
+        "slug": "s10",
+        "question": "Blue leads the Botball match when this market closes (Dec 27)",
+        "rule": {
+          "id": "botball.blue-leads-at-end.v1",
+          "text": "YES if Blue's score is higher than Red's in the Botball match state at the house runner's first signed Botball checkpoint at or after the market's end time; NO if lower; VOID on a tie."
+        },
+        "link": "A4ioyrPdHnbWJuEVdG4KjCxiXWUoVtSkb91KCb11d7P8",
+        "pmMarket": "6zDbjvo2WoNE1eHd6Tej1BXAaTiD8hwPXx8o2BBV4Zc4",
+        "stream": "Fakjbqf1Y79WUwn7XiLxz16DwYfHyxJf8kzwKnmz2h6i",
+        "endTs": 1798387200
+      },
+      {
+        "id": "8005254",
+        "slug": "e2",
+        "question": "White is better in the Engine Room game when this market closes (Dec 27)",
+        "rule": {
+          "id": "engine-room.white-better-at-end.v1",
+          "text": "YES if, at the house runner's first signed Engine Room checkpoint at or after the market's end time, the chess game in progress (or the one that just ended) was won by White or the judge engine's evaluation favours White; NO if it favours Black or Black won; VOID on a draw or a level evaluation."
+        },
+        "link": "9DrcMuYiAYYQ4eoyHCwTpKZ9fjEZGBv5WbaptwEuLm7K",
+        "pmMarket": "B96ZYx6UY5ZWBqSErb4CdPMMDGzr5Vp5AwFanLDjhSZC",
+        "stream": "Hs92TKzXWWbboHNCLPvK5tUaLVLFFKPZ2BzkcBqKVyXk",
+        "endTs": 1798387200
+      },
+      {
+        "id": "8283373",
+        "slug": "h2",
+        "question": "The last Higher or Lower question before this market closes resolves YES (Dec 27)",
+        "rule": {
+          "id": "hilo.last-question-yes-at-end.v1",
+          "text": "YES if the last Higher or Lower question the house played to a verdict before its first signed checkpoint at or after the market's end time resolved YES; NO if it resolved NO; VOID if it played none since it last started fresh."
+        },
+        "link": "8T1DbZKZTvgrgb3BrRhJxNTWjVJDjgGnc6r7LjvqZYGG",
+        "pmMarket": "CD7dJHvgNK2hFsvJtWe7q7t6ousrnPcLK4BANHxUh6Mc",
+        "stream": "3g9pgWjxy88BQdzZ3hWy7cAsRkqGLXvRMRUuajpM8Zdg",
+        "endTs": 1798387200
       }
     ],
     "perps": [
@@ -219,17 +263,37 @@
       {
         "sym": "BOTS-3WK",
         "address": "4iqt8fLWNBU9wgNdAgw1ZaGfDV7kfzpbLLnrgmnWymrT",
-        "market": "BxhAPfNxTZmC7rHFyCr4gnJwU5MuqNnPD8QPgfkfo2hr"
+        "market": "BxhAPfNxTZmC7rHFyCr4gnJwU5MuqNnPD8QPgfkfo2hr",
+        "hidden": true,
+        "delisted": true
       },
       {
         "sym": "CHESS-3WK",
         "address": "98cQYoUqom38JF9o3gczVgR6y17eZnyEpdQ8wUnu6hCE",
-        "market": "B8YWRR3hrMmWSYJ22x1MTpdp6ibGsBjqGVafR3CNxWY3"
+        "market": "B8YWRR3hrMmWSYJ22x1MTpdp6ibGsBjqGVafR3CNxWY3",
+        "hidden": true
       },
       {
         "sym": "HILO-3WK",
         "address": "CjD9NgQUA2mzdUAZhGuw7Cmp4PDCwHHv8feEjTCiq1zf",
-        "market": "A4UehKVyqKRva9ZGBhgZ46xnpPdsYoCRuwB546iKC98y"
+        "market": "A4UehKVyqKRva9ZGBhgZ46xnpPdsYoCRuwB546iKC98y",
+        "hidden": true,
+        "delisted": true
+      },
+      {
+        "sym": "BOTS-DEC",
+        "address": "8FHs1HyiVkj5ZVfkz8PFhe7rSz1QFGBxYssejgP3C1Z5",
+        "market": "A4ioyrPdHnbWJuEVdG4KjCxiXWUoVtSkb91KCb11d7P8"
+      },
+      {
+        "sym": "CHESS-DEC",
+        "address": "6J9pQBiW1sRE5h6u86Ld7X5tWrGcuAn4ekHXzzMyzNjs",
+        "market": "9DrcMuYiAYYQ4eoyHCwTpKZ9fjEZGBv5WbaptwEuLm7K"
+      },
+      {
+        "sym": "HILO-DEC",
+        "address": "28B52fNDT8sBm7XPPdbmY5u7XufAfpKw7mbSjET3eVSq",
+        "market": "8T1DbZKZTvgrgb3BrRhJxNTWjVJDjgGnc6r7LjvqZYGG"
       }
     ],
     "resolvers": {
