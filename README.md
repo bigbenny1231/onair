@@ -56,7 +56,7 @@ flowchart LR
 House rooms are deterministic: the runner signs a state checkpoint every 2 seconds, and anyone can replay a round from its bundle and check the result (the room's **Proof** button runs that check in the browser).
 
 ## pm-AMM integration
-Segment and season markets are pm-AMM pools opened through `onair_markets` by CPI; half of the 1% swap fee goes to the stream's creator through a permissionless `route_fees` instruction. Odds perps in `onair_perps` mark to a time-weighted pm-AMM price of their market, so the two products share one price. Each house room has a pm-AMM market and a perp open through judging (markets to about Dec 27, perps to about Dec 22).
+Segment and season markets are pm-AMM pools opened through `onair_markets` by CPI; half of the 1% swap fee goes to the stream's creator through a permissionless `route_fees` instruction. Odds perps in `onair_perps` mark to a time-weighted pm-AMM price of their market, so the two products share one price. Each house room has a 30,000-point pm-AMM market and an odds perp with about 500 points of room per side, open through judging (perps trade until Dec 18, markets close Dec 27).
 
 RPC: the server's chain reads and the app's RPC gate run on a Helius devnet endpoint (Helius free RPC bounty).
 
