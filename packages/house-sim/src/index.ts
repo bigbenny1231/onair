@@ -16,6 +16,8 @@ export * from "./verify.ts";
 export { BotballSim, initPhysics, ARENA, DT, TEAM_NAMES, statsDelta } from "./botball/sim.ts";
 export type { BotballSnapshot, BotballStats, BotballEvent, BotballFrame, GameState, Team, BodyFrame } from "./botball/sim.ts";
 export { CARD_IDS, CARDS, isCardId, cardIndex } from "./botball/cards.ts";
+export { botballRulesFor, BOTBALL_RULES_BY_SIM_VERSION, RULES_0_1_0, RULES_0_1_1 } from "./botball/rules.ts";
+export type { BotballRules } from "./botball/rules.ts";
 export type { CardId, CardParams } from "./botball/cards.ts";
 export { ChessSim, DEFAULT_CHESS_CONFIG, HOUSE_ENGINES, chessStatsDelta, uciToObj } from "./chess/sim.ts";
 export type { ChessState, ChessStats, ChessPly, ChessEvent, PlayerCfg, ChessConfig, MoveProvider } from "./chess/sim.ts";

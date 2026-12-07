@@ -1,8 +1,15 @@
 /** Versions and the house config root ("before air" fingerprint of everything that affects play). */
 import { ByteWriter, sha256 } from "./bytes.ts";
 import { TAG_CONFIG } from "./feed.ts";
+import { BOTBALL_RULES_BY_SIM_VERSION } from "./botball/rules.ts";
 
-export const SIM_VERSION = "house-sim/0.1.0";
+/**
+ * The sim version the live runner plays and commits in the config root. 0.1.1 adds the Botball corner referee
+ * (botball/rules.ts); Engine Room and Higher or Lower are the same in every version.
+ */
+export const SIM_VERSION = "house-sim/0.1.1";
+/** Every sim version verify() replays: a window replays under the rules its committed `sim.version` names. */
+export const SIM_VERSIONS: readonly string[] = Object.keys(BOTBALL_RULES_BY_SIM_VERSION);
 export const PHYSICS_VERSION = "@dimforge/rapier2d-deterministic-compat@0.21.0";
 export const ENGINE_VERSION = "stockfish@19.0.1/stockfish-19-lite-single";
 

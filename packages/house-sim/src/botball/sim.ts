@@ -9,6 +9,8 @@ import { ByteWriter, fromBase64, sha256, toBase64 } from "../bytes.ts";
 import { clamp, dcos, dsin, len, PI } from "../dmath.ts";
 import { Prng } from "../prng.ts";
 import { CARD_IDS, CARDS, cardIndex, type CardId, type CardParams } from "./cards.ts";
+import { botballRulesFor, type BotballRules } from "./rules.ts";
+import { SIM_VERSION } from "../config.ts";
 
 /* ---------------- Arena (metres) ---------------- */
 export const ARENA = {
@@ -29,6 +31,13 @@ const BALL_DENSITY = 0.6;
 const CAR_DENSITY = 2;
 const ACCEL = 34; // m/s^2 at full throttle
 const STALL_TICKS = 150;
+/**
+ * Corner zone (0.1.1 corner referee): the last 3 m of the pitch in both x and y. The corner wedges cut the tip off,
+ * so a ball pinned against a wedge (about |x| 18.3, |y| 10.5) or along either wall next to it is inside; a ball
+ * merely rolling past crosses the zone in well under a second, far short of STALL_TICKS.
+ */
+const CORNER_X = ARENA.halfLength - 3;
+const CORNER_Y = ARENA.halfWidth - 3;
 const STUCK_TICKS = 40;
 const REVERSE_TICKS = 28;
 
@@ -106,17 +115,23 @@ export class BotballSim {
   world: RAPIER.World;
   game: GameState;
   private rng: Prng;
+  /** The rule set this sim plays under; chosen by the caller from the committed sim version, never stored in a snapshot. */
+  readonly rules: Readonly<BotballRules>;
   events: BotballEvent[] = [];
 
-  private constructor(world: RAPIER.World, game: GameState) {
+  private constructor(world: RAPIER.World, game: GameState, rules: Readonly<BotballRules>) {
+    this.rules = rules;
     this.world = world;
     this.world.timestep = DT;
     this.game = game;
     this.rng = new Prng(game.rng);
   }
 
-  /** A fresh match at kickoff. `seed` only fills the PRNG until the first window reseeds it. */
-  static create(seed: Uint8Array = new Uint8Array(32)): BotballSim {
+  /**
+   * A fresh match at kickoff. `seed` only fills the PRNG until the first window reseeds it. `rules` defaults to the
+   * live sim version's (SIM_VERSION); verify() passes the rules of the version a bundle committed.
+   */
+  static create(seed: Uint8Array = new Uint8Array(32), rules: Readonly<BotballRules> = LIVE_RULES): BotballSim {
     const world = new RAPIER.World({ x: 0, y: 0 });
     buildArena(world);
     const ball = world.createRigidBody(
@@ -147,16 +162,20 @@ export class BotballSim {
       reverse: [0, 0, 0, 0],
       handles: { ball: ball.handle, cars: cars as [number, number, number, number] },
     };
-    const sim = new BotballSim(world, game);
+    const sim = new BotballSim(world, game, rules);
     sim.resetKickoff();
     return sim;
   }
 
-  static restore(snap: BotballSnapshot): BotballSim {
+  /**
+   * Snapshots are the same under every rule set, so a snapshot taken under 0.1.0 (the live runner's saved state)
+   * restores into a sim playing 0.1.1 and the other way round; `rules` decides how play continues from it.
+   */
+  static restore(snap: BotballSnapshot, rules: Readonly<BotballRules> = LIVE_RULES): BotballSim {
     if (snap.v !== 1) throw new Error("unknown Botball snapshot version");
     const world = RAPIER.World.restoreSnapshot(fromBase64(snap.world));
     if (!world) throw new Error("Rapier could not restore the snapshot");
-    return new BotballSim(world, structuredClone(snap.game));
+    return new BotballSim(world, structuredClone(snap.game), rules);
   }
 
   snapshot(): BotballSnapshot {
@@ -240,9 +259,26 @@ export class BotballSim {
       this.resetKickoff();
     } else if (g.pause === 0) {
       const bv = this.ball().linvel();
-      g.stall = bv.x * bv.x + bv.y * bv.y < 1.44 ? g.stall + 1 : 0;
-      if (g.stall >= STALL_TICKS) this.freeBall(bp);
+      const slow = bv.x * bv.x + bv.y * bv.y < 1.44;
+      // 0.1.1 corner referee: cars shoving a ball wedged in a corner keep it jiggling above the slow-ball speed, so in
+      // a corner zone the stall counts whatever the speed (it still resets once the ball leaves the zone at speed).
+      const cornered = this.rules.cornerReferee && Math.abs(bp.x) > CORNER_X && Math.abs(bp.y) > CORNER_Y;
+      g.stall = slow || cornered ? g.stall + 1 : 0;
+      if (g.stall >= STALL_TICKS) {
+        if (cornered) this.dropBall();
+        else this.freeBall(bp);
+      }
     }
+  }
+
+  /**
+   * Corner referee (0.1.1): a ball held in a corner for STALL_TICKS is dropped at the centre spot and every car goes
+   * back to its kickoff spot, score unchanged. Squirting the ball out (freeBall) does not work there: the cars
+   * crowding the corner sit between the ball and the centre and knock it straight back in.
+   */
+  private dropBall(): void {
+    this.events.push({ kind: "free", tick: this.game.tick });
+    this.resetKickoff();
   }
 
   /** Referee: a ball pinned for 2.5 s squirts out towards the centre spot with a little jitter. */
@@ -507,5 +543,7 @@ function buildArena(world: RAPIER.World): void {
     for (const sy of [-1, 1]) add(sx * (L - 0.9), sy * (W - 0.9), 1.6, 0.4, sx * sy > 0 ? -PI / 4 : PI / 4);
   }
 }
+
+const LIVE_RULES = botballRulesFor(SIM_VERSION)!;
 
 export { CARD_IDS };
