@@ -347,12 +347,19 @@ function CreatorCard({ c, following, busy, onToggle }: { c: Creator; following: 
 const SAMPLE_FEED = [["#48211", "Does the chain break on the next card?", "NO", "4.0s"], ["#48209", "Blue concedes in the next 30 s?", "YES", "4.6s"], ["#48206", "Crowd chant overtakes the bass line?", "YES", "4.2s"], ["#48202", "Judge tastes before the buzzer?", "NO", "4.4s"], ["#48199", "PixelMarrow flags in the next 30 s?", "YES", "3.9s"]] as const;
 function ProofBand() {
   // Demo: the sample rows below. On chain: the latest calls the indexer has settled, or an empty state.
-  const [recent, setRecent] = useState<{ id: string; question: string; outcome?: "YES" | "NO"; voided?: boolean }[] | undefined>();
+  const [recent, setRecent] = useState<{ id: string; question: string; outcome?: "YES" | "NO"; voided?: boolean; result?: "YES" | "NO"; voidReason?: "no_callers" | "no_winners" }[] | undefined>();
   useEffect(() => { if (onChain) void api.proof.recent?.(5).then(setRecent).catch(() => setRecent([])); }, []);
   const [resolvers, setResolvers] = useState<Resolver[] | undefined>();
   useEffect(() => { let live = true; void api.resolvers.list().then((r) => live && setResolvers(r), () => live && setResolvers([])); return () => { live = false; }; }, []);
   const panel = (resolvers ?? []).filter((r) => r.status !== "cooldown");
-  const feed: readonly (readonly [string, string, string, string])[] = onChain ? (recent ?? []).map((c) => [c.id, c.question, c.voided ? "VOID" : c.outcome ?? "", ""] as const) : SAMPLE_FEED;
+  // On chain the id is the call's address: shown short. A call voided only because nobody called it shows its verdict's side, marked refunded.
+  const shortId = (id: string) => (id.length > 14 ? `${id.slice(0, 4)}…${id.slice(-4)}` : id);
+  const feed: readonly { id: string; label: string; q: string; o: string; t: string; note?: string }[] = onChain
+    ? (recent ?? []).map((c) => {
+        const refunded = !!c.voided && !!c.voidReason && !!c.result;
+        return { id: c.id, label: shortId(c.id), q: c.question, o: refunded ? c.result! : c.voided ? "VOID" : c.outcome ?? "", t: "", ...(refunded ? { note: c.voidReason === "no_winners" ? "Nobody called it · stakes refunded" : "No calls this round · nothing at stake" } : {}) };
+      })
+    : SAMPLE_FEED.map(([id, q, o, t]) => ({ id, label: id, q, o, t }));
   return (
     <section className="relative overflow-hidden rounded-[32px] border border-line-1 bg-[radial-gradient(120%_120%_at_0%_0%,rgba(35,229,161,.09),transparent_45%),radial-gradient(90%_90%_at_100%_100%,rgba(255,79,26,.10),transparent_50%),#09090c] p-6 md:p-12">
       <div className="pointer-events-none absolute inset-0 opacity-[.35] [background-image:linear-gradient(rgba(255,255,255,.04)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.04)_1px,transparent_1px)] [background-size:48px_48px] [mask-image:radial-gradient(70%_70%_at_50%_40%,#000,transparent)]" />
@@ -370,12 +377,15 @@ function ProofBand() {
           <div className="overflow-hidden rounded-[20px] border border-line-1 bg-black/30">
             <div className="flex items-center justify-between border-b border-line-1 px-4 py-3 text-micro uppercase text-fg-3"><span className="flex items-center gap-2"><span className="live-dot h-1.5 w-1.5 rounded-full bg-yes" />{onChain ? "Recently settled" : "Settling now"}</span><span>{onChain ? "outcome" : "outcome · time to proof"}</span></div>
             {!feed.length && <div className="px-4 py-6 text-center text-[13px] text-fg-3">{recent ? "Settled calls show up here as streams resolve them." : "Loading…"}</div>}
-            {feed.map(([id, q, o, t], i) => (
-              <motion.div key={id} initial={{ opacity: 0, x: -16 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ delay: i * 0.07, ...spring.smooth }} className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-3 border-b border-line-1 px-4 py-3 text-[13.5px] last:border-0">
-                <Icon name="proof" size={16} className="text-yes" />
-                <span className="min-w-0 leading-snug"><span className="num mr-2 text-fg-4">{id}</span>{q}</span>
-                <span className={cn("rounded-[6px] px-1.5 py-0.5 text-[11px] font-bold", o === "YES" ? "bg-yes-soft text-yes" : o === "NO" ? "bg-no-soft text-no" : "bg-white/[.06] text-fg-2")}>{o}</span>
-                <span className="num w-10 text-right text-fg-3">{t}</span>
+            {feed.map(({ id, label, q, o, t, note }, i) => (
+              <motion.div key={id} data-testid="settled-row" initial={{ opacity: 0, x: -16 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ delay: i * 0.07, ...spring.smooth }} className={cn("grid items-center gap-3 border-b border-line-1 px-4 py-3 text-[13.5px] last:border-0", t ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto]")}>
+                <Icon name={note ? "replay" : "proof"} size={16} className={note ? "text-fg-3" : "text-yes"} />
+                <span className="min-w-0 leading-snug">
+                  <span className="block"><span className="num whitespace-nowrap text-fg-4" title={id}>{label}</span><span aria-hidden className="mx-1.5 text-fg-4">·</span>{q}</span>
+                  {note && <span className="mt-0.5 block text-[12px] text-fg-3">{note}</span>}
+                </span>
+                <span className={cn("rounded-[6px] px-1.5 py-0.5 text-[11px] font-bold", o === "YES" ? "bg-yes-soft text-yes" : o === "NO" ? "bg-no-soft text-no" : "bg-white/[.06] text-fg-2", note && "opacity-80")}>{o}</span>
+                {t && <span className="num w-10 text-right text-fg-3">{t}</span>}
               </motion.div>
             ))}
           </div>

@@ -63,11 +63,14 @@ milliseconds unless a field says otherwise. Addresses are base58. Errors are
 ### Shapes
 
 `LiveCall`: `{ id, streamId, question, opensAt, closesAt, lockAt, watchAt, watchEndsAt, yesPool,
-noPool, status, outcome?, voided?, history, drandRound? }`. `status` follows the clock and the call
+noPool, status, outcome?, voided?, result?, voidReason?, history, drandRound? }`. `status` follows the clock and the call
 phase: `open` (before lock_at), `closed` (locked, before the watch window), `watch`, `resolving`
 (watch over, no settlement yet), `resolved` (settled or voided). `outcome` is `"YES" | "NO"` once
-settled; `voided: true` for a voided call. `history` holds the stream's last ten outcomes, oldest
-first.
+settled; `voided: true` for a voided call. A call voided only because nobody called it (`void_reason`
+NO_CALLERS 2) or nobody called the winning side (NO_WINNERS 3) still has a signed Verdict: its side is
+`result` (`"YES" | "NO"`) with `voidReason` `"no_callers" | "no_winners"`, and `voided` stays true (every
+stake was refunded). A true void (operator, stale, no reveal, a VOID verdict) has neither. `history`
+holds the stream's last ten results, oldest first: settled outcomes and those verdict sides.
 
 `Stream`: `{ id, title, creatorId, category, kind: "house" | "creator", renderer, video, poster,
 vertical?, viewers, coin?, tagline, markets, segment, grade, bust?, mode: "play" | "real" }`.
