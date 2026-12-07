@@ -173,6 +173,7 @@ function RailControls({ target }: { target: React.RefObject<HTMLDivElement | nul
 /* ================= 01 CLOSING SOON ================= */
 function ClosingSoon() {
   const ref = useRef<HTMLDivElement>(null);
+  useOnAirCount(listedStreams); // re-render when a creator stream goes on or off air, so the rail below follows it
   return (
     <section aria-labelledby="closing">
       <SectionHead n="01" kicker="Closing soon" title={<span id="closing">Calls about to lock.</span>} sub="20 seconds to call. The next 30 decide it. Paid the moment it's proven." right={<div className="flex items-center gap-3"><RailControls target={ref} /><Link to="/live" className="press group flex h-10 items-center gap-1.5 rounded-full border border-line-2 px-4 text-[13.5px] font-semibold text-fg-2 hover:bg-white/[.04] hover:text-fg-1">All live<Icon name="arrowRight" size={15} className="transition-transform group-hover:translate-x-0.5" /></Link></div>} />

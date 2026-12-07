@@ -336,12 +336,19 @@ export class Views {
   /* ---- calls ---- */
 
   /** Outcomes (onair_proof 1 / 2 / 3) of the Verdicts whose subject is one of `callIds`, one batched query. */
-  private async verdictOutcomes(callIds: string[]): Promise<Map<string, number>> {
-    const ids = [...new Set(callIds)];
-    if (!ids.length) return new Map();
-    const rows = await this.db.accountsByName("Verdict", "AND data->>'subject' = ANY($2)", [ids]);
-    const want = new Set(ids);
-    return new Map(rows.filter((v) => want.has(String(v.data.subject))).map((v) => [String(v.data.subject), n(v.data.outcome)]));
+  private async verdictOutcomes(calls: AccountRow[]): Promise<Map<string, number>> {
+    if (!calls.length) return new Map();
+    // Only the stream creator's own verdict counts (onair_calls settles from verdict.creator == stream.creator): any registered creator can
+    // post a Verdict PDA for a subject, so one from anyone else must not show as the round's result.
+    const creatorOf = new Map<string, string>();
+    const streamCreator = new Map<string, string>();
+    for (const c of calls) {
+      const st = String(c.data.stream);
+      if (!streamCreator.has(st)) streamCreator.set(st, String((await this.db.account(st))?.data.creator ?? ""));
+      creatorOf.set(c.address, streamCreator.get(st)!);
+    }
+    const rows = await this.db.accountsByName("Verdict", "AND data->>'subject' = ANY($2)", [[...creatorOf.keys()]]);
+    return new Map(rows.filter((v) => { const want = creatorOf.get(String(v.data.subject)); return !!want && String(v.data.creator) === want; }).map((v) => [String(v.data.subject), n(v.data.outcome)]));
   }
 
   /**
@@ -355,7 +362,7 @@ export class Views {
       "AND data->>'stream' = $2 AND ((data->>'phase')::int = 2 OR ((data->>'phase')::int = 3 AND (data->>'void_reason')::int IN (2, 3))) ORDER BY (data->>'index')::bigint DESC LIMIT $3",
       [stream, limit * 2],
     );
-    const verdicts = await this.verdictOutcomes(rows.filter((r) => voidedForCallers(r.data)).map((r) => r.address));
+    const verdicts = await this.verdictOutcomes(rows.filter((r) => voidedForCallers(r.data)));
     const out: Side[] = [];
     for (const r of rows) {
       const s = n(r.data.phase) === 2 ? side(r.data.outcome) : voidResult(r.data, verdicts.get(r.address))?.result;
@@ -367,7 +374,7 @@ export class Views {
 
   private async callShapes(rows: AccountRow[], nowMs: number, withHistory = true): Promise<LiveCall[]> {
     const qs = await this.questionText(rows.map((r) => String(r.data.question_hash)));
-    const verdicts = await this.verdictOutcomes(rows.filter((r) => voidedForCallers(r.data)).map((r) => r.address));
+    const verdicts = await this.verdictOutcomes(rows.filter((r) => voidedForCallers(r.data)));
     const modes = new Map<string, number>();
     const hist = new Map<string, Side[]>();
     const out: LiveCall[] = [];

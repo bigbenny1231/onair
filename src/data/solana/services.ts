@@ -491,15 +491,19 @@ export function createSolanaServices(d: SolanaDeps): Services {
     // On a house channel the next call opens within seconds of the last one's window: look for it every 2 s (for two minutes at most)
     // instead of waiting on the slower poll or on an account notification a public RPC may never send, so a finished call never covers a live one.
     const house = streamId in CHANNEL_OF;
+    let lastOpenEvent = -Infinity;
     const awaitingNext = () => house && !!cur && (cur.view.phase === CALL_PHASE.SETTLED || cur.view.phase === CALL_PHASE.VOIDED || now() >= cur.view.watchEndsAt * 1000) && now() - cur.view.watchEndsAt * 1000 < 120_000;
     const clock = setInterval(() => {
       void quiet(recheckQuestion()); emit();
-      if (awaitingNext() && now() - lastLoad >= 2000 && !(typeof document !== "undefined" && document.hidden)) void quiet(load());
+      // Only while the feed is not delivering its open events (it is down, or this room's open was missed): with the feed live, the open
+      // event loads the next call at once, and a 2 s look per tile would spend the shared RPC budget for nothing.
+      const feedCovers = typeof d.feed?.live === "function" && d.feed.live() && now() - lastOpenEvent < 90_000;
+      if (awaitingNext() && !feedCovers && now() - lastLoad >= 2000 && !(typeof document !== "undefined" && document.hidden)) void quiet(load());
     }, 1000);
     const poll = setInterval(() => { if (!(typeof document !== "undefined" && document.hidden)) void quiet(load()); }, pollMs * 2);
     // The house feed says a window opened before the chain notification arrives: load now, and once more shortly after in case the RPC lags.
     const channel = CHANNEL_OF[streamId];
-    const offOpen = channel && d.feed?.opens ? d.feed.opens.on((e) => { if (e.channel !== channel) return; void quiet(load()); setTimeout(() => { if (alive) void quiet(load()); }, 1500); }) : undefined;
+    const offOpen = channel && d.feed?.opens ? d.feed.opens.on((e) => { if (e.channel !== channel) return; lastOpenEvent = now(); void quiet(load()); setTimeout(() => { if (alive) void quiet(load()); }, 1500); }) : undefined;
     const offMode = mode.subscribe(() => { cur = undefined; drop(); void quiet(load()); });
     return () => { alive = false; drop(); clearInterval(clock); clearInterval(poll); offMode(); offOpen?.(); };
   }

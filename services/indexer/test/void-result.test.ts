@@ -13,7 +13,7 @@ const call = (i: number, data: Record<string, unknown>): AccountRow => ({
   address: `Call${i}`, program: "onair_calls", name: "Call", lamports: 1, slot: 1,
   data: { stream: STREAM, index: String(i), question_hash: "00".repeat(32), opened_at: "88", lock_at: "100", watch_starts_at: "103", watch_ends_at: "133", yes_pool: "0", no_pool: "0", outcome: 0, void_reason: 0, ...data },
 });
-const verdict = (subject: string, outcome: number): AccountRow => ({ address: `V-${subject}`, program: "onair_proof", name: "Verdict", lamports: 1, slot: 1, data: { subject, outcome, status: 2 } });
+const verdict = (subject: string, outcome: number, creator = "H"): AccountRow => ({ address: `V-${subject}-${creator}`, program: "onair_proof", name: "Verdict", lamports: 1, slot: 1, data: { subject, outcome, status: 2, creator } });
 
 function fakeDb(rows: AccountRow[]) {
   const verdictQueries: unknown[][] = [];
@@ -97,5 +97,12 @@ describe("Views", () => {
     const { db } = fakeDb(rows);
     expect(await new Views(db).call("Call1", 0)).toMatchObject({ voided: true, result: "NO", voidReason: "no_callers" });
     expect(await new Views(db).call("Call2", 0)).not.toHaveProperty("result");
+  });
+
+  it("only the stream creator's verdict counts: a Verdict another creator posted for the same call is ignored", async () => {
+    const spoof = [rows[0]!, call(7, { phase: 3, outcome: 3, void_reason: 2 }), verdict("Call7", 1, "Mallory")];
+    const c = await new Views(fakeDb(spoof).db).currentCall(STREAM, 0);
+    expect(c).toMatchObject({ id: "Call7", voided: true });
+    expect(c && "result" in c).toBe(false);
   });
 });
