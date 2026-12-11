@@ -45,4 +45,4 @@ words) and the project's state follow this section. Where the repo's CLAUDE.md o
 The hive's skills are listed for you by name and description; load the matching one before that kind of work
 (scope, plan-new, plan-change, plan-handoff, plan-status, pr-ready, small-check, issue-from-idea, new-project).
 
-<!-- hive-standards: kit 0.4.3 standards b78d137577c5 -->
+<!-- hive-standards: kit 0.4.3 standards 29b7638044ab -->

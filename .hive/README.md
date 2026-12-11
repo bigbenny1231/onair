@@ -54,10 +54,11 @@ setting says (see How merging works). Bugbot's Autofix stays off.
     after the same checks. Only his own reply counts, never a bot's or a Bugbot post.
 - With no `merge:` line, building and demo projects default to `auto` and live projects to `ask`. A missing or broken
   stage file always means `ask`.
-- It always asks instead when Bugbot has any finding, Bugbot hasn't posted after 45 minutes, or GitHub says the pull
-  request can't merge yet (a branch rule or a required approval). The hive never bypasses a branch rule.
+- It asks instead when Bugbot has a Medium or Low finding, Bugbot hasn't posted after 45 minutes, or GitHub says the
+  pull request can't merge yet (a branch rule or a required approval). A High finding first goes back to the job for a
+  fix (see above). The hive never bypasses a branch rule.
 - A frozen demo runs no job without the owner's `demo-ok` label, so nothing merges there without his yes either.
-- Onboarding and plan pull requests always ask, because they change rule files or a plan. Art (`dot-art`) pull
+- Onboarding and plan pull requests (and any job on a plan step) always ask, because they change rule files or a plan. Art (`dot-art`) pull
   requests and the owner's own pull requests are always his to merge.
 - That's in hive-infra, `dispatcher/hive/merger.py`.
 
@@ -89,4 +90,4 @@ setting says (see How merging works). Bugbot's Autofix stays off.
 2. The owner turns on Codex review for the repo (Codex settings, Code review) and adds the repo to Bugbot (Grok Build
    dashboard, Bugbot), with Autofix off.
 
-<!-- hive-standards: kit 0.4.3 standards b78d137577c5 -->
+<!-- hive-standards: kit 0.4.3 standards 29b7638044ab -->

@@ -11,7 +11,7 @@ Review against the hive standards below and the repo's own CLAUDE.md. Flag as hi
 - Installs that run scripts, downloads piped into a shell, mainnet or production commands.
 - A number, result or API that the change asserts but nothing in the repo backs up.
 - A user-facing change that would break at phone or desktop sizes.
-Comment only. Approving, merging and pushing fixes are the owner's.
+Comment only. Reviewers never approve, merge or push fixes; merging follows the repo's `merge:` setting.
 
 ### Hive standards (every agent: Claude, the local model, Codex, Grok)
 
@@ -58,4 +58,4 @@ words) and the project's state follow this section. Where the repo's CLAUDE.md o
 The hive's skills are listed for you by name and description; load the matching one before that kind of work
 (scope, plan-new, plan-change, plan-handoff, plan-status, pr-ready, small-check, issue-from-idea, new-project).
 
-<!-- hive-standards: kit 0.4.3 standards b78d137577c5 -->
+<!-- hive-standards: kit 0.4.3 standards 29b7638044ab -->
