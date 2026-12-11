@@ -1,0 +1,71 @@
+<!-- Written by hive-kit (`plugins/hive/lib/pack.py repo-files`) from standards/HOW-IT-WORKS.md. Don't edit here: change the kit and re-run it. -->
+
+# How the hive works
+
+The hive is the owner's set of AI agents that work on his GitHub repos. This file tells every agent (and every
+person) what is going on in this repo: who does what, how work and reviews start, where the rules live and how to
+check them. It is written by hive-kit from one source, so it reads the same in every repo.
+
+## Who does what
+| Who | What it does here | How it starts | Reads |
+|---|---|---|---|
+| Owner | Approves issues, decides, merges. Nothing merges without him. | — | — |
+| Claude (hive job) | Plans, features, hard bugs, hotfixes; reviews pull requests | the hive dispatcher | `HIVE.md` brief + `CLAUDE.md` + `.claude/rules/` |
+| Local model (hive job) | Small fixes, summaries, triage, overnight coding, through the Pi agent | the hive dispatcher | the same brief as Claude, via `AGENTS.md` |
+| Codex | Reviews pull requests on GitHub by itself; comments only | its own GitHub integration | `AGENTS.md` (Code Review Rules) |
+| Grok Build Bugbot | Reviews pull requests on GitHub by itself; comments and a neutral check | its own GitHub integration | `.cursor/BUGBOT.md` |
+| Codex (art) | Graphics, icons, pictures, video, only when the owner asks it directly | the owner | `AGENTS.md` |
+
+No reviewer approves, merges or pushes fixes. Bugbot's Autofix stays off.
+
+## How work starts
+- The dispatcher runs on the owner's always-on machine and checks GitHub every minute.
+- It takes an issue only when the owner's account adds the `approved` label.
+- The issue's labels pick the kind of job: `hotfix`, `art`, `small`, `rebase`, `diagnose`, `onboarding`, `plan`,
+  otherwise `feature`.
+- `small` (and summaries and triage) go to the local model first: 2 runs, then 2 Claude runs, then back to the owner.
+  Everything else goes to Claude: 2 runs with different approaches, then back to the owner.
+- `art` issues are not hive jobs. The hive leaves one comment and the owner asks Codex for the art himself.
+- A job works on its own branch, `hive/<kind>-<number>`, in its own checkout. The repo's test command decides pass
+  or fail. The hive pushes the branch and opens the pull request.
+- Every job stops at 2 review rounds, 24 hours of work or its spend cap, and comes back to the owner with what was
+  tried. Outages and rate limits never count as failed runs.
+
+## How reviews happen
+- **Hive review (Claude):** every open, non-draft pull request in this repo from the owner or the hive's own bot gets
+  one review per new commit. It posts a commit status named `hive`.
+- **Codex:** reviews automatically when the owner has turned on automatic review for this repo in Codex's
+  settings. Anyone with access can also comment `@codex review` on a pull request.
+- **Grok Build Bugbot:** reviews when a pull request opens or changes, if the repo is on in Bugbot's settings.
+  Comment `bugbot run` to run it again.
+- The three run side by side; nothing waits on Codex or Bugbot.
+
+## Where the rules live
+- One source: `standards/STANDARDS.md` and this file, in the owner's hive-kit repo. Each repo gets copies, written by
+  the kit and stamped with the kit version:
+  - `.claude/rules/hive-standards.md`: Claude Code and the Grok Build agent
+  - the hive block in `AGENTS.md`: Codex and the local model (the rest of `AGENTS.md` is the repo's own)
+  - `.cursor/BUGBOT.md`: Bugbot
+  - `.hive/README.md`: this file
+- Don't edit those copies. Change the kit, then rewrite them:
+  `python3 -I <kit>/plugins/hive/lib/pack.py repo-files --write .`
+- The repo's own `CLAUDE.md` holds its conventions (names, layout, commands). Where it is stricter, it wins.
+- In a hive job, each agent also gets the owner's own rules and the project's state from his private vault repo,
+  the hive's skills, and guard hooks that block secrets, rule files and anything outside the checkout.
+- Agents never change these rule files themselves; a change is the owner's own pull request.
+
+## How to check things
+- Are this repo's rule files current? `python3 -I <kit>/plugins/hive/lib/pack.py check-repo .`
+- This repo's test command and stage (building, demo, live, paused) are in `.hive/project.yml` when the repo is a
+  hive project. Run the test command before calling any change done.
+- On the hive machine, `tools/hive-doctor.sh` (in the hive-infra repo) checks every agent: the kit, the guard
+  hooks, the Pi agent, the local model's tool calls, and these files on each project's main branch.
+- What the hive is doing right now: the heartbeat issue in the owner's vault repo and the owner's hive Slack channel.
+
+## Setting up a new repo
+1. The `new-project` skill opens one `onboarding` pull request with `CLAUDE.md`, `.hive/project.yml`, the
+   plan-check workflow and these rule files. The owner merges it.
+2. The owner turns on Codex review for the repo (Codex settings, Code review) and adds the repo to Bugbot (Grok Build
+   dashboard, Bugbot), with Autofix off.
+
+<!-- hive-standards: kit 0.4.1 standards ca62a786bc5f -->
