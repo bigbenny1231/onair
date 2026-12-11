@@ -9,14 +9,15 @@ check them. It is written by hive-kit from one source, so it reads the same in e
 ## Who does what
 | Who | What it does here | How it starts | Reads |
 |---|---|---|---|
-| Owner | Approves issues, decides, merges. Nothing merges without him. | — | — |
+| Owner | Approves issues, decides, and merges whatever this repo's `merge:` setting leaves to him. | — | — |
 | Claude (hive job) | Plans, features, hard bugs, hotfixes; reviews pull requests | the hive dispatcher | `HIVE.md` brief + `CLAUDE.md` + `.claude/rules/` |
 | Local model (hive job) | Small fixes, summaries, triage, overnight coding, through the Pi agent | the hive dispatcher | the same brief as Claude, via `AGENTS.md` |
 | Codex | Reviews pull requests on GitHub by itself; comments only | its own GitHub integration | `AGENTS.md` (Code Review Rules) |
 | Grok Build Bugbot | Reviews pull requests on GitHub by itself; comments and a neutral check | its own GitHub integration | `.cursor/BUGBOT.md` |
 | ChatGPT (Dot, art) | Graphics, icons, pictures; video only when a brief asks | a `dot-art` pull request the hive opens | the brief in that pull request |
 
-No reviewer approves, merges or pushes fixes. Bugbot's Autofix stays off.
+No reviewer and no agent approves, merges or pushes fixes. Only the dispatcher merges, as the repo's `merge:`
+setting says (see How merging works). Bugbot's Autofix stays off.
 
 ## How work starts
 - The dispatcher runs on the owner's always-on machine and checks GitHub every minute.
@@ -43,6 +44,23 @@ No reviewer approves, merges or pushes fixes. Bugbot's Autofix stays off.
 - The three run side by side; nothing waits on Codex or Bugbot. One exception: when Bugbot's GitHub review of the
   latest commit of a hive pull request has a **High** finding, the dispatcher sends the job back for a fix (one review
   round); after two rounds it goes to the owner. That's in hive-infra, `dispatcher/hive/listener.py`.
+
+## How merging works
+- Each hive project's `.hive/project.yml` has a `merge:` line. It covers the hive's own pull requests only.
+  - `auto`: the hive merges (squash) once its own review passed, Bugbot's post on the latest commit has no findings
+    at all, and every check is green. It says so in #hive.
+  - `small`: the same, but only for `small` jobs; everything else asks.
+  - `ask`: the hive asks the owner once in #hive. His reply `merge` in that thread merges it, on the same commit and
+    after the same checks. Only his own reply counts, never a bot's or a Bugbot post.
+- With no `merge:` line, building and demo projects default to `auto` and live projects to `ask`. A missing or broken
+  stage file always means `ask`.
+- It asks instead when Bugbot has a Medium or Low finding, Bugbot hasn't posted after 45 minutes, or GitHub says the
+  pull request can't merge yet (a branch rule or a required approval). A High finding first goes back to the job for a
+  fix (see above). The hive never bypasses a branch rule.
+- A frozen demo runs no job without the owner's `demo-ok` label, so nothing merges there without his yes either.
+- Onboarding and plan pull requests (and any job on a plan step) always ask, because they change rule files or a plan. Art (`dot-art`) pull
+  requests and the owner's own pull requests are always his to merge.
+- That's in hive-infra, `dispatcher/hive/merger.py`.
 
 ## Where the rules live
 - One source: `standards/STANDARDS.md` and this file, in the owner's hive-kit repo. Each repo gets copies, written by
@@ -72,4 +90,4 @@ No reviewer approves, merges or pushes fixes. Bugbot's Autofix stays off.
 2. The owner turns on Codex review for the repo (Codex settings, Code review) and adds the repo to Bugbot (Grok Build
    dashboard, Bugbot), with Autofix off.
 
-<!-- hive-standards: kit 0.4.2 standards d1d04967215c -->
+<!-- hive-standards: kit 0.4.3 standards 29b7638044ab -->
