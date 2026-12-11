@@ -1,0 +1,20 @@
+# .hive/project.yml: this repo's hive stage. Read from main only; a change is your approved PR.
+# Who merges a hive pull request once Bugbot, the checks and the hive's review pass: auto | small | ask.
+project: onair
+stage: demo                # frozen until judging results
+pro: true
+kit: 0.1.0
+frozen_until: null         # judging ends Dec 15; stays frozen until you change the stage
+coordinator: on
+merge: auto               # the hive merges once Bugbot, the checks and its review all pass
+install: npm --prefix packages/house-sim ci --ignore-scripts && npm ci --ignore-scripts && npm --prefix services/house-runner ci --ignore-scripts && npm --prefix services/indexer ci --ignore-scripts   # runs first, with network
+test: npm --prefix packages/house-sim test && npm test && npm --prefix services/house-runner test && npm --prefix services/indexer test   # runs sealed (no network from day 3)
+# test: checked: 4 npm projects; house-sim first, house-runner links it
+golive:                    # every box true before stage: live counts (the go-live checklist pull request)
+  acceptance_checks: false
+  prod_smoke_tests: false
+  error_watch: false
+  nightly_sweep: false
+  rollback_tested: false
+  secrets_in_place: false
+  watchdog_covers: false
