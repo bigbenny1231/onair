@@ -14,7 +14,7 @@ check them. It is written by hive-kit from one source, so it reads the same in e
 | Local model (hive job) | Small fixes, summaries, triage, overnight coding, through the Pi agent | the hive dispatcher | the same brief as Claude, via `AGENTS.md` |
 | Codex | Reviews pull requests on GitHub by itself; comments only | its own GitHub integration | `AGENTS.md` (Code Review Rules) |
 | Grok Build Bugbot | Reviews pull requests on GitHub by itself; comments and a neutral check | its own GitHub integration | `.cursor/BUGBOT.md` |
-| Codex (art) | Graphics, icons, pictures, video, only when the owner asks it directly | the owner | `AGENTS.md` |
+| ChatGPT (Dot, art) | Graphics, icons, pictures; video only when a brief asks | a `dot-art` pull request the hive opens | the brief in that pull request |
 
 No reviewer approves, merges or pushes fixes. Bugbot's Autofix stays off.
 
@@ -25,7 +25,9 @@ No reviewer approves, merges or pushes fixes. Bugbot's Autofix stays off.
   otherwise `feature`.
 - `small` (and summaries and triage) go to the local model first: 2 runs, then 2 Claude runs, then back to the owner.
   Everything else goes to Claude: 2 runs with different approaches, then back to the owner.
-- `art` issues are not hive jobs. The hive leaves one comment and the owner asks Codex for the art himself.
+- `art` issues are not hive jobs. The hive opens one pull request labeled `dot-art` in the vault repo, with the brief
+  and one asset path, and links it on the issue and in #hive. ChatGPT (Dot) commits that one file and comments; an
+  image the owner posts in the #hive thread goes in too. The owner merges.
 - A job works on its own branch, `hive/<kind>-<number>`, in its own checkout. The repo's test command decides pass
   or fail. The hive pushes the branch and opens the pull request.
 - Every job stops at 2 review rounds, 24 hours of work or its spend cap, and comes back to the owner with what was
@@ -38,7 +40,9 @@ No reviewer approves, merges or pushes fixes. Bugbot's Autofix stays off.
   settings. Anyone with access can also comment `@codex review` on a pull request.
 - **Grok Build Bugbot:** reviews when a pull request opens or changes, if the repo is on in Bugbot's settings.
   Comment `bugbot run` to run it again.
-- The three run side by side; nothing waits on Codex or Bugbot.
+- The three run side by side; nothing waits on Codex or Bugbot. One exception: when Bugbot's GitHub review of the
+  latest commit of a hive pull request has a **High** finding, the dispatcher sends the job back for a fix (one review
+  round); after two rounds it goes to the owner. That's in hive-infra, `dispatcher/hive/listener.py`.
 
 ## Where the rules live
 - One source: `standards/STANDARDS.md` and this file, in the owner's hive-kit repo. Each repo gets copies, written by
@@ -68,4 +72,4 @@ No reviewer approves, merges or pushes fixes. Bugbot's Autofix stays off.
 2. The owner turns on Codex review for the repo (Codex settings, Code review) and adds the repo to Bugbot (Grok Build
    dashboard, Bugbot), with Autofix off.
 
-<!-- hive-standards: kit 0.4.1 standards ca62a786bc5f -->
+<!-- hive-standards: kit 0.4.2 standards d1d04967215c -->
