@@ -31,7 +31,7 @@ setting says (see How merging works). Bugbot's Autofix stays off.
 - `small` (and summaries and triage) go to the local model first: 2 runs, then 2 Claude runs, then back to the owner.
   `steps` also runs on the local model, as the next point says, and `art` goes to ChatGPT (Dot), as below.
   Every other kind goes to Claude: 2 runs with different approaches, then back to the owner.
-- `steps` is for a bigger job the local model should do, like a restyle. Its 32K-token context can't hold the whole
+- `steps` is for a bigger job the local model should do, like a restyle. Its 64K-token context can't hold the whole
   job, so Claude first splits it into steps that each read only a few hundred lines, with notes (colors, fonts, names)
   every step follows. The local model then does one step per run on one branch (`hive/steps-<n>`): it reads only its
   lines, edits them, adds a line to the notes and commits its change, and the project's check must pass before the
@@ -74,6 +74,24 @@ setting says (see How merging works). Bugbot's Autofix stays off.
   requests and the owner's own pull requests are always his to merge.
 - That's in hive-infra, `dispatcher/hive/merger.py`.
 
+## Security checks
+- Every pull request runs `hive-security` (`.github/workflows/hive-security.yml`), three free tools pinned to exact
+  versions:
+  - **secrets (gitleaks):** fails if a commit the pull request adds holds a key, token or password. Values are hidden
+    in the log. A real one has to come out of the branch's history and be rotated; deleting it in a later commit isn't
+    enough.
+  - **dependencies (OSV-Scanner):** fails if the pull request adds a dependency version with a known vulnerability.
+    Ones already on the base branch are listed, not failed.
+  - **workflows (zizmor):** fails if a workflow or action file the pull request changes has a Medium or High
+    problem, such as an action not pinned to a commit or a value that could inject code.
+- A pull request is judged by the base branch's settings (`.gitleaks.toml`, `.gitleaksignore`, `osv-scanner.toml`,
+  `zizmor.yml`), and a `gitleaks:allow` comment hides nothing from the check, so a pull request can't loosen the
+  checks through their settings. Only an edit to the workflow file itself could, and hive jobs can't make one (the
+  commit check blocks `.github/workflows/`). Accepting a false alarm is the owner's own pull request to one of the
+  settings files.
+- On the default branch the same workflow reports what is already there, using that branch's own settings, and never
+  fails.
+
 ## Where the rules live
 - One source: `standards/STANDARDS.md` and this file, in the owner's hive-kit repo. Each repo gets copies, written by
   the kit and stamped with the kit version:
@@ -81,6 +99,7 @@ setting says (see How merging works). Bugbot's Autofix stays off.
   - the hive block in `AGENTS.md`: Codex and the local model (the rest of `AGENTS.md` is the repo's own)
   - `.cursor/BUGBOT.md`: Bugbot
   - `.hive/README.md`: this file
+  - `.github/workflows/hive-security.yml`: the security checks above
 - Don't edit those copies. Change the kit, then rewrite them:
   `python3 -I <kit>/plugins/hive/lib/pack.py repo-files --write .`
 - The repo's own `CLAUDE.md` holds its conventions (names, layout, commands). Where it is stricter, it wins.
@@ -98,8 +117,8 @@ setting says (see How merging works). Bugbot's Autofix stays off.
 
 ## Setting up a new repo
 1. The `new-project` skill opens one `onboarding` pull request with `CLAUDE.md`, `.hive/project.yml`, the
-   plan-check workflow and these rule files. The owner merges it.
+   plan-check and hive-security workflows and these rule files. The owner merges it.
 2. The owner turns on Codex review for the repo (Codex settings, Code review) and adds the repo to Bugbot (Grok Build
    dashboard, Bugbot), with Autofix off.
 
-<!-- hive-standards: kit 0.4.6 standards cf51bd0d25c5 -->
+<!-- hive-standards: kit 0.5.0 standards 7b896f716260 -->
