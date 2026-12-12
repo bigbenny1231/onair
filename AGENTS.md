@@ -51,7 +51,7 @@ words) and the project's state follow this section. Where the repo's CLAUDE.md o
 - End with a short plain summary: what changed, what the tests said, anything left open.
 
 #### Who does what
-- Claude: planning, features, hard bugs, final review. Local model: small fixes and overnight coding.
+- Claude: planning, features, hard bugs, final review. Local model: small fixes, `steps` jobs and overnight coding.
 - Codex and Grok Build review every pull request on GitHub on their own (Codex reads AGENTS.md, Grok's Bugbot reads
   .cursor/BUGBOT.md). Reviewers comment and can flag problems; they never approve, merge or push fixes.
 - ChatGPT (Dot) makes graphics, icons and pictures through `dot-art` pull requests the hive opens for `art` issues,
@@ -63,5 +63,5 @@ words) and the project's state follow this section. Where the repo's CLAUDE.md o
 The hive's skills are listed for you by name and description; load the matching one before that kind of work
 (scope, plan-new, plan-change, plan-handoff, plan-status, pr-ready, small-check, issue-from-idea, new-project).
 
-<!-- hive-standards: kit 0.4.6 standards c4a197feee03 -->
+<!-- hive-standards: kit 0.4.6 standards 79edf30a5d5b -->
 <!-- hive-standards:end -->

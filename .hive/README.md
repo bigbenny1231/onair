@@ -11,7 +11,7 @@ check them. It is written by hive-kit from one source, so it reads the same in e
 |---|---|---|---|
 | Owner | Approves issues, decides, and merges whatever this repo's `merge:` setting leaves to him. | — | — |
 | Claude (hive job) | Plans, features, hard bugs, hotfixes; reviews pull requests | the hive dispatcher | `HIVE.md` brief + `CLAUDE.md` + `.claude/rules/` |
-| Local model (hive job) | Small fixes, summaries, triage, overnight coding, through the Pi agent | the hive dispatcher | the same brief as Claude, via `AGENTS.md` |
+| Local model (hive job) | Small fixes, `steps` jobs, summaries, triage, overnight coding, through the Pi agent | the hive dispatcher | the same brief as Claude, via `AGENTS.md` |
 | Codex | Reviews pull requests on GitHub by itself; comments only | its own GitHub integration | `AGENTS.md` (Code Review Rules) |
 | Grok Build Bugbot | Reviews pull requests on GitHub by itself; comments and a neutral check | its own GitHub integration | `.cursor/BUGBOT.md` |
 | ChatGPT (Dot, art) | Graphics, icons, pictures; video only when a brief asks | a `dot-art` pull request the hive opens | the brief in that pull request |
@@ -35,8 +35,8 @@ setting says (see How merging works). Bugbot's Autofix stays off.
   job, so Claude first splits it into steps that each read only a few hundred lines, with notes (colors, fonts, names)
   every step follows. The local model then does one step per run on one branch (`hive/steps-<n>`): it reads only its
   lines, edits them, adds a line to the notes and commits its change, and the project's check must pass before the
-  next step starts. The notes are `.hive/notes.md` in each checkout; the hive keeps them outside the repo and never
-  commits them. A step that fails twice gets 2 Claude runs, then goes back to the owner. When every step is done,
+  next step starts. The notes are `.hive/notes.md` in each checkout; the hive lists them in each checkout's
+  `.git/info/exclude` and the commit check blocks them, so they never land in a commit. A step that fails twice gets 2 Claude runs, then goes back to the owner. When every step is done,
   Claude checks the whole change against the notes and fixes what drifted, and the job opens one pull request.
 - `art` issues are not hive jobs. The hive opens one pull request labeled `dot-art` in the vault repo, with the brief
   and one asset path, and links it on the issue and in #hive. ChatGPT (Dot) commits that one file and comments; an
@@ -102,4 +102,4 @@ setting says (see How merging works). Bugbot's Autofix stays off.
 2. The owner turns on Codex review for the repo (Codex settings, Code review) and adds the repo to Bugbot (Grok Build
    dashboard, Bugbot), with Autofix off.
 
-<!-- hive-standards: kit 0.4.6 standards c4a197feee03 -->
+<!-- hive-standards: kit 0.4.6 standards 79edf30a5d5b -->
