@@ -29,7 +29,7 @@ setting says (see How merging works). Bugbot's Autofix stays off.
   exception: it takes no kind label and is never approved, because its plan is already written. Each step's sub-issue
   gets its owner's kind (`small`, `feature` or `art`), and approving it starts that step.
 - `small` (and summaries and triage) go to the local model first: 2 runs, then 2 Claude runs, then back to the owner.
-  `steps` also runs on the local model, as the next point says.
+  `steps` also runs on the local model, as the next point says, and `art` goes to ChatGPT (Dot), as below.
   Every other kind goes to Claude: 2 runs with different approaches, then back to the owner.
 - `steps` is for a bigger job the local model should do, like a restyle. Its 32K-token context can't hold the whole
   job, so Claude first splits it into steps that each read only a few hundred lines, with notes (colors, fonts, names)
@@ -102,4 +102,4 @@ setting says (see How merging works). Bugbot's Autofix stays off.
 2. The owner turns on Codex review for the repo (Codex settings, Code review) and adds the repo to Bugbot (Grok Build
    dashboard, Bugbot), with Autofix off.
 
-<!-- hive-standards: kit 0.4.6 standards 79edf30a5d5b -->
+<!-- hive-standards: kit 0.4.6 standards cf51bd0d25c5 -->
