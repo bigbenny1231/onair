@@ -1,0 +1,232 @@
+# hive-security: secret, dependency and workflow checks on every pull request. Free, open-source tools, each pinned:
+#   gitleaks 8.30.1 (MIT)          secrets in the commits a pull request adds (findings are redacted in the log)
+#   OSV-Scanner 2.7.1 (Apache-2.0) known vulnerabilities in dependencies the pull request adds (not ones already there)
+#   zizmor 1.33.1 (MIT)            unsafe GitHub Actions in the workflow files the pull request changes
+# gitleaks and OSV-Scanner are built from their official Go modules (Go's checksum database checks the source);
+# zizmor installs from PyPI with its hash pinned. A pull request is judged by the BASE branch's settings
+# (.gitleaks.toml, .gitleaksignore, osv-scanner.toml, zizmor.yml), so it can't loosen its own check.
+# On the default branch (each push, or Run workflow) it reports what is already there and never fails.
+# This file is a copy of hive-kit github/workflows/hive-security.yml: `pack.py repo-files` writes it and
+# `pack.py check-repo` checks it. Don't edit it here; change the kit.
+name: hive-security
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hive-security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+env:
+  GITLEAKS_VERSION: v8.30.1
+  OSV_SCANNER_VERSION: v2.7.1
+  ZIZMOR_VERSION: 1.33.1
+  # sha256 of zizmor-1.33.1-py3-none-manylinux_2_28_x86_64.whl, from PyPI
+  ZIZMOR_SHA256: 49eb92a95347e7da58c3123e4d5b297dbb6fe8ecc328e9db68df14c08e25e151
+jobs:
+  secrets:
+    name: secrets (gitleaks)
+    if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.hive-tools/gitleaks
+          key: hive-tools-${{ runner.os }}-${{ runner.arch }}-gitleaks-${{ env.GITLEAKS_VERSION }}
+      - name: Install gitleaks
+        run: |
+          set -euo pipefail
+          dir="$HOME/.hive-tools/gitleaks"
+          if [ ! -x "$dir/gitleaks" ]; then
+            GOBIN="$dir" GOTOOLCHAIN=auto go install "github.com/zricethezav/gitleaks/v8@$GITLEAKS_VERSION"
+          fi
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: Scan for secrets
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          report="$RUNNER_TEMP/gitleaks.json"
+          args=(git --redact --no-banner --report-format json --report-path "$report")
+          if [ "$EVENT" = pull_request ]; then
+            # The base branch's settings, never the pull request's own: drop the checkout's copies first.
+            rm -f .gitleaks.toml .gitleaksignore
+            if git show "$BASE_SHA:.gitleaks.toml" > "$RUNNER_TEMP/gitleaks.toml" 2>/dev/null; then
+              args+=(--config "$RUNNER_TEMP/gitleaks.toml")
+            fi
+            mkdir -p "$RUNNER_TEMP/ignore"
+            git show "$BASE_SHA:.gitleaksignore" > "$RUNNER_TEMP/ignore/.gitleaksignore" 2>/dev/null || : > "$RUNNER_TEMP/ignore/.gitleaksignore"
+            args+=(--gitleaks-ignore-path "$RUNNER_TEMP/ignore" --log-opts "$BASE_SHA..$HEAD_SHA")
+            if git diff "$BASE_SHA...$HEAD_SHA" | grep -E '^\+' | grep -q 'gitleaks:allow'; then
+              echo "::warning::This pull request adds a gitleaks:allow comment, which hides a line from the secret scan. A reviewer should check that line."
+            fi
+            set +e; gitleaks "${args[@]}" .; rc=$?; set -e
+            if [ "$rc" -eq 0 ]; then
+              echo "No secrets in the commits this pull request adds." | tee -a "$summary"
+              exit 0
+            fi
+            if [ "$rc" -eq 1 ] && [ -s "$report" ]; then
+              python3 -I -c 'import json,sys
+          for x in json.load(open(sys.argv[1])):
+              print("::error file=%s,line=%s::%s in commit %s (value hidden). Remove it, rotate the key, and keep it out of git history." % (x["File"], x["StartLine"], x["RuleID"], x["Commit"][:8]))' "$report"
+              echo "gitleaks found a possible secret in this pull request's commits (values hidden). See the errors above." >> "$summary"
+              exit 1
+            fi
+            echo "::error::gitleaks didn't run ($rc)."
+            exit 1
+          fi
+          # Default branch: report the whole history, never fail.
+          set +e; gitleaks "${args[@]}" --exit-code 0 .; rc=$?; set -e
+          if [ "$rc" -ne 0 ]; then echo "::warning::gitleaks didn't run ($rc)."; exit 0; fi
+          python3 -I -c 'import json,sys,collections
+          d=json.load(open(sys.argv[1]))
+          c=collections.Counter(x["RuleID"] for x in d)
+          print("gitleaks, whole history: %d possible secrets (values hidden)%s" % (len(d), "".join("\n- %s: %d" % kv for kv in c.most_common())))' "$report" | tee -a "$summary"
+
+  dependencies:
+    name: dependencies (OSV-Scanner)
+    if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.hive-tools/osv-scanner
+          key: hive-tools-${{ runner.os }}-${{ runner.arch }}-osv-scanner-${{ env.OSV_SCANNER_VERSION }}
+      - name: Install OSV-Scanner
+        run: |
+          set -euo pipefail
+          dir="$HOME/.hive-tools/osv-scanner"
+          if [ ! -x "$dir/osv-scanner" ]; then
+            GOBIN="$dir" GOTOOLCHAIN=auto go install "github.com/google/osv-scanner/v2/cmd/osv-scanner@$OSV_SCANNER_VERSION"
+          fi
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: Scan dependencies
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          # The base branch's osv-scanner.toml (or none), for both scans: a pull request can't add its own ignores.
+          cfg="$RUNNER_TEMP/osv-scanner.toml"
+          : > "$cfg"
+          if [ "$EVENT" = pull_request ]; then git show "$BASE_SHA:osv-scanner.toml" > "$cfg" 2>/dev/null || : > "$cfg"; fi
+          scan() { # dir out
+            local rc
+            set +e; osv-scanner scan source -r --config "$cfg" --format json --output-file "$2" "$1"; rc=$?; set -e
+            case "$rc" in
+              0|1) ;;
+              128) echo '{"results": []}' > "$2" ;;
+              *) echo "::error::OSV-Scanner didn't run ($rc)."; return 1 ;;
+            esac
+          }
+          scan . "$RUNNER_TEMP/head.json"
+          if [ "$EVENT" = pull_request ]; then
+            git worktree add -q --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+            scan "$RUNNER_TEMP/base" "$RUNNER_TEMP/base.json"
+          else
+            cp "$RUNNER_TEMP/head.json" "$RUNNER_TEMP/base.json"
+          fi
+          python3 -I - "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" "$EVENT" "$summary" <<'PY'
+          import json, sys
+
+          def found(path):
+              out = {}
+              for res in json.load(open(path)).get("results") or []:
+                  for p in res.get("packages") or []:
+                      pkg = p.get("package") or {}
+                      for v in p.get("vulnerabilities") or []:
+                          key = (pkg.get("ecosystem", "?"), pkg.get("name", "?"), v.get("id", "?"))
+                          out[key] = pkg.get("version", "?")
+              return out
+
+          base, head, event, summary = found(sys.argv[1]), found(sys.argv[2]), sys.argv[3], sys.argv[4]
+          new = sorted(set(head) - set(base))
+          with open(summary, "a") as s:
+              if event != "pull_request":
+                  msg = "OSV-Scanner: %d known vulnerabilities in this branch's dependencies." % len(head)
+                  print(msg); s.write(msg + "\n")
+                  for (eco, name, vid) in sorted(head):
+                      line = "- %s %s %s: %s" % (eco, name, head[(eco, name, vid)], vid)
+                      print(line); s.write(line + "\n")
+                  sys.exit(0)
+              msg = ("OSV-Scanner: this pull request adds %d known vulnerabilities (%d were already on the base branch)."
+                     % (len(new), len(set(head) & set(base))))
+              print(msg); s.write(msg + "\n")
+              for (eco, name, vid) in new:
+                  print("::error::%s %s %s has %s (https://osv.dev/%s). Use a fixed version, or ask the owner to accept it in osv-scanner.toml."
+                        % (eco, name, head[(eco, name, vid)], vid, vid))
+                  s.write("- %s %s %s: %s\n" % (eco, name, head[(eco, name, vid)], vid))
+          sys.exit(1 if new else 0)
+          PY
+
+  workflows:
+    name: workflows (zizmor)
+    if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install zizmor
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/zizmor"
+          printf 'zizmor==%s --hash=sha256:%s\n' "$ZIZMOR_VERSION" "$ZIZMOR_SHA256" > "$RUNNER_TEMP/zizmor.txt"
+          "$RUNNER_TEMP/zizmor/bin/pip" install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r "$RUNNER_TEMP/zizmor.txt"
+          echo "$RUNNER_TEMP/zizmor/bin" >> "$GITHUB_PATH"
+      - name: Check workflow files
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          [ -n "${GH_TOKEN:-}" ] || unset GH_TOKEN   # no token: zizmor runs its offline audits only
+          # The base branch's zizmor.yml (or none), never the pull request's own.
+          cfg=(--no-config)
+          for c in .github/zizmor.yml zizmor.yml; do
+            if [ "$EVENT" = pull_request ] && git show "$BASE_SHA:$c" > "$RUNNER_TEMP/zizmor.yml" 2>/dev/null; then
+              cfg=(--config "$RUNNER_TEMP/zizmor.yml"); break
+            fi
+          done
+          if [ "$EVENT" != pull_request ]; then
+            set +e; zizmor "${cfg[@]}" --min-severity low --no-progress .github; rc=$?; set -e
+            case "$rc" in
+              0) echo "zizmor: no workflow problems found." | tee -a "$summary" ;;
+              1[0-4]) echo "zizmor: workflow problems are already on this branch (see the log). Pull requests are checked only on the workflow files they change." | tee -a "$summary" ;;
+              *) echo "::warning::zizmor didn't run ($rc)." ;;
+            esac
+            exit 0
+          fi
+          mapfile -t files < <(git diff --name-only --diff-filter=d "$BASE_SHA...$HEAD_SHA" \
+            | grep -E '^\.github/(workflows/[^/]+|dependabot)\.ya?ml$|(^|/)action\.ya?ml$' || true)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No workflow or action files changed." | tee -a "$summary"
+            exit 0
+          fi
+          set +e; zizmor "${cfg[@]}" --min-severity medium --min-confidence medium --no-progress --format github "${files[@]}"; rc=$?; set -e
+          case "$rc" in
+            0) echo "zizmor: the changed workflow files are clean." | tee -a "$summary" ;;
+            1[0-4]) echo "zizmor found problems in the workflow files this pull request changes. See the errors above." | tee -a "$summary"; exit 1 ;;
+            *) echo "::error::zizmor didn't run ($rc)."; exit 1 ;;
+          esac

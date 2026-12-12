@@ -43,6 +43,8 @@ words) and the project's state follow this section. Where the repo's CLAUDE.md o
 - Installs run with scripts off (`npm install --ignore-scripts`). Never pipe a download into a shell.
 - No mainnet, production database or live-server commands; those are the owner's.
 - Stay inside the repo checkout.
+- Every pull request runs the `hive-security` checks (secrets, dependencies, workflows). Fix what they find; never
+  add a `gitleaks:allow` comment or an ignore entry to get past them. Accepting a false alarm is the owner's call.
 
 #### Done means proven
 - The repo's own test command decides pass or fail, not your opinion. Run it before you finish and fix what fails.
@@ -63,5 +65,5 @@ words) and the project's state follow this section. Where the repo's CLAUDE.md o
 The hive's skills are listed for you by name and description; load the matching one before that kind of work
 (scope, plan-new, plan-change, plan-handoff, plan-status, pr-ready, small-check, issue-from-idea, new-project).
 
-<!-- hive-standards: kit 0.4.6 standards cf51bd0d25c5 -->
+<!-- hive-standards: kit 0.5.0 standards e579b7d06f99 -->
 <!-- hive-standards:end -->
