@@ -4,7 +4,9 @@
 #   zizmor 1.33.1 (MIT)            unsafe GitHub Actions in the workflow files the pull request changes
 # gitleaks and OSV-Scanner are built from their official Go modules (Go's checksum database checks the source);
 # zizmor installs from PyPI with its hash pinned. A pull request is judged by the BASE branch's settings
-# (.gitleaks.toml, .gitleaksignore, osv-scanner.toml, zizmor.yml), so it can't loosen its own check.
+# (.gitleaks.toml, .gitleaksignore, osv-scanner.toml, zizmor.yml), and gitleaks:allow comments hide nothing from it,
+# so a pull request can't loosen the checks through settings. It could only by editing this file, which hive jobs
+# can't do (the commit check blocks .github/workflows/); an edit to it is the owner's own pull request.
 # On the default branch (each push, or Run workflow) it reports what is already there and never fails.
 # This file is a copy of hive-kit github/workflows/hive-security.yml: `pack.py repo-files` writes it and
 # `pack.py check-repo` checks it. Don't edit it here; change the kit.
@@ -66,10 +68,8 @@ jobs:
             fi
             mkdir -p "$RUNNER_TEMP/ignore"
             git show "$BASE_SHA:.gitleaksignore" > "$RUNNER_TEMP/ignore/.gitleaksignore" 2>/dev/null || : > "$RUNNER_TEMP/ignore/.gitleaksignore"
-            args+=(--gitleaks-ignore-path "$RUNNER_TEMP/ignore" --log-opts "$BASE_SHA..$HEAD_SHA")
-            if git diff "$BASE_SHA...$HEAD_SHA" | grep -E '^\+' | grep -q 'gitleaks:allow'; then
-              echo "::warning::This pull request adds a gitleaks:allow comment, which hides a line from the secret scan. A reviewer should check that line."
-            fi
+            # --ignore-gitleaks-allow: a gitleaks:allow comment hides nothing from this check.
+            args+=(--ignore-gitleaks-allow --gitleaks-ignore-path "$RUNNER_TEMP/ignore" --log-opts "$BASE_SHA..$HEAD_SHA")
             set +e; gitleaks "${args[@]}" .; rc=$?; set -e
             if [ "$rc" -eq 0 ]; then
               echo "No secrets in the commits this pull request adds." | tee -a "$summary"
@@ -122,10 +122,15 @@ jobs:
         run: |
           set -euo pipefail
           summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
-          # The base branch's osv-scanner.toml (or none), for both scans: a pull request can't add its own ignores.
+          # On a pull request, the base branch's osv-scanner.toml (or none) for both scans: it can't add its own ignores.
+          # On the default branch, the branch's own file: the owner's accepted findings stay out of the report.
           cfg="$RUNNER_TEMP/osv-scanner.toml"
           : > "$cfg"
-          if [ "$EVENT" = pull_request ]; then git show "$BASE_SHA:osv-scanner.toml" > "$cfg" 2>/dev/null || : > "$cfg"; fi
+          if [ "$EVENT" = pull_request ]; then
+            git show "$BASE_SHA:osv-scanner.toml" > "$cfg" 2>/dev/null || : > "$cfg"
+          elif [ -f osv-scanner.toml ]; then
+            cp osv-scanner.toml "$cfg"
+          fi
           scan() { # dir out
             local rc
             set +e; osv-scanner scan source -r --config "$cfg" --format json --output-file "$2" "$1"; rc=$?; set -e
@@ -142,36 +147,41 @@ jobs:
           else
             cp "$RUNNER_TEMP/head.json" "$RUNNER_TEMP/base.json"
           fi
-          python3 -I - "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" "$EVENT" "$summary" <<'PY'
-          import json, sys
+          python3 -I - "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" "$EVENT" "$summary" "$RUNNER_TEMP/base" <<'PY'
+          import json, os, sys
 
-          def found(path):
+          def found(path, root):
+              """{(lockfile, ecosystem, package, vulnerability): version}; lockfiles relative to the scanned folder, so a
+              vulnerable package the pull request adds in a new lockfile counts as new."""
               out = {}
               for res in json.load(open(path)).get("results") or []:
+                  src = os.path.relpath(os.path.abspath((res.get("source") or {}).get("path") or "?"), os.path.abspath(root))
                   for p in res.get("packages") or []:
                       pkg = p.get("package") or {}
                       for v in p.get("vulnerabilities") or []:
-                          key = (pkg.get("ecosystem", "?"), pkg.get("name", "?"), v.get("id", "?"))
+                          key = (src, pkg.get("ecosystem", "?"), pkg.get("name", "?"), v.get("id", "?"))
                           out[key] = pkg.get("version", "?")
               return out
 
-          base, head, event, summary = found(sys.argv[1]), found(sys.argv[2]), sys.argv[3], sys.argv[4]
+          event, summary = sys.argv[3], sys.argv[4]
+          head = found(sys.argv[2], ".")
+          base = found(sys.argv[1], sys.argv[5] if event == "pull_request" else ".")
           new = sorted(set(head) - set(base))
           with open(summary, "a") as s:
               if event != "pull_request":
                   msg = "OSV-Scanner: %d known vulnerabilities in this branch's dependencies." % len(head)
                   print(msg); s.write(msg + "\n")
-                  for (eco, name, vid) in sorted(head):
-                      line = "- %s %s %s: %s" % (eco, name, head[(eco, name, vid)], vid)
+                  for k in sorted(head):
+                      line = "- %s %s %s (%s): %s" % (k[1], k[2], head[k], k[0], k[3])
                       print(line); s.write(line + "\n")
                   sys.exit(0)
               msg = ("OSV-Scanner: this pull request adds %d known vulnerabilities (%d were already on the base branch)."
                      % (len(new), len(set(head) & set(base))))
               print(msg); s.write(msg + "\n")
-              for (eco, name, vid) in new:
-                  print("::error::%s %s %s has %s (https://osv.dev/%s). Use a fixed version, or ask the owner to accept it in osv-scanner.toml."
-                        % (eco, name, head[(eco, name, vid)], vid, vid))
-                  s.write("- %s %s %s: %s\n" % (eco, name, head[(eco, name, vid)], vid))
+              for k in new:
+                  print("::error file=%s::%s %s %s has %s (https://osv.dev/%s). Use a fixed version, or ask the owner to accept it in osv-scanner.toml."
+                        % (k[0], k[1], k[2], head[k], k[3], k[3]))
+                  s.write("- %s %s %s (%s): %s\n" % (k[1], k[2], head[k], k[0], k[3]))
           sys.exit(1 if new else 0)
           PY
 
@@ -202,11 +212,13 @@ jobs:
           set -euo pipefail
           summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
           [ -n "${GH_TOKEN:-}" ] || unset GH_TOKEN   # no token: zizmor runs its offline audits only
-          # The base branch's zizmor.yml (or none), never the pull request's own.
+          # On a pull request, the base branch's zizmor.yml (or none), never its own; on the default branch, its own.
           cfg=(--no-config)
           for c in .github/zizmor.yml zizmor.yml; do
-            if [ "$EVENT" = pull_request ] && git show "$BASE_SHA:$c" > "$RUNNER_TEMP/zizmor.yml" 2>/dev/null; then
-              cfg=(--config "$RUNNER_TEMP/zizmor.yml"); break
+            if [ "$EVENT" = pull_request ]; then
+              if git show "$BASE_SHA:$c" > "$RUNNER_TEMP/zizmor.yml" 2>/dev/null; then cfg=(--config "$RUNNER_TEMP/zizmor.yml"); break; fi
+            elif [ -f "$c" ]; then
+              cfg=(--config "$c"); break
             fi
           done
           if [ "$EVENT" != pull_request ]; then

@@ -85,9 +85,12 @@ setting says (see How merging works). Bugbot's Autofix stays off.
   - **workflows (zizmor):** fails if a workflow or action file the pull request changes has a Medium or High
     problem, such as an action not pinned to a commit or a value that could inject code.
 - A pull request is judged by the base branch's settings (`.gitleaks.toml`, `.gitleaksignore`, `osv-scanner.toml`,
-  `zizmor.yml`), so it can't loosen its own check. Accepting a false alarm is the owner's own pull request to one of
-  those files. A `gitleaks:allow` comment added in a pull request is flagged for the reviewers.
-- On the default branch the same workflow reports what is already there and never fails.
+  `zizmor.yml`), and a `gitleaks:allow` comment hides nothing from the check, so a pull request can't loosen the
+  checks through their settings. Only an edit to the workflow file itself could, and hive jobs can't make one (the
+  commit check blocks `.github/workflows/`). Accepting a false alarm is the owner's own pull request to one of the
+  settings files.
+- On the default branch the same workflow reports what is already there, using that branch's own settings, and never
+  fails.
 
 ## Where the rules live
 - One source: `standards/STANDARDS.md` and this file, in the owner's hive-kit repo. Each repo gets copies, written by
@@ -118,4 +121,4 @@ setting says (see How merging works). Bugbot's Autofix stays off.
 2. The owner turns on Codex review for the repo (Codex settings, Code review) and adds the repo to Bugbot (Grok Build
    dashboard, Bugbot), with Autofix off.
 
-<!-- hive-standards: kit 0.5.0 standards e579b7d06f99 -->
+<!-- hive-standards: kit 0.5.0 standards 7b896f716260 -->
