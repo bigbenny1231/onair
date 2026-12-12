@@ -30,6 +30,9 @@ words) and the project's state follow this section. Where the repo's CLAUDE.md o
 #### Git and GitHub
 - Commit on your own branch with clear messages. Never push to main, force-push, delete branches, merge or approve.
   The hive pushes your branch, opens the pull request, and merges it only as the repo's `merge:` setting allows.
+- Every issue you open for hive work gets exactly one kind label: `feature`, `small`, `steps`, `hotfix`, `rebase`,
+  `diagnose`, `onboarding`, `plan` or `art`; only a plan's tracking issue takes none. The hive never starts an
+  issue without one.
 - Leave the repo's rules alone: CLAUDE.md, AGENTS.md, .claude/, .agents/, .pi/, .codex/, .cursor/, .mcp.json, CODEOWNERS,
   .github/workflows/ and .hive/ settings are the owner's to change.
 - Plans: never edit PLAN.md directly. Use the plan-change skill to change a plan and write the step's handoff with
@@ -48,7 +51,7 @@ words) and the project's state follow this section. Where the repo's CLAUDE.md o
 - End with a short plain summary: what changed, what the tests said, anything left open.
 
 #### Who does what
-- Claude: planning, features, hard bugs, final review. Local model: small fixes and overnight coding.
+- Claude: planning, features, hard bugs, final review. Local model: small fixes, `steps` jobs and overnight coding.
 - Codex and Grok Build review every pull request on GitHub on their own (Codex reads AGENTS.md, Grok's Bugbot reads
   .cursor/BUGBOT.md). Reviewers comment and can flag problems; they never approve, merge or push fixes.
 - ChatGPT (Dot) makes graphics, icons and pictures through `dot-art` pull requests the hive opens for `art` issues,
@@ -60,5 +63,5 @@ words) and the project's state follow this section. Where the repo's CLAUDE.md o
 The hive's skills are listed for you by name and description; load the matching one before that kind of work
 (scope, plan-new, plan-change, plan-handoff, plan-status, pr-ready, small-check, issue-from-idea, new-project).
 
-<!-- hive-standards: kit 0.4.3 standards 29b7638044ab -->
+<!-- hive-standards: kit 0.4.6 standards cf51bd0d25c5 -->
 <!-- hive-standards:end -->
