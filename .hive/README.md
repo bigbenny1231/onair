@@ -22,10 +22,21 @@ setting says (see How merging works). Bugbot's Autofix stays off.
 ## How work starts
 - The dispatcher runs on the owner's always-on machine and checks GitHub every minute.
 - It takes an issue only when the owner's account adds the `approved` label.
-- The issue's labels pick the kind of job: `hotfix`, `art`, `small`, `rebase`, `diagnose`, `onboarding`, `plan`,
-  otherwise `feature`.
+- Every issue needs one kind label, which picks the kind of job: `feature`, `small`, `steps`, `hotfix`, `rebase`,
+  `diagnose`, `onboarding`, `plan` or `art`. There is no default. An approved issue with no kind label doesn't
+  start: the hive says so on the issue and asks the owner once in #hive, and his one-word reply in that thread
+  (`small`, `feature`, ...) adds the label. Adding the label on GitHub works too. A plan's tracking issue is the one
+  exception: it takes no kind label and is never approved, because its plan is already written. Each step's sub-issue
+  gets its owner's kind (`small`, `feature` or `art`), and approving it starts that step.
 - `small` (and summaries and triage) go to the local model first: 2 runs, then 2 Claude runs, then back to the owner.
   Everything else goes to Claude: 2 runs with different approaches, then back to the owner.
+- `steps` is for a bigger job the local model should do, like a restyle. Its 32K-token context can't hold the whole
+  job, so Claude first splits it into steps that each read only a few hundred lines, with notes (colors, fonts, names)
+  every step follows. The local model then does one step per run on one branch (`hive/steps-<n>`): it reads only its
+  lines, edits them, adds a line to the notes and commits its change, and the project's check must pass before the
+  next step starts. The notes are `.hive/notes.md` in each checkout; the hive keeps them outside the repo and never
+  commits them. A step that fails twice gets 2 Claude runs, then goes back to the owner. When every step is done,
+  Claude checks the whole change against the notes and fixes what drifted, and the job opens one pull request.
 - `art` issues are not hive jobs. The hive opens one pull request labeled `dot-art` in the vault repo, with the brief
   and one asset path, and links it on the issue and in #hive. ChatGPT (Dot) commits that one file and comments; an
   image the owner posts in the #hive thread goes in too. The owner merges.
@@ -90,4 +101,4 @@ setting says (see How merging works). Bugbot's Autofix stays off.
 2. The owner turns on Codex review for the repo (Codex settings, Code review) and adds the repo to Bugbot (Grok Build
    dashboard, Bugbot), with Autofix off.
 
-<!-- hive-standards: kit 0.4.3 standards 29b7638044ab -->
+<!-- hive-standards: kit 0.4.5 standards 717d7c2bc2cf -->
