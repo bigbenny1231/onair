@@ -360,10 +360,10 @@ test("Show Coin metadata: the devnet build registers coins with the box's public
   assert.match(sh, /if \[ "\$HAVE_AI" = 1 \]; then echo "SCREENING_RESULTS_URL=http:\/\/agents:8788\/studio\/screening"; else echo "SCREENING_RESULTS_URL="; fi/);
 });
 
-test("devnet-topup: every 6 hours and by hand, main only, devnet environment, waits for the chain workflows, only the deployer key, shredded", () => {
+test("devnet-topup: retired schedule, disabled job, preserved restoration security guards", () => {
   const wf = read(".github/workflows/devnet-topup.yml");
-  assert.match(wf, /schedule:\n    - cron: "\d+ \*\/6 \* \* \*"\n  workflow_dispatch:/);
-  assert.match(wf, /if: github\.ref == 'refs\/heads\/main'/);
+  assert.doesNotMatch(wf, /^  schedule:/m, "retired project must not schedule funding");
+  assert.match(wf, /^    if: false$/m, "manual top-ups are disabled until deliberate restoration");
   assert.match(wf, /environment: devnet/);
   assert.match(wf, /scripts\/ci\/wait-devnet-chain\.sh devnet-topup\.yml/);
   assert.match(wf, /-pass env:PASS -in devnet\/keys\.enc \| tar -x -C "\$RUNNER_TEMP\/dk" --wildcards '\*deployer\.json'/);
@@ -373,6 +373,7 @@ test("devnet-topup: every 6 hours and by hand, main only, devnet environment, wa
   assert.ok(!/ssh|ship\.sh|deploy-programs|contents: write/.test(wf), "it deploys nothing and writes nothing");
   // indexer-deploy tops up with the same targets file and records the faucet's address for it
   const dep = read(".github/workflows/indexer-deploy.yml");
+  assert.match(dep, /^    if: false$/m, "manual deploy is disabled until deliberate restoration");
   assert.match(dep, /node src\/devnet\/top-up\.ts "\$dk" \.\.\/\.\.\/devnet\/bootstrap\.json 3/);
   assert.match(dep, /keeper_target="\$\{KEEPER_TARGET_SOL:-10\}"/);
   assert.match(dep, /\{faucet: \$faucet\}/);
