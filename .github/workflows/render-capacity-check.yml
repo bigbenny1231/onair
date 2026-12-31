@@ -1,0 +1,63 @@
+# One-time owner-authorized, read-only hardware check. No remote changes.
+name: SpawnStage render capacity check
+on:
+  push:
+    branches: ['main']
+    paths: ['.github/workflows/render-capacity-check.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Approved one-time render capacity check')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: devnet
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Check capacity using the pinned existing SSH identity
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          D="$(mktemp -d "$RUNNER_TEMP/capacity.XXXXXX")"
+          trap 'rm -rf "$D"' EXIT
+          HOST=5.161.243.156
+          [ "${#PASS}" -ge 12 ] || { echo 'Existing deploy secret unavailable'; exit 1; }
+          grep -F "$HOST " devnet/indexer-host-keys > "$D/known_hosts"
+          [ -s "$D/known_hosts" ] || { echo 'No pinned host key; stopping'; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/indexer-ssh.enc -out "$D/id" 2>"$D/decrypt.err" || { echo 'Existing encrypted SSH identity could not be opened'; exit 1; }
+          unset PASS
+          timeout 35 ssh -i "$D/id" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$D/known_hosts" -o ConnectTimeout=15 -o LogLevel=ERROR "root@$HOST" 'bash -s' >"$D/report" 2>"$D/ssh.err" <<'REMOTE' || { echo 'Pinned SSH connection unsuccessful'; exit 1; }
+          set -e
+          printf 'cpu_count=%s\n' "$(nproc)"
+          printf 'cpu_model=%s\n' "$(awk -F: '/model name/{gsub(/^ +/,"",$2);print substr($2,1,75);exit}' /proc/cpuinfo)"
+          awk '/^MemTotal:/{print "ram_kib=" $2} /^MemAvailable:/{print "available_kib=" $2}' /proc/meminfo
+          df -Pm / | awk 'NR==2{print "disk_total_mib=" $2 "\ndisk_available_mib=" $4}'
+          awk '{print "load_1m=" $1}' /proc/loadavg
+          printf 'dri_render_nodes=%s\n' "$(find /dev/dri -maxdepth 1 -name 'renderD*' 2>/dev/null | wc -l)"
+          printf 'nvidia_device=%s\n' "$(test -c /dev/nvidia0 && echo yes || echo no)"
+          if command -v docker >/dev/null && ids=$(docker ps -q 2>/dev/null); then
+            printf 'running_containers=%s\n' "$(printf '%s\n' "$ids" | awk 'NF{n++} END{print n+0}')"
+          else printf 'running_containers=unknown\n'; fi
+          REMOTE
+          rm -f "$D/id"
+          cat > "$D/public.pem" <<'PUBLIC'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAop2j7IcBBtBoctTJfGbS
+          m9w9LI2DiDloFrwPVYfTQEIh/+7wZCmwOK/Nxg5Jf+QkNFlWdRLA0JtWRvaje6pN
+          CuQykj6UyrKvxelRAWt1dlihbqtNYSFVaq/C79GbkBOIn+6jhNQJ2946FfJKPyv/
+          GFn3pFPvPSCUCMH+DcsX4pOmPNBqHnfp0D3KM20e2NCsQ/icfO481k7FKvDy7hcU
+          JDn0t3bXyLCqljHJrLENhkEZ1vVz5DKdv+vTsKhg+DrwbkQ+Bk35KtKkz9LIt15A
+          YJnO4gu8ixoJevUrQgVkzwt2W+QTDOGJQXR3RNOogyBKfUkVoNz9kP+bdBETE0lW
+          /GgjC0ESRbSiRzSBCwdOEjBInZKitahYxS53B6JVD9yO8RPm+msS7jyz7wCkISb/
+          rZwRPNF2/7+fvXDyPsbvYGFtTfCkjl46n2GqAhTcFqhTSf7ge0TZ3fW6IFXIj6r4
+          SMPTZhg0IdlkzliQyHW2YWpAKNJEo0Ys7u4vrpXPvfRNAgMBAAE=
+          -----END PUBLIC KEY-----
+          PUBLIC
+          [ "$(wc -c < "$D/report")" -le 318 ] || { echo 'Unexpected report size'; exit 1; }
+          openssl pkeyutl -encrypt -pubin -inkey "$D/public.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$D/report" -out "$D/receipt"
+          printf 'ENCRYPTED_CAPACITY_RECEIPT='; base64 -w0 "$D/receipt"; printf '\n'
+          echo 'Read-only capacity check completed; result encrypted for the owner.'
