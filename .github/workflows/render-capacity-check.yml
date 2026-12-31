@@ -2,13 +2,13 @@
 name: SpawnStage render capacity check
 on:
   push:
-    branches: ['ops/render-capacity-check-20261231']
+    branches: ['main']
     paths: ['.github/workflows/render-capacity-check.yml']
 permissions:
   contents: read
 jobs:
   check:
-    if: github.ref == 'refs/heads/ops/render-capacity-check-20261231'
+    if: github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Approved one-time render capacity check')
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     environment: devnet
