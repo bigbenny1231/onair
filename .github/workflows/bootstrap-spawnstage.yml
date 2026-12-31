@@ -1,0 +1,292 @@
+# One-time owner-authorized isolated private host installation. No private source or keys committed.
+name: SpawnStage private room deployment
+on:
+  push:
+    branches: ['main']
+    paths: ['.github/workflows/bootstrap-spawnstage.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Approved isolated SpawnStage host')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    environment: devnet
+    concurrency:
+      group: devnet-deployer-sol
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Install isolated private room authority on pinned host
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          D="$(mktemp -d "$RUNNER_TEMP/spawnstage.XXXXXX")"
+          trap 'rm -rf "$D"' EXIT
+          HOST=5.161.243.156
+          [ "${#PASS}" -ge 12 ] || { echo 'Existing deploy secret unavailable'; exit 1; }
+          grep -F "$HOST " devnet/indexer-host-keys > "$D/known_hosts"
+          [ -s "$D/known_hosts" ] || { echo 'No pinned host key; stopping'; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/indexer-ssh.enc -out "$D/id" 2>"$D/decrypt.err" || { echo 'Existing encrypted SSH identity could not be opened'; exit 1; }
+          unset PASS
+          if ! timeout 840 ssh -i "$D/id" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$D/known_hosts" -o ConnectTimeout=15 -o ServerAliveInterval=30 -o LogLevel=ERROR "root@$HOST" 'bash -s' >"$D/report" 2>"$D/ssh.err" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          [ "$(nproc)" -ge 2 ]
+          [ "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" -ge 1048576 ]
+          [ "$(df -Pm / | awk 'NR==2{print $4}')" -ge 5000 ]
+          test -z "$(docker ps -q --filter label=com.docker.compose.project=onair)"
+          test ! -e /etc/cron.hourly/onair-disk
+          test ! -e /opt/spawnstage
+          docker compose version >/dev/null
+          [ "$(df -Pm "$(docker info --format '{{.DockerRootDir}}')" | awk 'NR==2{print $4}')" -ge 5000 ]
+          test -z "$(docker ps -aq --filter label=com.docker.compose.project=spawnstage-arena3d)"
+          for port in 80 443 8791 8792; do
+           [ -z "$(ss -Hln 'sport = :'$port)" ]
+          done
+          ! docker container inspect spawnstage-edge >/dev/null 2>&1
+          ! docker volume inspect spawnstage-edge-data >/dev/null 2>&1
+          ! docker volume inspect spawnstage-edge-config >/dev/null 2>&1
+          CADDY_IMAGE='caddy:2-alpine@sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424'
+          export SPAWNSTAGE_ARENA3D_ENV_FILE=/opt/spawnstage/private/arena3d.env
+          export NODE_IMAGE='node:24-bookworm-slim@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0'
+          docker pull "$CADDY_IMAGE" >/dev/null
+          docker pull "$NODE_IMAGE" >/dev/null
+          install -d -m700 /opt/spawnstage /opt/spawnstage/gateway /opt/spawnstage/private
+          created=0;authority=0;done_install=0;phase=prepare
+          cleanup(){
+           if [ "$done_install" != 1 ]; then
+            echo "STAGE_FAILED_$phase"
+            if [ -e /opt/spawnstage/gateway/Caddyfile.final ]; then cp /opt/spawnstage/gateway/Caddyfile.final /opt/spawnstage/gateway/Caddyfile; fi
+            if [ "$authority" = 1 ]; then docker compose -f /opt/spawnstage/source/arena3d/ops/compose.yml stop authority >/dev/null 2>&1 || true; fi
+            if [ "$created" = 1 ]; then docker stop -t 10 spawnstage-edge >/dev/null 2>&1 || true; fi
+           fi
+           # No lingering upload listener or public upload route on failure.
+           rm -f /opt/spawnstage/upload_once.py /opt/spawnstage/unpack.py /opt/spawnstage/transfer-public.pem /opt/spawnstage/transfer-digest
+          }
+          trap cleanup EXIT
+          cat >/opt/spawnstage/gateway/Caddyfile <<'CFG'
+          {
+            admin off
+            servers {
+              timeouts {
+                read_header 5s
+                read_body 10s
+                write 20s
+                idle 30s
+              }
+            }
+          }
+          spawnstage.5-161-243-156.sslip.io {
+            @stage_upload {
+              method POST
+              path /_private-install
+            }
+            handle @stage_upload {
+              request_body {
+                max_size 30119
+              }
+              reverse_proxy 127.0.0.1:8792 {
+                transport http {
+                  dial_timeout 2s
+                  response_header_timeout 15s
+                }
+              }
+            }
+            @room {
+              method POST
+              path_regexp room ^/rooms/(preview_)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/command$
+            }
+            handle @room {
+              request_body {
+                max_size 4096
+              }
+              reverse_proxy 127.0.0.1:8791 {
+                transport http {
+                  dial_timeout 2s
+                  response_header_timeout 10s
+                }
+              }
+            }
+            @health {
+              method GET
+              path /health
+            }
+            handle @health {
+              reverse_proxy 127.0.0.1:8791
+            }
+            handle {
+              respond 404
+            }
+          }
+          CFG
+          cat >/opt/spawnstage/gateway/Caddyfile.final <<'CFG'
+          {
+            admin off
+            servers {
+              timeouts {
+                read_header 5s
+                read_body 10s
+                write 20s
+                idle 30s
+              }
+            }
+          }
+          spawnstage.5-161-243-156.sslip.io {
+            @room {
+              method POST
+              path_regexp room ^/rooms/(preview_)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/command$
+            }
+            handle @room {
+              request_body {
+                max_size 4096
+              }
+              reverse_proxy 127.0.0.1:8791 {
+                transport http {
+                  dial_timeout 2s
+                  response_header_timeout 10s
+                }
+              }
+            }
+            @health {
+              method GET
+              path /health
+            }
+            handle @health {
+              reverse_proxy 127.0.0.1:8791
+            }
+            handle {
+              respond 404
+            }
+          }
+          CFG
+          cat >/opt/spawnstage/transfer-public.pem <<'PUBLIC'
+          -----BEGIN PUBLIC KEY-----
+          MCowBQYDK2VwAyEAmTuva8+/Hxod4U/lIzALeBqwQAlCkn1HfN3QeObw9SU=
+          -----END PUBLIC KEY-----
+          PUBLIC
+          printf '%s' 'bd3d86431a9cbbc202399b71f04855f1ebb81c214b3776ef748bbc992db8a62b' >/opt/spawnstage/transfer-digest
+          cat >/opt/spawnstage/upload_once.py <<'PY'
+          import base64,hashlib,hmac,http.server,os,pathlib,socket,subprocess,tempfile,time
+          EXPECTED="bd3d86431a9cbbc202399b71f04855f1ebb81c214b3776ef748bbc992db8a62b"
+          SIZE=30119
+          DEST=pathlib.Path("/opt/spawnstage/private-install.tar.gz")
+          class Handler(http.server.BaseHTTPRequestHandler):
+           def setup(self):
+            self.request.settimeout(8)
+            super().setup()
+           def log_message(self,*args): pass
+           def do_POST(self):
+            self.connection.settimeout(8)
+            token=self.headers.get("Authorization","")
+            if self.path!="/_private-install" or not token.startswith("Bearer ") or len(token)!=95:
+             self.send_error(401);return
+            try:
+             sig=base64.b64decode(token[7:],validate=True)
+             if len(sig)!=64: raise ValueError("signature size")
+             with tempfile.NamedTemporaryFile(dir="/opt/spawnstage") as proof:
+              proof.write(sig);proof.flush()
+              verified=subprocess.run(["openssl","pkeyutl","-verify","-rawin","-pubin","-inkey","/opt/spawnstage/transfer-public.pem","-in","/opt/spawnstage/transfer-digest","-sigfile",proof.name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3).returncode==0
+             if not verified: raise ValueError("signature not valid")
+            except (ValueError,OSError,subprocess.SubprocessError):
+             self.send_error(401);return
+            if self.headers.get("Content-Length")!=str(SIZE) or self.headers.get("Transfer-Encoding"):
+             self.send_error(400);return
+            try:
+             payload=self.rfile.read(SIZE)
+             if len(payload)!=SIZE or not hmac.compare_digest(hashlib.sha256(payload).hexdigest(),EXPECTED):
+              self.send_error(400);return
+             temp=DEST.with_suffix(".partial")
+             fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+             with os.fdopen(fd,"wb") as stream:
+              stream.write(payload);stream.flush();os.fsync(stream.fileno())
+             os.rename(temp,DEST)
+             self.send_response(201);self.end_headers();self.wfile.write(b"received")
+            except (OSError, socket.timeout): self.send_error(409)
+           def do_GET(self):self.send_error(404)
+          server=http.server.HTTPServer(("127.0.0.1",8792),Handler)
+          server.timeout=1
+          end=time.monotonic()+420
+          while not DEST.exists() and time.monotonic()<end:server.handle_request()
+          server.server_close()
+          if not DEST.exists():raise SystemExit(1)
+          PY
+          cat >/opt/spawnstage/unpack.py <<'PY'
+          import hashlib,pathlib,tarfile
+          root=pathlib.Path("/opt/spawnstage")
+          pack=root/"private-install.tar.gz"
+          assert hashlib.sha256(pack.read_bytes()).hexdigest()=="bd3d86431a9cbbc202399b71f04855f1ebb81c214b3776ef748bbc992db8a62b"
+          expected=set(["arena3d/serve.mjs","arena3d/http-server.mjs","arena3d/room.mjs","arena3d/ops/Dockerfile","arena3d/ops/Dockerfile.dockerignore","arena3d/ops/compose.yml","arena3d/ops/health-check.mjs","arena/release-auth.mjs","ai/worker.mjs","ai/contract.mjs","ai/pins.generated.mjs","ai/runtime.generated.mjs","web/public/emberkeep3d/src/sim-private.mjs","arena3d.env","release.sha"])
+          with tarfile.open(pack,"r:gz") as t:
+           members=t.getmembers()
+           assert len(members)==len(expected) and {m.name for m in members}==expected and all(m.isfile() and 0<m.size<100000 for m in members)
+           for m in members:
+            dest=(root/"private"/"arena3d.env") if m.name=="arena3d.env" else (root/"source"/m.name)
+            dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            with dest.open("xb") as f:f.write(t.extractfile(m).read())
+            dest.chmod(0o600 if m.name=="arena3d.env" else 0o644)
+          assert (root/"source"/"release.sha").read_text().strip()=="ab341780432eee6c96114ac73b51b7384927a9a5"
+          env=(root/"private"/"arena3d.env").read_text().splitlines()
+          assert len(env)==4 and {l.split("=",1)[0] for l in env}=={"SUPABASE_URL","SUPABASE_ANON_KEY","SPAWNSTAGE_WORKER_PUBLIC_KEY","SPAWNSTAGE_WORKER_ID"}
+          assert "SUPABASE_URL=https://wunnjaigoxxjjsvaqijk.supabase.co" in env
+          pack.unlink()
+          PY
+          # Never reuse On Air certificates, credentials, Docker network, or its volumes.
+          phase=validate_gateway
+          docker run --rm --network none --volume /opt/spawnstage/gateway:/etc/caddy:ro "$CADDY_IMAGE" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+          docker run --rm --network none --volume /opt/spawnstage/gateway:/etc/caddy:ro "$CADDY_IMAGE" caddy validate --config /etc/caddy/Caddyfile.final --adapter caddyfile >/dev/null
+          phase=start_gateway
+          docker run -d --name spawnstage-edge --label com.spawnstage.role=edge --network host --restart unless-stopped --memory 160m --memory-swap 160m --cpus 0.5 --pids-limit 90 --read-only --tmpfs /tmp:rw,size=16m --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges --log-opt max-size=5m --log-opt max-file=2 --volume /opt/spawnstage/gateway:/etc/caddy:ro --volume spawnstage-edge-data:/data --volume spawnstage-edge-config:/config "$CADDY_IMAGE" >/dev/null
+          created=1
+          phase=private_upload
+          python3 /opt/spawnstage/upload_once.py
+          phase=disable_upload
+          cp /opt/spawnstage/gateway/Caddyfile.final /opt/spawnstage/gateway/Caddyfile
+          docker restart -t 10 spawnstage-edge >/dev/null
+          phase=verify_source
+          python3 /opt/spawnstage/unpack.py
+          export SPAWNSTAGE_ARENA3D_ENV_FILE=/opt/spawnstage/private/arena3d.env
+          phase=build_authority
+          docker compose -f /opt/spawnstage/source/arena3d/ops/compose.yml config --quiet
+          docker compose -f /opt/spawnstage/source/arena3d/ops/compose.yml build >/dev/null
+          phase=start_authority
+          authority=1
+          docker compose -f /opt/spawnstage/source/arena3d/ops/compose.yml up -d >/dev/null
+          phase=verify_health
+          for i in $(seq 1 30); do
+           if curl -fsS --max-time 3 http://127.0.0.1:8791/health | grep -q '"protocol":"emberkeep3d-private/v1"'; then break; fi
+           sleep 2
+          done
+          curl -fsS --max-time 3 http://127.0.0.1:8791/health | grep -q '"protocol":"emberkeep3d-private/v1"'
+          test -z "$(ss -Hln 'sport = :8792')"
+          cid=$(docker compose -f /opt/spawnstage/source/arena3d/ops/compose.yml ps -q authority)
+          docker inspect -f '{{json .NetworkSettings.Ports}}' "$cid" | python3 -c 'import json,sys;p=json.load(sys.stdin);assert p.get("8791/tcp")==[{"HostIp":"127.0.0.1","HostPort":"8791"}]'
+          ss -Hln 'sport = :8791' | awk '$5!="127.0.0.1:8791" {bad=1} END{exit bad}'
+          test "$(docker compose -f /opt/spawnstage/source/arena3d/ops/compose.yml ps -q authority | wc -l)" = 1
+          test -z "$(docker ps -q --filter label=com.docker.compose.project=onair)"
+          done_install=1
+          echo SPAWNSTAGE_HOST_READY
+          REMOTE
+          then
+            grep -Ex 'STAGE_FAILED_[a-z_]+' "$D/report" || true
+            echo 'Scoped installation did not complete; no protected output printed.'
+            exit 1
+          fi
+          rm -f "$D/id"
+          grep -qx SPAWNSTAGE_HOST_READY "$D/report"
+          echo 'Isolated authority started and local loopback health verified.'
+          BASE=https://spawnstage.5-161-243-156.sslip.io
+          for i in $(seq 1 15); do
+            if curl -fsS --max-time 8 "$BASE/health" | grep -q '"protocol":"emberkeep3d-private/v1"'; then break; fi
+            sleep 5
+          done
+          curl -fsS --max-time 8 "$BASE/health" | grep -q '"protocol":"emberkeep3d-private/v1"'
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -H 'content-type: application/json' -d '{"protocol":"emberkeep3d-private/v1","type":"join"}' "$BASE/rooms/00000000-0000-0000-0000-000000000000/command")
+          test "$code" = 401
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -X POST "$BASE/_private-install")
+          test "$code" = 404
+          echo 'Public TLS health, unauthenticated rejection and closed temporary upload route verified.'
