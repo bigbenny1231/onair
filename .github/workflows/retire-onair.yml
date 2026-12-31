@@ -1,0 +1,86 @@
+# Owner-authorized retirement after hackathon. No data deletion.
+name: On Air graceful retirement
+on:
+  push:
+    branches: ['main']
+    paths: ['.github/workflows/retire-onair.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Approved On Air retirement')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: devnet
+    concurrency:
+      group: devnet-deployer-sol
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Stop only the On Air Compose project using pinned SSH
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          D="$(mktemp -d "$RUNNER_TEMP/retirement.XXXXXX")"
+          trap 'rm -rf "$D"' EXIT
+          HOST=5.161.243.156
+          [ "${#PASS}" -ge 12 ] || { echo 'Existing deploy secret unavailable'; exit 1; }
+          grep -F "$HOST " devnet/indexer-host-keys > "$D/known_hosts"
+          [ -s "$D/known_hosts" ] || { echo 'No pinned host key; stopping'; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/indexer-ssh.enc -out "$D/id" 2>"$D/decrypt.err" || { echo 'Existing encrypted SSH identity could not be opened'; exit 1; }
+          unset PASS
+          timeout 540 ssh -i "$D/id" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$D/known_hosts" -o ConnectTimeout=15 -o ServerAliveInterval=30 -o LogLevel=ERROR "root@$HOST" 'bash -s' >"$D/report" 2>"$D/ssh.err" <<'REMOTE' || { echo 'Retirement incomplete; inspect through the authorized connection'; exit 1; }
+          set -euo pipefail
+          umask 077
+          test -d /opt/onair
+          test -f /opt/onair/app/deploy/docker-compose.yml
+          docker compose version >/dev/null
+          mapfile -t ids < <(docker ps -aq --filter label=com.docker.compose.project=onair)
+          [ "${#ids[@]}" -gt 0 ] && [ "${#ids[@]}" -le 30 ]
+          for id in "${ids[@]}"; do
+            [ "$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "$id")" = onair ]
+          done
+          mkdir -p -m 700 /opt/onair/retirement
+          receipt=/opt/onair/retirement/restart-policies.txt
+          if [ ! -f "$receipt" ]; then
+            for id in "${ids[@]}"; do
+              docker inspect -f '{{.Name}} {{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}' "$id"
+            done > "$receipt.tmp"
+            mv "$receipt.tmp" "$receipt"
+          fi
+          volumes_before=$(docker volume ls -q --filter label=com.docker.compose.project=onair | sort)
+          unrelated_before=$(comm -23 <(docker ps -q --no-trunc | sort) <(docker ps -q --no-trunc --filter label=com.docker.compose.project=onair | sort))
+          # Retain the existing cleanup script instead of allowing it to delete replay bundles later.
+          if [ -f /etc/cron.hourly/onair-disk ]; then
+            [ ! -e /opt/onair/retirement/onair-disk ]
+            mv /etc/cron.hourly/onair-disk /opt/onair/retirement/onair-disk
+          fi
+          # Containers, images, networks, data volumes and credentials are retained.
+          docker update --restart=no "${ids[@]}" >/dev/null
+          mapfile -t active < <(docker ps -q --filter label=com.docker.compose.project=onair)
+          # Drain the house runner while database, proof and settlement dependencies are still available.
+          mapfile -t house < <(docker ps -q --filter label=com.docker.compose.project=onair --filter label=com.docker.compose.service=house-runner)
+          if [ "${#house[@]}" -gt 0 ]; then docker stop -t 150 "${house[@]}" >/dev/null; fi
+          mapfile -t active < <(docker ps -q --filter label=com.docker.compose.project=onair)
+          # Next stop non-database services, then flush and gracefully stop Postgres.
+          for id in "${active[@]}"; do
+            if [ "$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.service" }}' "$id")" != postgres ]; then
+              docker stop -t 20 "$id" >/dev/null
+            fi
+          done
+          mapfile -t db < <(docker ps -q --filter label=com.docker.compose.project=onair --filter label=com.docker.compose.service=postgres)
+          if [ "${#db[@]}" -gt 0 ]; then docker stop -t 60 "${db[@]}" >/dev/null; fi
+          [ -z "$(docker ps -q --filter label=com.docker.compose.project=onair)" ]
+          [ "$(docker volume ls -q --filter label=com.docker.compose.project=onair | sort)" = "$volumes_before" ]
+          # No action is taken on unrelated containers; verify they remained running.
+          [ "$(comm -23 <(docker ps -q --no-trunc | sort) <(docker ps -q --no-trunc --filter label=com.docker.compose.project=onair | sort))" = "$unrelated_before" ]
+          test ! -e /etc/cron.hourly/onair-disk
+          echo RETIREMENT_VERIFIED
+          REMOTE
+          rm -f "$D/id"
+          grep -qx RETIREMENT_VERIFIED "$D/report"
+          echo 'On Air stopped; containers and named volumes retained; scheduled housekeeping disabled.'
