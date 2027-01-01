@@ -1,0 +1,339 @@
+# One-time owner-authorized RealmJam private authority maintenance. No private source or credentials here.
+name: RealmJam isolated authority maintenance
+on:
+  push:
+    branches: ['main']
+    paths: ['.github/workflows/realmjam-authority-maintenance.yml']
+permissions: {}
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.event.head_commit.message == 'Approved isolated RealmJam authority maintenance ca0f78a6a2076ccb09fee407'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    environment: devnet
+    concurrency:
+      group: devnet-deployer-sol
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Fetch scoped private build and update isolated authority
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          D="$(mktemp -d "$RUNNER_TEMP/realmjam-maintenance.XXXXXX")"
+          trap 'rm -rf "$D"' EXIT
+          HOST=5.161.243.156
+          test "${#PASS}" -ge 12
+          grep -F "$HOST " devnet/indexer-host-keys > "$D/known_hosts"
+          test -s "$D/known_hosts"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/indexer-ssh.enc -out "$D/id" 2>"$D/decrypt.err" || { echo 'Existing protected deployment identity could not be opened.'; exit 1; }
+          unset PASS
+          # OIDC token and private archive are held only in an ephemeral 0700 runner directory.
+          test -n "$ACTIONS_ID_TOKEN_REQUEST_URL" && test -n "$ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+          curl --fail --silent --show-error --max-time 20 --proto '=https' --get -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" --data-urlencode 'audience=https://realmjam-maintenance.invalid/ca0f78a6a2076ccb09fee407' "$ACTIONS_ID_TOKEN_REQUEST_URL" -o "$D/oidc.json" 2>"$D/oidc.err" || { echo OIDC_REQUEST_FAILED; exit 1; }
+          TOKEN="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); t=d["value"]; assert isinstance(t,str) and 64<len(t)<12000; print(t)' "$D/oidc.json")"
+          echo "::add-mask::$TOKEN"
+          rm -f "$D/oidc.json"
+          if ! curl --fail --silent --show-error --max-time 30 --proto '=https' -H "Authorization: Bearer $TOKEN" 'https://wunnjaigoxxjjsvaqijk.supabase.co/functions/v1/realmjam-private-release-ca0f78a6a2076ccb09fee407' -o "$D/archive.tar.gz" 2>"$D/download.err"; then
+            echo VERIFYING_PRIVATE_SOURCE_FAILED
+            exit 1
+          fi
+          unset TOKEN
+          test "$(stat -c %s "$D/archive.tar.gz")" = 31197
+          test "$(sha256sum "$D/archive.tar.gz" | cut -d' ' -f1)" = 9c40a8c9816ffcacd91f770b05c0d046bee634b8516330126363633c967af789
+          echo REALMJAM_PRIVATE_ARCHIVE_VERIFIED
+          ssh_opts=(-i "$D/id" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$D/known_hosts" -o ConnectTimeout=15 -o ServerAliveInterval=30 -o LogLevel=ERROR)
+          stage_possible=1
+          runner_cleanup(){
+            rc=$?
+            trap - EXIT HUP INT TERM
+            set +e
+            if [ "$stage_possible" = 1 ] && [ -s "$D/id" ]; then
+              if ! timeout 25 ssh "${ssh_opts[@]}" "root@$HOST" 'set -e; S=/opt/spawnstage/.realmjam-maintenance-ca0f78a6a2076ccb09fee407; if [ -d "$S" ]; then test ! -L "$S" && test "$(stat -c "%u:%a" "$S")" = 0:700; rm -f "$S/archive.tar.gz"; rmdir "$S" 2>/dev/null || true; fi' >"$D/cleanup.log" 2>"$D/cleanup.err"; then
+                echo REALMJAM_STAGE_CLEANUP_UNVERIFIED
+              fi
+            fi
+            rm -rf "$D"
+            exit "$rc"
+          }
+          trap runner_cleanup EXIT
+          trap 'exit 129' HUP
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          if ! timeout 50 ssh "${ssh_opts[@]}" "root@$HOST" 'set -euo pipefail; umask 077; ROOT=/opt/spawnstage; test -d "$ROOT" && test ! -L "$ROOT"; S="$ROOT/.realmjam-maintenance-ca0f78a6a2076ccb09fee407"; mkdir -m700 "$S"; done=0; cleanup(){ if [ "$done" != 1 ]; then rm -f "$S/archive.tar.gz"; rmdir "$S" || true; fi; }; trap cleanup EXIT; cat >"$S/archive.tar.gz"; test "$(stat -c %s "$S/archive.tar.gz")" = 31197; test "$(sha256sum "$S/archive.tar.gz" | cut -d" " -f1)" = 9c40a8c9816ffcacd91f770b05c0d046bee634b8516330126363633c967af789; done=1' <"$D/archive.tar.gz" >"$D/transfer.log" 2>"$D/transfer.err"; then
+            echo PRIVATE_SSH_TRANSFER_FAILED
+            exit 1
+          fi
+          rm -f "$D/archive.tar.gz"
+          echo REALMJAM_PINNED_SSH_TRANSFER_VERIFIED
+          if ! timeout 840 ssh "${ssh_opts[@]}" "root@$HOST" 'timeout --signal=TERM --kill-after=90s 700s bash -s' >"$D/report" 2>"$D/ssh.err" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          ROOT=/opt/spawnstage
+          STAGE=$ROOT/.realmjam-maintenance-ca0f78a6a2076ccb09fee407
+          BACKUP=$ROOT/source-before-realmjam-ca0f78a6a2076ccb09fee407
+          ENV_FILE=$ROOT/private/arena3d.env
+          export SPAWNSTAGE_ARENA3D_ENV_FILE=$ENV_FILE
+          export NODE_IMAGE='node:24-bookworm-slim@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0'
+          NEW_TAG=spawnstage-arena3d:realmjam-39d95dd5-ca0f78a6a2076ccb09fee407
+          OLD_TAG=spawnstage-arena3d:rollback-ca0f78a6a2076ccb09fee407
+          LOCAL_TAG=spawnstage-arena3d:local
+          SMOKE=spawnstage-authority-smoke-ca0f78a6a2076ccb09fee407
+          phase=preflight
+          paused=0; switching=0; installed=0; receipt_created=0; smoke_started=0
+          old_cid=; old_image=
+          health() {
+            curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:8791/health | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("ok") is True and d.get("protocol")=="emberkeep3d-private/v1" and d.get("roomCap")==20'
+          }
+          external_health() {
+            curl -fsS --max-time 8 https://spawnstage.5-161-243-156.sslip.io/health | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("ok") is True and d.get("protocol")=="emberkeep3d-private/v1" and d.get("roomCap")==20'
+          }
+          compose() {
+            SPAWNSTAGE_ARENA3D_IMAGE="$LOCAL_TAG" docker compose -p spawnstage-arena3d -f "$ROOT/source/arena3d/ops/compose.yml" "$@"
+          }
+          wait_health() {
+            local cid
+            for i in $(seq 1 25); do
+              cid=$(compose ps -q authority)
+              if [ -n "$cid" ] && [ "$(docker inspect -f '{{.State.Health.Status}}' "$cid")" = healthy ] && health && external_health; then return 0; fi
+              sleep 2
+            done
+            return 1
+          }
+          cleanup() {
+            rc=$?
+            trap - EXIT HUP INT TERM
+            set +e
+            if [ "$smoke_started" = 1 ]; then docker rm -f "$SMOKE" >/dev/null 2>&1; fi
+            if [ "$installed" != 1 ]; then
+              if [ "$receipt_created" = 1 ]; then rm -f "$ROOT/private/realmjam-authority-39d95dd5.receipt"; fi
+              if [ "$paused" = 1 ] && [ -n "$old_cid" ] && [ "$(docker inspect -f '{{.State.Paused}}' "$old_cid" 2>/dev/null)" = true ]; then
+                docker unpause "$old_cid" >/dev/null 2>&1 || echo REALMJAM_UNPAUSE_NEEDS_ATTENTION
+              fi
+              if [ "$switching" = 1 ]; then
+                # Source moved only after a healthy swap; in any failure restore prior exact source.
+                if [ -d "$BACKUP" ]; then
+                  if [ -d "$ROOT/source" ] && [ ! -e "$STAGE/source" ]; then mv "$ROOT/source" "$STAGE/source"; fi
+                  if [ ! -e "$ROOT/source" ]; then mv "$BACKUP" "$ROOT/source"; fi
+                fi
+                # If KILL failed and old authority remains exactly running, don't force-restart it.
+                local running_old=false
+                if [ -n "$old_cid" ] && [ "$(docker inspect -f '{{.State.Running}}:{{.State.Paused}}:{{.Image}}' "$old_cid" 2>/dev/null)" = "true:false:$old_image" ]; then
+                  running_old=true
+                fi
+                rollback_ok=1
+                docker tag "$old_image" "$LOCAL_TAG" >/dev/null 2>&1 || rollback_ok=0
+                if [ "$running_old" = false ] && [ "$rollback_ok" = 1 ]; then
+                  compose up -d --no-deps --no-build --force-recreate authority >/dev/null 2>&1 || rollback_ok=0
+                fi
+                if [ "$rollback_ok" = 1 ] && wait_health &&
+                   [ "$(docker inspect -f '{{.Image}}' "$(compose ps -q authority)")" = "$old_image" ] &&
+                   [ "$(cat "$ROOT/source/release.sha")" = ab341780432eee6c96114ac73b51b7384927a9a5 ]; then
+                  echo REALMJAM_ROLLBACK_HEALTHY
+                else echo REALMJAM_ROLLBACK_NEEDS_ATTENTION; fi
+              fi
+              echo "REALMJAM_FAILED_$phase"
+              rc=1
+            fi
+            # Only the one disposable transport/staging directory. Never remove the retained backup.
+            if [ -d "$STAGE" ] && [ ! -L "$STAGE" ]; then
+              rm -f "$STAGE/archive.tar.gz" "$STAGE/receipt"
+              # Candidate source is safe to discard only when old source is known restored.
+              if [ "$installed" = 1 ] || { [ "$switching" = 0 ] && [ -d "$ROOT/source" ]; }; then
+                if [ -d "$STAGE/source" ]; then rm -rf -- "$STAGE/source"; fi
+                rmdir "$STAGE" 2>/dev/null
+              fi
+            fi
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 129' HUP
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          test -d "$ROOT" && test ! -L "$ROOT"
+          test -d "$STAGE" && test ! -L "$STAGE" && test "$(stat -c '%u:%a' "$STAGE")" = 0:700
+          exec 9>"$ROOT/.realmjam-maintenance.lock"
+          flock -n 9
+          test ! -e "$BACKUP"
+          test ! -e "$ROOT/private/realmjam-authority-39d95dd5.receipt"
+          test -f "$ENV_FILE" && test ! -L "$ENV_FILE" && test "$(stat -c '%u:%a' "$ENV_FILE")" = 0:600
+          test -d "$ROOT/source" && test ! -L "$ROOT/source"
+          test "$(cat "$ROOT/source/release.sha")" = ab341780432eee6c96114ac73b51b7384927a9a5
+          test "$(sha256sum "$ROOT/source/arena3d/ops/compose.yml" | cut -d' ' -f1)" = 4482e7d076ffd1f95e6500db44b314ea850f51d24f377eb96df3aa6971cbf19f
+          test "$(sha256sum "$ROOT/source/arena3d/room.mjs" | cut -d' ' -f1)" = 3a6e433b5256e431589af0c7605af97ffe9c40d2ba8681d4444d12e57ac17ce3
+          test -z "$(docker ps -q --filter label=com.docker.compose.project=onair)"
+          onair_ids=$(docker ps -aq --filter label=com.docker.compose.project=onair | sort)
+          test ! -e /etc/cron.hourly/onair-disk
+          test -z "$(ss -Hln 'sport = :8792')"
+          test "$(nproc)" -ge 2
+          test "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" -ge 1048576
+          test "$(df -Pm / | awk 'NR==2{print $4}')" -ge 5000
+          test "$(df -Pm "$(docker info --format '{{.DockerRootDir}}')" | awk 'NR==2{print $4}')" -ge 5000
+          docker compose version >/dev/null
+          docker image inspect "$NODE_IMAGE" >/dev/null
+          ! docker image inspect "$NEW_TAG" >/dev/null 2>&1
+          ! docker image inspect "$OLD_TAG" >/dev/null 2>&1
+          ! docker container inspect "$SMOKE" >/dev/null 2>&1
+          compose config --quiet
+          old_cid=$(compose ps -q authority)
+          test -n "$old_cid"
+          test "$(docker ps -a -q --filter label=com.docker.compose.project=spawnstage-arena3d | wc -l)" = 1
+          test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$old_cid")" = authority
+          test "$(docker inspect -f '{{.State.Running}}:{{.State.Paused}}:{{.State.Health.Status}}' "$old_cid")" = true:false:healthy
+          old_image=$(docker inspect -f '{{.Image}}' "$old_cid")
+          test "$old_image" = "$(docker image inspect -f '{{.Id}}' "$LOCAL_TAG")"
+          test "$(docker exec "$old_cid" sha256sum /app/arena3d/room.mjs | cut -d' ' -f1)" = 3a6e433b5256e431589af0c7605af97ffe9c40d2ba8681d4444d12e57ac17ce3
+          test "$(docker exec "$old_cid" sha256sum /app/arena3d/http-server.mjs | cut -d' ' -f1)" = 5122eb3d3fa079cdfc61eee7ecd856d66ebc3caa304e4f498ffc094100005b31
+          test "$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$old_cid")" = '{"8791/tcp":[{"HostIp":"127.0.0.1","HostPort":"8791"}]}'
+          test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$old_cid")" = spawnstage-arena3d_default
+          test "$(docker inspect -f '{{len .NetworkSettings.Networks}}' "$old_cid")" = 1
+          test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}:{{.HostConfig.Memory}}:{{.HostConfig.NanoCpus}}' "$old_cid")" = true:402653184:1000000000
+          test -n "$(ss -Hln 'sport = :8791')"
+          ss -Hln 'sport = :8791' | awk '$5!="127.0.0.1:8791" {bad=1} END{exit bad}'
+          edge_before=$(docker inspect -f '{{.Id}}:{{.State.StartedAt}}:{{.State.Running}}' spawnstage-edge)
+          test "$edge_before" != "" && test "$(docker inspect -f '{{.State.Running}}' spawnstage-edge)" = true
+          edge_cfg_before=$(sha256sum "$ROOT/gateway/Caddyfile" "$ROOT/gateway/Caddyfile.final")
+          health; external_health
+          docker tag "$old_image" "$OLD_TAG" >/dev/null
+          phase=unpack
+          python3 - "$STAGE" <<'PY'
+          import pathlib,sys,hashlib,tarfile
+          root=pathlib.Path(sys.argv[1]); pack=root/"archive.tar.gz"
+          assert pack.is_file() and not pack.is_symlink() and pack.stat().st_size==31197
+          assert hashlib.sha256(pack.read_bytes()).hexdigest()=="9c40a8c9816ffcacd91f770b05c0d046bee634b8516330126363633c967af789"
+          expected={"ai/contract.mjs":[11687,"60a2e7ce5f894e4b75ee58d8634938ee69424cca90e7923ebf862f7547fb6a3d"],"ai/pins.generated.mjs":[15254,"36dd20085a3b2c337297d1dc31988c32641db05e5b261b98b91cd0214eb067c2"],"ai/runtime.generated.mjs":[10928,"fd307f1b743aa0e0083b4e2bc353e956f66416e25a9f6c9af9008ac756b22249"],"ai/worker.mjs":[16822,"0a95dc582a0f19cf18d9b5f92da6297a9b0d1d03398e00161d77aca4ed5a5c13"],"arena/release-auth.mjs":[7657,"4812c773055d9633b88ee19e0f05b977fcfe8769d7962ceebcec49c44fb006f5"],"arena3d/http-server.mjs":[2327,"5122eb3d3fa079cdfc61eee7ecd856d66ebc3caa304e4f498ffc094100005b31"],"arena3d/ops/Dockerfile":[719,"440185cc1dd0b723b3b1cc173b87b981d38d70e6e6e35b944ebad02213a82301"],"arena3d/ops/Dockerfile.dockerignore":[449,"e78364c0f404e0a03a119dc3e027ace0675f2ff8bdd3989e74cbfe06d45c94a6"],"arena3d/ops/compose.yml":[1329,"4482e7d076ffd1f95e6500db44b314ea850f51d24f377eb96df3aa6971cbf19f"],"arena3d/ops/health-check.mjs":[653,"89b96f0c04ae537b5ed081c9d7143e22d29a7319126f93b7eb957dd67347a41a"],"arena3d/room.mjs":[8533,"4f6901bb016554b736c5374fe7bc83be32efead896c143bbf2efa2affd07cd88"],"arena3d/serve.mjs":[2065,"2962af0af0ee39c1eaab62a54f688bfea75d2c299b20c39accc75a781eba2f66"],"release.sha":[41,"c5c8c2dfba3414f0973c1c4c384c24fd59002663d354b3ebc9435ad6625c39f1"],"web/public/emberkeep3d/src/sim-private.mjs":[19676,"bb0a08fed42141320e1654e4d3c3481007ae92221ba44e60f604b8577306c942"],"MANIFEST.json":[3032,"ced64617e2a41cdd1472c96dc5c997275a26565e80eee26c967763a1b2e9e3c9"]}
+          out=root/"source"; out.mkdir(mode=0o700,exist_ok=False)
+          with tarfile.open(pack,"r:gz") as t:
+           members=t.getmembers()
+           assert len(members)==len(expected) and {m.name for m in members}==set(expected)
+           for m in members:
+            assert m.isfile() and m.size==expected[m.name][0]
+            payload=t.extractfile(m).read()
+            assert len(payload)==m.size and hashlib.sha256(payload).hexdigest()==expected[m.name][1]
+            dest=out/m.name; dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            with dest.open("xb") as f: f.write(payload)
+            dest.chmod(0o644)
+          assert (out/"release.sha").read_text().strip()=="03b0a9844e6d96038c9ca58a1d95d2fc8282b170"
+          pack.unlink()
+          PY
+          phase=build
+          SPAWNSTAGE_ARENA3D_IMAGE="$NEW_TAG" docker compose -p spawnstage-arena3d -f "$STAGE/source/arena3d/ops/compose.yml" config --quiet
+          docker build --pull=false --network=none --build-arg "NODE_IMAGE=$NODE_IMAGE" -f "$STAGE/source/arena3d/ops/Dockerfile" -t "$NEW_TAG" "$STAGE/source" >/dev/null 2>&1
+          new_image=$(docker image inspect -f '{{.Id}}' "$NEW_TAG")
+          test -n "$new_image" && test "$new_image" != "$old_image"
+          verify_image(){
+            local image=$1 expected actual
+            expected=$(cat <<'HASHES'
+          60a2e7ce5f894e4b75ee58d8634938ee69424cca90e7923ebf862f7547fb6a3d  /app/ai/contract.mjs
+          36dd20085a3b2c337297d1dc31988c32641db05e5b261b98b91cd0214eb067c2  /app/ai/pins.generated.mjs
+          fd307f1b743aa0e0083b4e2bc353e956f66416e25a9f6c9af9008ac756b22249  /app/ai/runtime.generated.mjs
+          0a95dc582a0f19cf18d9b5f92da6297a9b0d1d03398e00161d77aca4ed5a5c13  /app/ai/worker.mjs
+          4812c773055d9633b88ee19e0f05b977fcfe8769d7962ceebcec49c44fb006f5  /app/arena/release-auth.mjs
+          5122eb3d3fa079cdfc61eee7ecd856d66ebc3caa304e4f498ffc094100005b31  /app/arena3d/http-server.mjs
+          89b96f0c04ae537b5ed081c9d7143e22d29a7319126f93b7eb957dd67347a41a  /app/arena3d/ops/health-check.mjs
+          4f6901bb016554b736c5374fe7bc83be32efead896c143bbf2efa2affd07cd88  /app/arena3d/room.mjs
+          2962af0af0ee39c1eaab62a54f688bfea75d2c299b20c39accc75a781eba2f66  /app/arena3d/serve.mjs
+          bb0a08fed42141320e1654e4d3c3481007ae92221ba44e60f604b8577306c942  /app/web/public/emberkeep3d/src/sim-private.mjs
+          HASHES
+          )
+            actual=$(docker run --rm --network none --entrypoint sha256sum "$image" $(printf '%s\n' "$expected" | awk '{print $2}'))
+            test "$actual" = "$expected"
+          }
+          verify_image "$NEW_TAG"
+          phase=smoke
+          smoke_started=1
+          docker run -d --name "$SMOKE" --network none --init --user 1000:1000 --read-only --tmpfs /tmp:size=16m,mode=1700,uid=1000,gid=1000 --cap-drop ALL --security-opt no-new-privileges --cpus 1.0 --memory 384m --memory-swap 384m --pids-limit 80 --env-file "$ENV_FILE" -e NODE_ENV=production -e HOST=127.0.0.1 -e PORT=8791 -e NODE_OPTIONS=--max-old-space-size=192 "$NEW_TAG" >/dev/null
+          for i in $(seq 1 20); do
+            if docker exec "$SMOKE" node /app/arena3d/ops/health-check.mjs >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$SMOKE" node /app/arena3d/ops/health-check.mjs >/dev/null 2>&1
+          docker rm -f "$SMOKE" >/dev/null
+          smoke_started=0
+          phase=quiet
+          health; external_health
+          test "$(docker inspect -f '{{.State.Running}}:{{.State.Paused}}:{{.State.Health.Status}}' "$old_cid")" = true:false:healthy
+          pid=$(docker inspect -f '{{.State.Pid}}' "$old_cid")
+          test "$pid" -gt 1
+          netstats(){
+            test "$(docker inspect -f '{{.State.Pid}}' "$old_cid")" = "$pid" || return 1
+            nsenter -t "$pid" -n ip -j -s link show dev eth0 | python3 -c 'import json,sys; a=json.load(sys.stdin); assert len(a)==1; x=a[0]; assert x["ifname"]=="eth0" and x["ifindex"]>0 and x["link_index"]>0 and "UP" in x["flags"]; s=x["stats64"]; print(x["ifindex"],x["link_index"],s["rx"]["packets"],s["rx"]["bytes"],s["tx"]["packets"],s["tx"]["bytes"])'
+          }
+          before=$(netstats)
+          sleep 70
+          test "$(netstats)" = "$before"
+          test "$(docker inspect -f '{{.State.Running}}:{{.State.Paused}}:{{.State.Health.Status}}' "$old_cid")" = true:false:healthy
+          # Freeze old authority so any new connection cannot be processed as a match.
+          phase=freeze
+          paused=1
+          docker pause "$old_cid" >/dev/null
+          test "$(docker inspect -f '{{.State.Paused}}' "$old_cid")" = true
+          test "$(netstats)" = "$before"
+          echo REALMJAM_70S_NETWORK_QUIET_AND_FROZEN
+          phase=swap
+          switching=1
+          # Queue SIGKILL while frozen, do not unpause before killing.
+          docker kill --signal KILL "$old_cid" >/dev/null
+          paused=0
+          test "$(docker inspect -f '{{.State.Running}}:{{.State.Paused}}' "$old_cid")" = false:false
+          docker tag "$new_image" "$LOCAL_TAG" >/dev/null
+          compose up -d --no-deps --no-build --force-recreate authority >/dev/null
+          phase=verify
+          wait_health
+          new_cid=$(compose ps -q authority)
+          test -n "$new_cid" && test "$new_cid" != "$old_cid"
+          test "$(docker inspect -f '{{.Image}}' "$new_cid")" = "$new_image"
+          test "$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$new_cid")" = '{"8791/tcp":[{"HostIp":"127.0.0.1","HostPort":"8791"}]}'
+          test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}:{{.HostConfig.Memory}}:{{.HostConfig.NanoCpus}}' "$new_cid")" = true:402653184:1000000000
+          test "$(docker ps -a -q --filter label=com.docker.compose.project=spawnstage-arena3d | wc -l)" = 1
+          test "$(docker exec "$new_cid" sha256sum /app/arena3d/room.mjs | cut -d' ' -f1)" = 4f6901bb016554b736c5374fe7bc83be32efead896c143bbf2efa2affd07cd88
+          test "$(docker inspect -f '{{.Id}}:{{.State.StartedAt}}:{{.State.Running}}' spawnstage-edge)" = "$edge_before"
+          test "$(sha256sum "$ROOT/gateway/Caddyfile" "$ROOT/gateway/Caddyfile.final")" = "$edge_cfg_before"
+          test -z "$(docker ps -q --filter label=com.docker.compose.project=onair)"
+          test "$(docker ps -aq --filter label=com.docker.compose.project=onair | sort)" = "$onair_ids"
+          test -z "$(ss -Hln 'sport = :8792')"
+          ss -Hln 'sport = :8791' | awk '$5!="127.0.0.1:8791" {bad=1} END{exit bad}'
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -H 'content-type: application/json' -d '{"protocol":"emberkeep3d-private/v1","type":"join"}' https://spawnstage.5-161-243-156.sslip.io/rooms/00000000-0000-0000-0000-000000000000/command)
+          test "$code" = 401
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -X POST https://spawnstage.5-161-243-156.sslip.io/_private-install)
+          test "$code" = 404
+          phase=source
+          mv "$ROOT/source" "$BACKUP"
+          mv "$STAGE/source" "$ROOT/source"
+          receipt="$ROOT/private/realmjam-authority-39d95dd5.receipt"
+          test ! -e "$receipt"
+          printf '%s\n' 'integrated_commit=39d95dd5a529688f22d370e03b8ce33bf3da338d' 'tested_commit=03b0a9844e6d96038c9ca58a1d95d2fc8282b170' 'archive_sha256=9c40a8c9816ffcacd91f770b05c0d046bee634b8516330126363633c967af789' "image=$new_image" "rollback_image=$old_image" "rollback_source=$BACKUP" >"$STAGE/receipt"
+          chmod 600 "$STAGE/receipt"
+          receipt_created=1
+          mv "$STAGE/receipt" "$receipt"
+          installed=1
+          echo REALMJAM_AUTHORITY_UPDATE_HEALTHY
+          echo REALMJAM_EDGE_UNCHANGED_ONAIR_STOPPED
+          
+          REMOTE
+          then
+            grep -Ex 'REALMJAM_(70S_NETWORK_QUIET_AND_FROZEN|FAILED_[a-z_]+|ROLLBACK_HEALTHY|ROLLBACK_NEEDS_ATTENTION|UNPAUSE_NEEDS_ATTENTION)' "$D/report" || true
+            echo 'Isolated update did not complete; protected output withheld.'
+            exit 1
+          fi
+          grep -qx REALMJAM_70S_NETWORK_QUIET_AND_FROZEN "$D/report"
+          grep -qx REALMJAM_AUTHORITY_UPDATE_HEALTHY "$D/report"
+          grep -qx REALMJAM_EDGE_UNCHANGED_ONAIR_STOPPED "$D/report"
+          printf '%s\n' REALMJAM_70S_NETWORK_QUIET_AND_FROZEN REALMJAM_AUTHORITY_UPDATE_HEALTHY REALMJAM_EDGE_UNCHANGED_ONAIR_STOPPED
+          stage_possible=0
+          rm -f "$D/id"
+          BASE=https://spawnstage.5-161-243-156.sslip.io
+          curl -fsS --max-time 8 "$BASE/health" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("ok") is True and d.get("protocol")=="emberkeep3d-private/v1" and d.get("roomCap")==20'
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -H 'content-type: application/json' -d '{"protocol":"emberkeep3d-private/v1","type":"join"}' "$BASE/rooms/00000000-0000-0000-0000-000000000000/command")
+          test "$code" = 401
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -X POST "$BASE/_private-install")
+          test "$code" = 404
+          echo REALMJAM_EXTERNAL_HTTPS_AUTH_AND_UPLOAD_GATES_VERIFIED
+          
